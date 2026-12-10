@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Delete, Lightbulb, RotateCcw, Sparkles } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
-import { playErrorSound, playSuccessSound, playTapSound } from '../../lib/challengeAudio';
+import { playErrorSound, playMatchSound, playSuccessSound, playTapSound } from '../../lib/challengeAudio';
 import type { CustomerProductTaskSession, TaskSubmissionStatus } from '../../shared/types';
 import type { GameModuleProps } from './types';
 
@@ -17,6 +17,8 @@ export function WordIntelligenceGame({
   const letters = task.publicConfig.scrambledLetters || (task.publicConfig.scrambledWord || '').split('');
   const wordLen = task.publicConfig.wordLength || letters.length || 8;
   const hintsRevealed = task.publicConfig.hintsRevealed || [];
+  const currentStep = task.publicConfig.currentStep || 1;
+  const totalSteps = task.publicConfig.totalSteps || 4;
 
   const [pickedIndices, setPickedIndices] = useState<number[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -25,8 +27,10 @@ export function WordIntelligenceGame({
 
   useEffect(() => {
     setPickedIndices([]);
-    setFeedback(null);
-  }, [task.instanceId, task.publicConfig.scrambledWord]);
+    if (currentStep === 1 && task.status === 'Not Started') {
+      setFeedback(null);
+    }
+  }, [task.instanceId, task.publicConfig.scrambledWord, currentStep, task.status]);
 
   const assembledWord = pickedIndices.map((idx) => letters[idx] || '').join('');
   const attemptsLeft = Math.max(0, task.maxAttempts - task.attemptsUsed);
@@ -113,6 +117,7 @@ export function WordIntelligenceGame({
     try {
       const res = await apiRequest<{
         submissionStatus: TaskSubmissionStatus;
+        roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
       }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
@@ -121,8 +126,9 @@ export function WordIntelligenceGame({
         body: { sessionKey, answer: assembledWord },
       });
       onSessionUpdate(res.session);
-      const ok = res.submissionStatus === 'Approved';
-      if (ok) playSuccessSound();
+      const ok = res.submissionStatus === 'Approved' || Boolean(res.roundAdvanced);
+      if (res.submissionStatus === 'Approved') playSuccessSound();
+      else if (res.roundAdvanced) playMatchSound();
       else playErrorSound();
       setFeedback({ ok, text: res.feedback });
     } catch (err) {
@@ -136,7 +142,9 @@ export function WordIntelligenceGame({
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C] text-[11px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-        <span>{task.publicConfig.categoryLabel || 'Atelier Lexicon'} · {wordLen} Letters</span>
+        <span>
+          Word {currentStep} / {totalSteps} · {task.publicConfig.categoryLabel || 'General Knowledge'} · {wordLen} Letters
+        </span>
         <span className="font-mono-tabular">
           Attempts {task.attemptsUsed} / {task.maxAttempts}
         </span>

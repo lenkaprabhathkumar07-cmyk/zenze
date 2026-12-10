@@ -36,12 +36,12 @@ import type {
   UserProfile,
 } from '../shared/types';
 import { AdminParcelManagement } from './admin/AdminParcelManagement';
-import { AdminFashionManagement } from './admin/AdminFashionManagement';
 import { AdminProductEditor } from './admin/AdminProductEditor';
 import { AdminReturnManagement } from './admin/AdminReturnManagement';
 import { AdminStitchingManagement } from './admin/AdminStitchingManagement';
 import { AdminSupportManagement } from './admin/AdminSupportManagement';
 import { PaymentManagerPanel } from './staff/PaymentManagerPanel';
+import { TailorDesignStudio } from './staff/TailorDesignStudio';
 
 type StaffModuleId =
   | 'overview'
@@ -136,6 +136,12 @@ export function StaffPortal() {
   ]);
   const canSupportReturns = hasAny(['support.review_returns', 'support.escalate_refunds']);
 
+  const canTailorStudio =
+    perms.has('tailor.manage_own_designs') ||
+    staffUser?.jobRole === 'tailor' ||
+    canStitching ||
+    canProducts;
+
   const navItems = useMemo(() => {
     const list: Array<{ id: StaffModuleId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
       { id: 'overview', label: 'My Workspace', icon: UserCheck },
@@ -152,8 +158,8 @@ export function StaffPortal() {
     if (canStitching) {
       list.push({ id: 'stitching', label: 'Stitching Orders', icon: Scissors });
     }
-    if (canStitching || canProducts) {
-      list.push({ id: 'tailor_designs', label: 'Tailor Designs Studio', icon: Scissors });
+    if (canTailorStudio) {
+      list.push({ id: 'tailor_designs', label: 'My Dress Designs', icon: Scissors });
     }
     if (canPayments) {
       list.push({ id: 'payments', label: 'Payments & Payables', icon: CreditCard });
@@ -176,6 +182,7 @@ export function StaffPortal() {
     canProducts,
     canSuppliers,
     canStitching,
+    canTailorStudio,
     canPayments,
     canParcels,
     canReturnPickups,
@@ -791,11 +798,10 @@ export function StaffPortal() {
                   />
                 )}
 
-                {activeNav === 'tailor_designs' && (canStitching || canProducts) && (
-                  <AdminFashionManagement
-                    adminToken={staffToken}
-                    staffMode={true}
-                    defaultTab="tailor_designs"
+                {activeNav === 'tailor_designs' && canTailorStudio && (
+                  <TailorDesignStudio
+                    token={staffToken}
+                    tailorName={staffProfile?.fullName || staffUser.name}
                     onDataUpdated={async () => {
                       await Promise.all([loadWorkspaceData(), refreshStorefront()]);
                     }}

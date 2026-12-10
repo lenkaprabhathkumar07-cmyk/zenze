@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#FEF3C7"/>
+  <!-- Culinary Spices & Heritage Table -->
+  <circle cx="300" cy="300" r="235" fill="#78350F"/>
+  <circle cx="300" cy="300" r="215" fill="#92400E"/>
+  <!-- Spice Bowls -->
+  <circle cx="205" cy="220" r="76" fill="#FDE68A" stroke="#F59E0B" stroke-width="8"/>
+  <circle cx="205" cy="220" r="56" fill="#D97706"/>
+  <circle cx="395" cy="220" r="76" fill="#FDE68A" stroke="#F59E0B" stroke-width="8"/>
+  <circle cx="395" cy="220" r="56" fill="#B91C1C"/>
+  <circle cx="300" cy="385" r="82" fill="#FDE68A" stroke="#F59E0B" stroke-width="8"/>
+  <circle cx="300" cy="385" r="60" fill="#15803D"/>
+  <!-- Star Anise Center -->
+  <polygon points="300,260 314,288 344,282 320,305 338,332 308,318 282,340 288,308 258,295 288,286" fill="#FBBF24"/>
+</svg>

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#0F172A"/>
+  <!-- Geometric Wildlife Emblem: Royal Bengal Tiger & Forest -->
+  <circle cx="300" cy="270" r="195" fill="#1E293B" stroke="#F59E0B" stroke-width="5"/>
+  <!-- Forest Silhouettes -->
+  <polygon points="145,405 185,295 225,405" fill="#065F46"/>
+  <polygon points="375,405 415,295 455,405" fill="#065F46"/>
+  <!-- Tiger Head Geometric Illustration -->
+  <polygon points="205,180 245,140 262,195" fill="#F97316"/>
+  <polygon points="395,180 355,140 338,195" fill="#F97316"/>
+  <polygon points="205,195 300,155 395,195 385,315 300,368 215,315" fill="#FB923C"/>
+  <!-- Cheeks -->
+  <polygon points="215,260 265,285 250,335 215,310" fill="#FFF7ED"/>
+  <polygon points="385,260 335,285 350,335 385,310" fill="#FFF7ED"/>
+  <!-- Stripes -->
+  <g fill="#1E293B">
+    <polygon points="292,160 308,160 300,205"/>
+    <polygon points="235,198 272,212 242,226"/>
+    <polygon points="365,198 328,212 358,226"/>
+    <polygon points="222,238 258,244 226,258"/>
+    <polygon points="378,238 342,244 374,258"/>
+  </g>
+  <!-- Eyes & Nose -->
+  <circle cx="262" cy="246" r="12" fill="#FEF08A"/><circle cx="262" cy="246" r="6" fill="#0F172A"/>
+  <circle cx="338" cy="246" r="12" fill="#FEF08A"/><circle cx="338" cy="246" r="6" fill="#0F172A"/>
+  <polygon points="282,295 318,295 300,318" fill="#991B1B"/>
+  <path d="M272 332 Q300 350 328 332" fill="none" stroke="#1E293B" stroke-width="5"/>
+  <rect x="130" y="495" width="340" height="44" rx="8" fill="#F59E0B"/>
+  <text x="300" y="524" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="bold" fill="#0F172A">WILDLIFE CONSERVATION</text>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#064E3B"/>
+  <rect x="36" y="36" width="528" height="528" rx="28" fill="none" stroke="#A7F3D0" stroke-width="3" opacity="0.4"/>
+  <!-- Four Global Currency Coins -->
+  <g font-family="Georgia,serif" font-weight="bold" text-anchor="middle">
+    <circle cx="200" cy="200" r="88" fill="#F59E0B" stroke="#FEF3C7" stroke-width="6"/>
+    <text x="200" y="226" font-size="88" fill="#451A03">₹</text>
+    <circle cx="400" cy="200" r="88" fill="#3B82F6" stroke="#DBEAFE" stroke-width="6"/>
+    <text x="400" y="226" font-size="88" fill="#FFFFFF">€</text>
+    <circle cx="200" cy="400" r="88" fill="#10B981" stroke="#D1FAE5" stroke-width="6"/>
+    <text x="200" y="426" font-size="88" fill="#022C22">$</text>
+    <circle cx="400" cy="400" r="88" fill="#EF4444" stroke="#FEE2E2" stroke-width="6"/>
+    <text x="400" y="426" font-size="88" fill="#FFFFFF">¥</text>
+  </g>
+</svg>

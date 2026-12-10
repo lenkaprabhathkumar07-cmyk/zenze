@@ -25,6 +25,7 @@ interface FlipActionResponse {
   isMatch: boolean;
   gameWon: boolean;
   gameOver: boolean;
+  tooFast?: boolean;
   session?: CustomerProductTaskSession;
 }
 
@@ -37,9 +38,9 @@ export function MemoryIntelligenceGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
-  const totalCards = task.publicConfig.totalCards || 36;
-  const totalPairs = task.publicConfig.totalPairs || 18;
-  const maxMoves = task.publicConfig.maxMoves || 56;
+  const totalCards = task.publicConfig.totalCards || 20;
+  const totalPairs = task.publicConfig.totalPairs || 10;
+  const maxMoves = task.publicConfig.maxMoves || 30;
 
   const [matchedMap, setMatchedMap] = useState<Map<number, RevealedCard>>(() => {
     const map = new Map<number, RevealedCard>();
@@ -120,7 +121,10 @@ export function MemoryIntelligenceGame({
         setOpenCards([]);
         if (res.gameWon) {
           playSuccessSound();
-          setStatusNotice(`Matrix completed — all ${totalPairs} atelier pairs matched in ${res.movesUsed} moves.`);
+          setStatusNotice(`Matrix completed — all ${totalPairs} knowledge pairs matched in ${res.movesUsed} moves.`);
+        } else if (res.tooFast) {
+          playErrorSound();
+          setStatusNotice('Completed too rapidly to verify — reset and play carefully.');
         } else {
           playMatchSound();
         }
@@ -149,14 +153,14 @@ export function MemoryIntelligenceGame({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E8E4DC] dark:border-[#27272C] text-[11px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-        <span>6×6 Atelier Matrix · {totalPairs} Pairs</span>
+        <span>4×5 Knowledge Matrix · {totalPairs} Pairs</span>
         <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
           Matched {matchedPairs}/{totalPairs} · Moves {movesUsed}/{maxMoves}
         </span>
       </div>
 
-      {/* Responsive 6x6 Matrix */}
-      <div className="grid grid-cols-6 gap-1.5 sm:gap-2 max-w-[440px] mx-auto">
+      {/* Responsive 4x5 Matrix */}
+      <div className="grid grid-cols-5 gap-2 max-w-[440px] mx-auto">
         {Array.from({ length: totalCards }).map((_, idx) => {
           const matchedCard = matchedMap.get(idx);
           const openCard = openCards.find((c) => c.index === idx);
@@ -223,7 +227,7 @@ export function MemoryIntelligenceGame({
 
       <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
         <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-          Match all {totalPairs} silhouettes within {maxMoves} moves.
+          Match all {totalPairs} pairs within {maxMoves} moves.
         </span>
         <button
           type="button"

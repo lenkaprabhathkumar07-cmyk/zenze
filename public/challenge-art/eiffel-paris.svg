@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <defs>
+    <linearGradient id="evening" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#240046"/>
+      <stop offset="55%" stop-color="#7B2CBF"/>
+      <stop offset="100%" stop-color="#FF9E00"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="600" fill="url(#evening)"/>
+  <circle cx="450" cy="140" r="38" fill="#FFF3B0"/>
+  <!-- Stars -->
+  <circle cx="95" cy="80" r="3" fill="#FFF"/><circle cx="195" cy="52" r="2.5" fill="#FFF"/><circle cx="515" cy="95" r="2.5" fill="#FFF"/>
+  <!-- Eiffel Tower Silhouette -->
+  <polygon points="300,62 292,165 308,165" fill="#1A1423"/>
+  <polygon points="286,165 314,165 338,290 262,290" fill="#1A1423"/>
+  <polygon points="248,290 352,290 426,500 374,500 338,395 262,395 226,500 174,500" fill="#1A1423"/>
+  <path d="M242 500 Q300 422 358 500 Z" fill="#FF9E00" opacity="0.65"/>
+  <!-- Decks -->
+  <rect x="275" y="162" width="50" height="10" fill="#FFD166"/>
+  <rect x="252" y="286" width="96" height="12" fill="#FFD166"/>
+  <rect x="224" y="388" width="152" height="14" fill="#FFD166"/>
+  <!-- Champ de Mars Lawn -->
+  <rect y="500" width="600" height="100" fill="#1B4332"/>
+  <polygon points="250,500 350,500 405,600 195,600" fill="#52B788"/>
+</svg>

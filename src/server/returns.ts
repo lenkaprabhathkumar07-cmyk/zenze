@@ -191,8 +191,8 @@ export function getExchangeStockOptionsForOrderItem(
 ): ExchangeStockOption[] {
   const itemRow = db
     .prepare(`SELECT product_id FROM order_items WHERE id = ?`)
-    .get(orderItemId) as { product_id: number } | undefined;
-  if (!itemRow) return [];
+    .get(orderItemId) as { product_id: number | null } | undefined;
+  if (!itemRow || !itemRow.product_id) return [];
 
   const variants = db
     .prepare(

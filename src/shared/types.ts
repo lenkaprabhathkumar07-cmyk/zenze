@@ -38,7 +38,8 @@ export type PermissionKey =
   | 'support.respond_queries'
   | 'support.cancellations'
   | 'support.review_returns'
-  | 'support.escalate_refunds';
+  | 'support.escalate_refunds'
+  | 'tailor.manage_own_designs';
 
 export interface UserProfile {
   id: number;
@@ -136,6 +137,7 @@ export interface AdminProductPricing {
   totalInternalCostWithAllocation: number;
   normalEstimatedBalance: number;
   taskEstimatedBalance: number | null;
+  tasksEnabled: boolean;
   taskCompletionPrice: number | null;
   gstRate: number;
   gstMode: 'exclusive' | 'inclusive';
@@ -201,6 +203,7 @@ export interface Product {
   productHighlights?: string[];
   productCaption?: string;
   generatedViews?: ProductViewMedia[];
+  tasksEnabled: boolean;
   taskCompletionPrice?: number | null;
   isPublished: boolean;
   isTrending: boolean;
@@ -1328,38 +1331,87 @@ export interface TailorDesignRecord {
   tailorStaffId: number | null;
   tailorName: string;
   description: string;
+  fabricType: string;
   fabricInfo: string;
+  fabricAvailability: string;
+  stitchingDetails: string;
   department: FashionDepartment;
   dressType: string;
+  categoryName: string;
+  fabricPrice: number;
   startingPrice: number;
   stitchingCharges: number;
+  totalPrice: number;
   estimatedDeliveryDays: number;
   customizationAvailable: boolean;
+  otherDetails: string;
   images: string[];
   approvalStatus: TailorDesignApprovalStatus;
   approvalNotes: string;
   isActive: boolean;
+  tasksEnabled: boolean;
+  taskCompletionPrice?: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type StitchRequestStatus =
+  | 'New Request'
+  | 'Contact Pending'
+  | 'Contacted'
+  | 'Discussion in Progress'
+  | 'Deal Confirmed'
+  | 'Deal Rejected'
+  | 'Cancelled';
+
+export interface StitchRequestDeliveryAddress {
+  fullName?: string;
+  phone?: string;
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
 }
 
 export interface TailorDesignBookingRecord {
   id: number;
   bookingNumber: string;
   tailorDesignId: number;
+  tailorStaffId: number | null;
+  designCode?: string;
   designTitle: string;
+  designDescription?: string;
+  dressCategory?: string;
+  designImages?: string[];
+  fabricDetails?: string;
+  stitchingDetails?: string;
   tailorName: string;
   userId: number;
   customerName: string;
   customerEmail: string;
-  customerPhone: string;
+  customerPhone?: string;
   colorPreference: string;
+  fabricPreference: string;
   measurements: Record<string, string>;
   specialInstructions: string;
+  deliveryAddress: StitchRequestDeliveryAddress;
+  requiredDate: string;
+  fabricPriceSnapshot: number;
+  stitchingPriceSnapshot: number;
+  quotedPriceSnapshot: number;
   totalPrice: number;
+  agreedPrice: number | null;
+  tasksEnabledSnapshot?: boolean;
+  pricingMode?: 'normal' | 'task_completion';
+  specialPriceSnapshot?: number | null;
   estimatedDeliveryDays: number;
-  status: 'Requested' | 'Confirmed' | 'In Stitching' | 'Completed' | 'Cancelled';
+  status: StitchRequestStatus;
   adminNotes: string;
+  internalNotes?: string;
+  confirmedAt: string | null;
+  convertedOrderId: number | null;
+  convertedOrderNumber: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1377,7 +1429,7 @@ export type CoreChallengeType =
   | 'style_opinion'
   | 'referral_challenge';
 
-export type ChallengeDifficulty = 'standard' | 'advanced' | 'expert';
+export type ChallengeDifficulty = 'medium';
 
 export type TaskGameType =
   | CoreChallengeType
@@ -1418,10 +1470,11 @@ export interface ColourSwatchOption {
 export interface TaskGameConfig {
   difficulty?: ChallengeDifficulty;
   estimatedTimeSec?: number;
+  minCompletionSec?: number;
   timeLimitSec?: number;
   maxAttempts?: number;
   maxMoves?: number;
-  // Quiz / Fashion Intelligence
+  // Quiz / General Knowledge
   question?: string;
   options?: string[];
   correctOptionIndex?: number;
@@ -1446,7 +1499,7 @@ export interface TaskGameConfig {
   accountHandle?: string;
   proofInstructions?: string;
   shareCaption?: string;
-  // Style Opinion Studio
+  // General Knowledge Match Studio (legacy key style_opinion)
   scenarioPrompt?: string;
   pairingOptions?: StylePairingOption[];
   followUpQuestion?: string;
@@ -1473,22 +1526,25 @@ export interface TaskGameRecord {
 }
 
 export interface CustomerChallengePublicConfig {
+  // Multi-step progress tracking
+  currentStep?: number;
+  totalSteps?: number;
   // Common display hints
   categoryLabel?: string;
   hint?: string;
   hintsRevealed?: string[];
-  // Fashion Intelligence / Legacy Quiz
+  // General Knowledge Quiz (coreType: fashion_intelligence)
   question?: string;
   options?: string[];
   // Word Intelligence
   scrambledLetters?: string[];
   scrambledWord?: string;
   wordLength?: number;
-  // Number Intelligence / Legacy Puzzle
+  // Number Intelligence / Logic
   puzzlePrompt?: string;
   sequence?: Array<number | string>;
   unitLabel?: string;
-  // Memory Intelligence (6x6 = 36 cards, 18 pairs)
+  // Memory Intelligence (4x5 = 20 cards, 10 pairs)
   gridSize?: number;
   totalCards?: number;
   totalPairs?: number;
@@ -1503,8 +1559,10 @@ export interface CustomerChallengePublicConfig {
     imageUrl: string;
     toneHex: string;
   }>;
-  // Image Reconstruction (5x5 sliding puzzle)
+  // Image Reconstruction (4x4 sliding puzzle)
   initialBoard?: number[];
+  currentBoard?: number[];
+  movesHistory?: number[];
   imageUrl?: string;
   // Colour Precision (multi-round hex discrimination)
   currentRound?: number;
@@ -1520,7 +1578,7 @@ export interface CustomerChallengePublicConfig {
   accountHandle?: string;
   shareCaption?: string;
   proofInstructions?: string;
-  // Style Opinion Studio
+  // General Knowledge Match Studio (coreType: style_opinion)
   scenarioPrompt?: string;
   pairingOptions?: StylePairingOption[];
   followUpQuestion?: string;
@@ -1545,10 +1603,13 @@ export interface CustomerProductTaskItem {
   verificationMode: 'deterministic' | 'ai_vision' | 'admin_review';
   difficulty: ChallengeDifficulty;
   estimatedTimeSec: number;
+  minCompletionSec: number;
   timeLimitSec: number;
   maxAttempts: number;
   attemptsUsed: number;
   startedAt: string | null;
+  completedAt: string | null;
+  completionDurationSec: number | null;
   aiGenerated?: boolean;
   isRequired: boolean;
   displayOrder: number;
@@ -1563,6 +1624,9 @@ export interface CustomerProductTaskItem {
 
 export interface CustomerProductTaskSession {
   sessionKey: string;
+  targetType?: 'product' | 'tailor_design';
+  tailorDesignId?: number;
+  tasksEnabled: boolean;
   productId: number;
   productName: string;
   productSlug?: string;
@@ -1639,6 +1703,7 @@ export interface AiProductDraft {
   otherCharges: number | null;
   companyProfit: number | null;
   normalPrice: number | null;
+  tasksEnabled: boolean;
   taskCompletionPrice: number | null;
   pricingMismatchConfirmed: boolean;
   availableSizes: string[];

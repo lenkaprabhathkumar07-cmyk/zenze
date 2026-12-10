@@ -31,6 +31,7 @@ import {
 } from './pricing.ts';
 import { hashSignal } from './gameEngine.ts';
 import {
+  bindGuestTaskSessionToUser,
   buildCustomerTaskSessionResponse,
   qualifyReferralVisitOrSignup,
   registerSmartAdminAndTaskRoutes,
@@ -141,6 +142,7 @@ import {
   mapTailorDesign,
   mapTailorDesignBooking,
   saveFashionExperienceConfig,
+  STITCH_REQUEST_STATUSES,
 } from './fashion.ts';
 import type {
   Address,
@@ -157,6 +159,7 @@ import type {
   PreferredPaymentMethod,
   ProductType,
   ReturnReasonCode,
+  StitchRequestStatus,
   ReturnRequestType,
   SalaryPaymentMethod,
   StaffJobRole,
@@ -802,10 +805,15 @@ export function registerApiRoutes(app: Express): void {
       `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
     ).run(userId, cleanName, cleanPhone, cleanPhone, referralCode);
 
+    const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
+    if (incomingTaskKey) {
+      bindGuestTaskSessionToUser(incomingTaskKey, userId);
+    }
+
     if (inviteReferralCode && String(inviteReferralCode).trim().toUpperCase().startsWith('ZENZE-')) {
       qualifyReferralVisitOrSignup({
         referralCode: String(inviteReferralCode).trim(),
-        visitorKey: String(visitorKey || req.headers['x-zenze-task-session'] || '').trim(),
+        visitorKey: incomingTaskKey,
         visitorUserId: userId,
         visitorEmail: cleanEmail,
         ipHash: hashSignal(req.ip || req.socket.remoteAddress || 'unknown'),
@@ -836,7 +844,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, visitorKey } = req.body as { email?: string; password?: string; visitorKey?: string };
     const cleanEmail = String(email || '').trim().toLowerCase();
     const rawPass = String(password || '');
 
@@ -850,6 +858,10 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const userId = Number(userRow.id);
+    const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
+    if (incomingTaskKey) {
+      bindGuestTaskSessionToUser(incomingTaskKey, userId);
+    }
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
     const prefSec =
       userRow.preferred_fashion_section === 'Mens' || userRow.preferred_fashion_section === 'Womens'
@@ -8041,30 +8053,75 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json({ request: mapCustomDesignRequest(created) });
   });
 
-  // Public Approved Tailor Designs & Customer Bookings
-  app.get('/api/tailor-designs', (_req: Request, res: Response) => {
+  // ==================== STITCH MY DRESS MARKETPLACE: PUBLIC, CUSTOMER, TAILOR & ADMIN ====================
+
+  // Public storefront: STRICTLY Admin-approved AND active tailor designs with search, category & price sorting
+  app.get('/api/tailor-designs', (req: Request, res: Response) => {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
+    const department = typeof req.query.department === 'string' ? req.query.department.trim() : '';
+    const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'newest';
+
+    const conditions: string[] = [`approval_status = 'approved'`, `is_active = 1`];
+    const params: Array<string | number> = [];
+
+    if (department === 'Womens' || department === 'Mens') {
+      conditions.push(`department = ?`);
+      params.push(department);
+    }
+    if (category && category !== 'all') {
+      conditions.push(`(LOWER(category_name) = ? OR LOWER(dress_type) = ?)`);
+      params.push(category, category);
+    }
+    if (search) {
+      const q = `%${search}%`;
+      conditions.push(
+        `(LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(fabric_type) LIKE ? OR LOWER(fabric_info) LIKE ? OR LOWER(dress_type) LIKE ? OR LOWER(category_name) LIKE ? OR LOWER(tailor_name) LIKE ?)`
+      );
+      params.push(q, q, q, q, q, q, q);
+    }
+
+    const orderBy =
+      sort === 'price_asc'
+        ? `COALESCE(NULLIF(total_price, 0), COALESCE(fabric_price, starting_price, 0) + COALESCE(stitching_charges, 0)) ASC, id DESC`
+        : sort === 'price_desc'
+          ? `COALESCE(NULLIF(total_price, 0), COALESCE(fabric_price, starting_price, 0) + COALESCE(stitching_charges, 0)) DESC, id DESC`
+          : `id DESC`;
+
     const rows = db
-      .prepare(
-        `SELECT * FROM tailor_designs WHERE approval_status = 'approved' AND is_active = 1 ORDER BY id DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
+      .prepare(`SELECT * FROM tailor_designs WHERE ${conditions.join(' AND ')} ORDER BY ${orderBy}`)
+      .all(...params) as Array<Record<string, unknown>>;
+
     res.json({ designs: rows.map(mapTailorDesign) });
   });
 
-  app.get('/api/customer/tailor-design-bookings', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  // Customer: view ONLY own Stitch My Dress requests (never exposes Admin internalNotes)
+  const listCustomerStitchRequests = (req: AuthenticatedRequest, res: Response) => {
     const rows = db
       .prepare(
-        `SELECT b.*, td.title AS design_title, td.tailor_name AS tailor_name
+        `SELECT b.*,
+                td.design_code AS design_code,
+                td.title AS design_title,
+                td.description AS design_description,
+                COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                td.images_json AS design_images_json,
+                td.fabric_info AS fabric_details,
+                td.stitching_details AS stitching_details,
+                td.tailor_name AS tailor_name
          FROM tailor_design_bookings b
          JOIN tailor_designs td ON td.id = b.tailor_design_id
          WHERE b.user_id = ?
          ORDER BY b.id DESC`
       )
       .all(req.user!.id) as Array<Record<string, unknown>>;
-    res.json({ bookings: rows.map(mapTailorDesignBooking) });
-  });
+    const mapped = rows.map((r) => mapTailorDesignBooking(r, { includeAdminFields: false }));
+    res.json({ bookings: mapped, requests: mapped });
+  };
+  app.get('/api/customer/tailor-design-bookings', requireAuth, listCustomerStitchRequests);
+  app.get('/api/customer/stitch-requests', requireAuth, listCustomerStitchRequests);
 
-  app.post('/api/customer/tailor-design-bookings', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  // Customer: submit "Request This Design" (creates request only — NO order creation or payment collection)
+  const createCustomerStitchRequest = (req: AuthenticatedRequest, res: Response) => {
     const b = req.body as Record<string, unknown>;
     const tailorDesignId = Number(b.tailorDesignId);
     if (!Number.isInteger(tailorDesignId) || tailorDesignId <= 0) {
@@ -8081,6 +8138,32 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    // Prevent duplicate accidental submissions while an active open request already exists
+    const duplicateRow = db
+      .prepare(
+        `SELECT id, booking_number, status
+         FROM tailor_design_bookings
+         WHERE user_id = ?
+           AND tailor_design_id = ?
+           AND converted_order_id IS NULL
+           AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Deal Confirmed')
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(req.user!.id, tailorDesignId) as { id: number; booking_number: string; status: string } | undefined;
+
+    if (duplicateRow) {
+      res.status(409).json({
+        error: `You already have an active request (${duplicateRow.booking_number}) for this design. Our ZENZE team will contact you shortly.`,
+        existingRequestId: Number(duplicateRow.id),
+      });
+      return;
+    }
+
+    const userRow = db
+      .prepare(`SELECT id, name, email, phone FROM users WHERE id = ?`)
+      .get(req.user!.id) as { id: number; name: string; email: string; phone: string } | undefined;
+
     const rawMeasurements =
       b.measurements && typeof b.measurements === 'object'
         ? (b.measurements as Record<string, unknown>)
@@ -8091,43 +8174,95 @@ export function registerApiRoutes(app: Express): void {
       if (val) cleanMeasurements[k.slice(0, 40)] = val.slice(0, 60);
     }
 
-    const totalPrice =
-      Number(designRow.starting_price || 0) + Number(designRow.stitching_charges || 0);
-    const estimatedDeliveryDays = Number(designRow.estimated_delivery_days || 10);
+    const rawAddr =
+      b.deliveryAddress && typeof b.deliveryAddress === 'object'
+        ? (b.deliveryAddress as Record<string, unknown>)
+        : {};
+    const cleanAddress = {
+      fullName: String(rawAddr.fullName || userRow?.name || req.user!.name || '').trim().slice(0, 120),
+      phone: String(rawAddr.phone || userRow?.phone || req.user!.phone || '').trim().slice(0, 30),
+      line1: String(rawAddr.line1 || '').trim().slice(0, 200),
+      line2: String(rawAddr.line2 || '').trim().slice(0, 200),
+      city: String(rawAddr.city || '').trim().slice(0, 80),
+      state: String(rawAddr.state || '').trim().slice(0, 80),
+      pincode: String(rawAddr.pincode || '').trim().slice(0, 20),
+    };
+
+    const fabricPriceSnap = Math.max(
+      0,
+      Number(designRow.fabric_price ?? designRow.starting_price ?? 0)
+    );
+    const stitchingPriceSnap = Math.max(0, Number(designRow.stitching_charges || 0));
+    const quotedTotal =
+      Number(designRow.total_price || 0) > 0
+        ? Number(designRow.total_price)
+        : fabricPriceSnap + stitchingPriceSnap;
+    const estimatedDeliveryDays = Math.max(1, Number(designRow.estimated_delivery_days || 10));
     const bookingNumber = generateTailorBookingNumber();
+    const customerName = String(userRow?.name || req.user!.name || '').trim();
+    const customerEmail = String(userRow?.email || req.user!.email || '').trim();
+    const customerPhone = String(userRow?.phone || req.user!.phone || '').trim();
 
     const info = db
       .prepare(
         `INSERT INTO tailor_design_bookings (
-          booking_number, tailor_design_id, user_id, customer_name, customer_email, customer_phone,
-          color_preference, measurements_json, special_instructions, total_price, estimated_delivery_days, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Requested')`
+          booking_number, tailor_design_id, tailor_staff_id, tailor_name_snapshot, design_title_snapshot,
+          user_id, customer_name, customer_email, customer_phone,
+          color_preference, fabric_preference, measurements_json, special_instructions,
+          delivery_address_json, required_date,
+          fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price,
+          estimated_delivery_days, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
       )
       .run(
         bookingNumber,
         tailorDesignId,
+        designRow.tailor_staff_id ? Number(designRow.tailor_staff_id) : null,
+        String(designRow.tailor_name || ''),
+        String(designRow.title || ''),
         req.user!.id,
-        String(b.customerName || req.user!.name || '').trim() || req.user!.name,
-        req.user!.email,
-        String(b.customerPhone || req.user!.phone || '').trim() || req.user!.phone,
-        String(b.colorPreference || '').trim(),
+        customerName,
+        customerEmail,
+        customerPhone,
+        String(b.colorPreference || '').trim().slice(0, 120),
+        String(b.fabricPreference || '').trim().slice(0, 120),
         JSON.stringify(cleanMeasurements),
-        String(b.specialInstructions || '').trim(),
-        totalPrice,
+        String(b.specialInstructions || '').trim().slice(0, 1000),
+        JSON.stringify(cleanAddress),
+        String(b.requiredDate || '').trim().slice(0, 40),
+        fabricPriceSnap,
+        stitchingPriceSnap,
+        quotedTotal,
+        quotedTotal,
         estimatedDeliveryDays
       );
 
     const created = db
       .prepare(
-        `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
+        `SELECT bk.*,
+                td.design_code AS design_code,
+                td.title AS design_title,
+                td.description AS design_description,
+                COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                td.images_json AS design_images_json,
+                td.fabric_info AS fabric_details,
+                td.stitching_details AS stitching_details,
+                td.tailor_name AS tailor_name
          FROM tailor_design_bookings bk
          JOIN tailor_designs td ON td.id = bk.tailor_design_id
          WHERE bk.id = ?`
       )
       .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
 
-    res.status(201).json({ booking: mapTailorDesignBooking(created) });
-  });
+    const mapped = mapTailorDesignBooking(created, { includeAdminFields: false });
+    res.status(201).json({
+      booking: mapped,
+      request: mapped,
+      message: 'Your request has been submitted. Our ZENZE team will contact you shortly.',
+    });
+  };
+  app.post('/api/customer/tailor-design-bookings', requireAuth, createCustomerStitchRequest);
+  app.post('/api/customer/stitch-requests', requireAuth, createCustomerStitchRequest);
 
   // Admin Fashion Experience Configuration & Section Manager
   app.get('/api/admin/fashion-experience', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
@@ -8253,77 +8388,381 @@ export function registerApiRoutes(app: Express): void {
     }
   );
 
-  // Admin & Staff Tailor Original Designs & Bookings (Service 3)
-  app.get(
-    '/api/admin/tailor-designs',
-    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
-    (_req: AuthenticatedRequest, res: Response) => {
-      const rows = db
-        .prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`)
-        .all() as Array<Record<string, unknown>>;
-      res.json({ designs: rows.map(mapTailorDesign) });
-    }
-  );
+  // ==================== TAILOR STUDIO APIs (OWN DESIGNS ONLY — NO CUSTOMER PII) ====================
 
-  app.post(
-    '/api/admin/tailor-designs',
-    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
-    (req: AuthenticatedRequest, res: Response) => {
-      const b = req.body as Record<string, unknown>;
-      const title = String(b.title || '').trim();
-      const tailorName = String(b.tailorName || req.user!.name || '').trim();
-      if (!title || !tailorName) {
-        res.status(400).json({ error: 'Design title and tailor / designer name are required.' });
+  const requireTailorPortalAccess = (req: AuthenticatedRequest, res: Response, next: () => void) => {
+    const allowed: PermissionKey[] = [
+      'tailor.manage_own_designs',
+      'products.create',
+      'products.edit',
+      'stitching.view',
+      'stitching.update_progress',
+    ];
+    return requirePermission(allowed)(req, res, () => {
+      if (req.user!.role !== 'admin' && !req.user!.staffId) {
+        res.status(403).json({ error: 'Registered tailor account is required.' });
         return;
       }
+      next();
+    });
+  };
 
-      const rawImgs = Array.isArray(b.images) ? (b.images as unknown[]) : [];
-      const safeImgs = rawImgs
+  // Tailor photo upload (strict MIME + 5MB + path confinement inside UPLOAD_ROOT)
+  app.post('/api/tailor/upload-image', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP design images are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image exceeds 5MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'tailor')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 18) || 'tailor';
+    const targetName = `td-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  // Tailor: list ONLY own submitted designs (Admin sees all)
+  app.get('/api/tailor/designs', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
+    if (req.user!.role === 'admin') {
+      const rows = db.prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`).all() as Array<Record<string, unknown>>;
+      res.json({ designs: rows.map(mapTailorDesign) });
+      return;
+    }
+    const rows = db
+      .prepare(`SELECT * FROM tailor_designs WHERE tailor_staff_id = ? ORDER BY id DESC`)
+      .all(Number(req.user!.staffId)) as Array<Record<string, unknown>>;
+    res.json({ designs: rows.map(mapTailorDesign) });
+  });
+
+  const validateAndNormalizeDesignInput = (b: Record<string, unknown>, existing?: Record<string, unknown>) => {
+    const title = b.title !== undefined ? String(b.title).trim() : String(existing?.title || '').trim();
+    if (!title || title.length < 2) {
+      return { error: 'Design name / title is required.' } as const;
+    }
+    const rawCategory = b.categoryName !== undefined
+      ? String(b.categoryName).trim()
+      : b.dressType !== undefined
+        ? String(b.dressType).trim()
+        : String(existing?.category_name || existing?.dress_type || '').trim();
+    if (!rawCategory) {
+      return { error: 'Dress category is required.' } as const;
+    }
+    const fabricType = b.fabricType !== undefined ? String(b.fabricType).trim() : String(existing?.fabric_type || '').trim();
+    const fabricInfo = b.fabricInfo !== undefined ? String(b.fabricInfo).trim() : String(existing?.fabric_info || '').trim();
+    const fabricAvailability =
+      b.fabricAvailability !== undefined
+        ? String(b.fabricAvailability).trim() || 'In Stock'
+        : String(existing?.fabric_availability || 'In Stock');
+    const stitchingDetails =
+      b.stitchingDetails !== undefined
+        ? String(b.stitchingDetails).trim()
+        : String(existing?.stitching_details || '').trim();
+    const description =
+      b.description !== undefined ? String(b.description).trim() : String(existing?.description || '').trim();
+    const otherDetails =
+      b.otherDetails !== undefined ? String(b.otherDetails).trim() : String(existing?.other_details || '').trim();
+
+    const rawFabricPrice =
+      b.fabricPrice !== undefined
+        ? Number(b.fabricPrice)
+        : b.startingPrice !== undefined
+          ? Number(b.startingPrice)
+          : Number(existing?.fabric_price ?? existing?.starting_price ?? 0);
+    const rawStitchingPrice =
+      b.stitchingCharges !== undefined
+        ? Number(b.stitchingCharges)
+        : Number(existing?.stitching_charges ?? 0);
+
+    if (!Number.isFinite(rawFabricPrice) || rawFabricPrice < 0) {
+      return { error: 'Fabric price must be a non-negative number.' } as const;
+    }
+    if (!Number.isFinite(rawStitchingPrice) || rawStitchingPrice < 0) {
+      return { error: 'Stitching price must be a non-negative number.' } as const;
+    }
+
+    const fabricPrice = Math.round(rawFabricPrice * 100) / 100;
+    const stitchingCharges = Math.round(rawStitchingPrice * 100) / 100;
+    const computedTotal = Math.round((fabricPrice + stitchingCharges) * 100) / 100;
+    let totalPrice = computedTotal;
+    if (b.totalPrice !== undefined && b.totalPrice !== null && b.totalPrice !== '') {
+      const explicitTotal = Number(b.totalPrice);
+      if (!Number.isFinite(explicitTotal) || explicitTotal < 0) {
+        return { error: 'Total quoted price must be a non-negative number.' } as const;
+      }
+      totalPrice = Math.round(explicitTotal * 100) / 100;
+    } else if (existing && b.fabricPrice === undefined && b.startingPrice === undefined && b.stitchingCharges === undefined) {
+      totalPrice = Number(existing.total_price || computedTotal);
+    }
+
+    if (totalPrice <= 0) {
+      return { error: 'Total quoted price must be greater than ₹0.' } as const;
+    }
+
+    const rawDays =
+      b.estimatedDeliveryDays !== undefined
+        ? Number(b.estimatedDeliveryDays)
+        : Number(existing?.estimated_delivery_days || 10);
+    if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 180) {
+      return { error: 'Estimated preparation time must be between 1 and 180 days.' } as const;
+    }
+    const estimatedDeliveryDays = Math.round(rawDays);
+
+    let images: string[] = [];
+    if (Array.isArray(b.images)) {
+      images = b.images
         .map((u) => String(u || '').trim())
         .filter((u) => u && isSafeAssetOrUploadUrl(u))
         .slice(0, 8);
-
-      const isAdmin = req.user!.role === 'admin';
-      const approvalStatus = isAdmin && b.approvalStatus === 'approved' ? 'approved' : isAdmin ? 'approved' : 'pending';
-      const designCode = generateTailorDesignCode();
-
-      const info = db
-        .prepare(
-          `INSERT INTO tailor_designs (
-            design_code, title, tailor_staff_id, tailor_name, description, fabric_info,
-            department, dress_type, starting_price, stitching_charges, estimated_delivery_days,
-            customization_available, images_json, approval_status, approval_notes, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          designCode,
-          title,
-          req.user!.staffId ?? (b.tailorStaffId ? Number(b.tailorStaffId) : null),
-          tailorName,
-          String(b.description || '').trim(),
-          String(b.fabricInfo || '').trim(),
-          b.department === 'Mens' ? 'Mens' : 'Womens',
-          String(b.dressType || 'Bespoke Dress').trim(),
-          Math.max(0, Number(b.startingPrice) || 0),
-          Math.max(0, Number(b.stitchingCharges) || 0),
-          Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)),
-          b.customizationAvailable === false ? 0 : 1,
-          JSON.stringify(safeImgs),
-          approvalStatus,
-          String(b.approvalNotes || ''),
-          b.isActive === false ? 0 : 1
-        );
-
-      const created = db
-        .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
-        .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
-      res.status(201).json({ design: mapTailorDesign(created) });
+    } else if (existing) {
+      try {
+        images = JSON.parse(String(existing.images_json || '[]')) as string[];
+      } catch {
+        images = [];
+      }
     }
-  );
 
-  app.put(
-    '/api/admin/tailor-designs/:id',
-    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
+    const department =
+      b.department === 'Mens'
+        ? 'Mens'
+        : b.department === 'Womens'
+          ? 'Womens'
+          : existing?.department === 'Mens'
+            ? 'Mens'
+            : 'Womens';
+
+    return {
+      title: title.slice(0, 140),
+      categoryName: rawCategory.slice(0, 80),
+      dressType: (b.dressType !== undefined ? String(b.dressType).trim() : rawCategory).slice(0, 80),
+      department,
+      fabricType: fabricType.slice(0, 120),
+      fabricInfo: fabricInfo.slice(0, 400),
+      fabricAvailability: fabricAvailability.slice(0, 80),
+      stitchingDetails: stitchingDetails.slice(0, 600),
+      description: description.slice(0, 1500),
+      otherDetails: otherDetails.slice(0, 600),
+      fabricPrice,
+      stitchingCharges,
+      totalPrice,
+      estimatedDeliveryDays,
+      customizationAvailable:
+        b.customizationAvailable !== undefined
+          ? Boolean(b.customizationAvailable)
+          : existing
+            ? Boolean(existing.customization_available)
+            : true,
+      images,
+      isActive:
+        b.isActive !== undefined ? Boolean(b.isActive) : existing ? Boolean(existing.is_active) : true,
+    } as const;
+  };
+
+  // Tailor: submit new design (always remains 'pending' until Admin approval)
+  app.post('/api/tailor/designs', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const parsed = validateAndNormalizeDesignInput(b);
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const isAdmin = req.user!.role === 'admin';
+    const staffRow = req.user!.staffId
+      ? (db.prepare(`SELECT id, full_name FROM staff WHERE id = ?`).get(req.user!.staffId) as
+          | { id: number; full_name: string }
+          | undefined)
+      : undefined;
+
+    const tailorStaffId = isAdmin && b.tailorStaffId ? Number(b.tailorStaffId) : req.user!.staffId ?? null;
+    let tailorName = isAdmin
+      ? String(b.tailorName || staffRow?.full_name || req.user!.name || '').trim()
+      : String(staffRow?.full_name || req.user!.name || '').trim();
+    if (isAdmin && tailorStaffId && !b.tailorName) {
+      const targetStaff = db.prepare(`SELECT full_name FROM staff WHERE id = ?`).get(tailorStaffId) as
+        | { full_name: string }
+        | undefined;
+      if (targetStaff?.full_name) tailorName = targetStaff.full_name;
+    }
+    if (!tailorName) {
+      res.status(400).json({ error: 'Tailor name is required.' });
+      return;
+    }
+
+    const approvalStatus =
+      isAdmin && ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
+        ? String(b.approvalStatus)
+        : 'pending';
+    const designCode = generateTailorDesignCode();
+
+    const info = db
+      .prepare(
+        `INSERT INTO tailor_designs (
+          design_code, title, tailor_staff_id, tailor_name, description,
+          fabric_type, fabric_info, fabric_availability, stitching_details,
+          department, dress_type, category_name,
+          fabric_price, starting_price, stitching_charges, total_price,
+          estimated_delivery_days, customization_available, other_details,
+          images_json, approval_status, approval_notes, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        designCode,
+        parsed.title,
+        tailorStaffId,
+        tailorName,
+        parsed.description,
+        parsed.fabricType,
+        parsed.fabricInfo,
+        parsed.fabricAvailability,
+        parsed.stitchingDetails,
+        parsed.department,
+        parsed.dressType,
+        parsed.categoryName,
+        parsed.fabricPrice,
+        parsed.fabricPrice,
+        parsed.stitchingCharges,
+        parsed.totalPrice,
+        parsed.estimatedDeliveryDays,
+        parsed.customizationAvailable ? 1 : 0,
+        parsed.otherDetails,
+        JSON.stringify(parsed.images),
+        approvalStatus,
+        isAdmin ? String(b.approvalNotes || '') : '',
+        parsed.isActive ? 1 : 0
+      );
+
+    const created = db
+      .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
+      .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+
+    logStaffActivity({
+      staffId: tailorStaffId,
+      userId: req.user!.id,
+      staffCode: req.user!.staffCode || '',
+      roleKey: req.user!.jobRole || req.user!.role,
+      eventType: 'tailor_design_created',
+      summary: `Submitted design ${parsed.title} (${designCode}) for Admin approval.`,
+    });
+
+    res.status(201).json({ design: mapTailorDesign(created) });
+  });
+
+  // Tailor: edit ONLY own design (material edits by non-admin reset approval_status to 'pending')
+  app.put('/api/tailor/designs/:id', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Tailor design not found.' });
+      return;
+    }
+
+    const isAdmin = req.user!.role === 'admin';
+    if (!isAdmin && Number(existing.tailor_staff_id) !== Number(req.user!.staffId)) {
+      res.status(403).json({ error: 'Forbidden: tailors can manage only their own submitted designs.' });
+      return;
+    }
+
+    const b = req.body as Record<string, unknown>;
+    const parsed = validateAndNormalizeDesignInput(b, existing);
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const materialEdited =
+      b.title !== undefined ||
+      b.description !== undefined ||
+      b.fabricType !== undefined ||
+      b.fabricInfo !== undefined ||
+      b.fabricAvailability !== undefined ||
+      b.stitchingDetails !== undefined ||
+      b.dressType !== undefined ||
+      b.categoryName !== undefined ||
+      b.department !== undefined ||
+      b.fabricPrice !== undefined ||
+      b.startingPrice !== undefined ||
+      b.stitchingCharges !== undefined ||
+      b.totalPrice !== undefined ||
+      b.estimatedDeliveryDays !== undefined ||
+      b.otherDetails !== undefined ||
+      b.images !== undefined;
+
+    let nextApprovalStatus = String(existing.approval_status);
+    let nextApprovalNotes = String(existing.approval_notes || '');
+    if (isAdmin) {
+      if (['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))) {
+        nextApprovalStatus = String(b.approvalStatus);
+      }
+      if (b.approvalNotes !== undefined) {
+        nextApprovalNotes = String(b.approvalNotes);
+      }
+    } else if (materialEdited) {
+      nextApprovalStatus = 'pending';
+    }
+
+    db.prepare(
+      `UPDATE tailor_designs SET
+        title = ?, description = ?,
+        fabric_type = ?, fabric_info = ?, fabric_availability = ?, stitching_details = ?,
+        department = ?, dress_type = ?, category_name = ?,
+        fabric_price = ?, starting_price = ?, stitching_charges = ?, total_price = ?,
+        estimated_delivery_days = ?, customization_available = ?, other_details = ?,
+        images_json = ?, approval_status = ?, approval_notes = ?, is_active = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      parsed.title,
+      parsed.description,
+      parsed.fabricType,
+      parsed.fabricInfo,
+      parsed.fabricAvailability,
+      parsed.stitchingDetails,
+      parsed.department,
+      parsed.dressType,
+      parsed.categoryName,
+      parsed.fabricPrice,
+      parsed.fabricPrice,
+      parsed.stitchingCharges,
+      parsed.totalPrice,
+      parsed.estimatedDeliveryDays,
+      parsed.customizationAvailable ? 1 : 0,
+      parsed.otherDetails,
+      JSON.stringify(parsed.images),
+      nextApprovalStatus,
+      nextApprovalNotes,
+      parsed.isActive ? 1 : 0,
+      id
+    );
+
+    const updated = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as Record<string, unknown>;
+    res.json({ design: mapTailorDesign(updated) });
+  });
+
+  // Tailor: deactivate/reactivate ONLY own design without triggering re-approval
+  app.patch(
+    '/api/tailor/designs/:id/status',
+    requireTailorPortalAccess,
     (req: AuthenticatedRequest, res: Response) => {
       const id = Number(req.params.id);
       const existing = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as
@@ -8333,54 +8772,170 @@ export function registerApiRoutes(app: Express): void {
         res.status(404).json({ error: 'Tailor design not found.' });
         return;
       }
-
-      const b = req.body as Record<string, unknown>;
-      const isAdmin = req.user!.role === 'admin';
-      const nextApprovalStatus =
-        isAdmin && ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
-          ? String(b.approvalStatus)
-          : String(existing.approval_status);
-
-      const nextImagesJson = Array.isArray(b.images)
-        ? JSON.stringify(
-            b.images
-              .map((u) => String(u || '').trim())
-              .filter((u) => u && isSafeAssetOrUploadUrl(u))
-              .slice(0, 8)
-          )
-        : String(existing.images_json || '[]');
-
-      db.prepare(
-        `UPDATE tailor_designs SET
-          title = ?, tailor_name = ?, description = ?, fabric_info = ?,
-          department = ?, dress_type = ?, starting_price = ?, stitching_charges = ?,
-          estimated_delivery_days = ?, customization_available = ?, images_json = ?,
-          approval_status = ?, approval_notes = ?, is_active = ?, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(
-        b.title !== undefined ? String(b.title).trim() || String(existing.title) : String(existing.title),
-        b.tailorName !== undefined ? String(b.tailorName).trim() || String(existing.tailor_name) : String(existing.tailor_name),
-        b.description !== undefined ? String(b.description).trim() : String(existing.description),
-        b.fabricInfo !== undefined ? String(b.fabricInfo).trim() : String(existing.fabric_info),
-        b.department === 'Mens' ? 'Mens' : b.department === 'Womens' ? 'Womens' : String(existing.department),
-        b.dressType !== undefined ? String(b.dressType).trim() : String(existing.dress_type),
-        b.startingPrice !== undefined ? Math.max(0, Number(b.startingPrice) || 0) : Number(existing.starting_price),
-        b.stitchingCharges !== undefined ? Math.max(0, Number(b.stitchingCharges) || 0) : Number(existing.stitching_charges),
-        b.estimatedDeliveryDays !== undefined ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)) : Number(existing.estimated_delivery_days),
-        b.customizationAvailable !== undefined ? (b.customizationAvailable ? 1 : 0) : Number(existing.customization_available),
-        nextImagesJson,
-        nextApprovalStatus,
-        b.approvalNotes !== undefined ? String(b.approvalNotes) : String(existing.approval_notes || ''),
-        b.isActive !== undefined ? (b.isActive ? 1 : 0) : Number(existing.is_active),
+      if (req.user!.role !== 'admin' && Number(existing.tailor_staff_id) !== Number(req.user!.staffId)) {
+        res.status(403).json({ error: 'Forbidden: tailors can manage only their own submitted designs.' });
+        return;
+      }
+      const nextActive = Boolean((req.body as { isActive?: boolean }).isActive) ? 1 : 0;
+      db.prepare(`UPDATE tailor_designs SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextActive,
         id
       );
-
-      const updated = db
-        .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
-        .get(id) as Record<string, unknown>;
+      const updated = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as Record<string, unknown>;
       res.json({ design: mapTailorDesign(updated) });
     }
   );
+
+  // ==================== ADMIN-ONLY TAILOR APPROVALS & STITCH MY DRESS REQUESTS ====================
+
+  app.get('/api/admin/tailor-designs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const approvalStatus = typeof req.query.approvalStatus === 'string' ? req.query.approvalStatus : '';
+    const rows =
+      approvalStatus && ['pending', 'approved', 'rejected'].includes(approvalStatus)
+        ? (db
+            .prepare(`SELECT * FROM tailor_designs WHERE approval_status = ? ORDER BY id DESC`)
+            .all(approvalStatus) as Array<Record<string, unknown>>)
+        : (db.prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`).all() as Array<Record<string, unknown>>);
+    res.json({ designs: rows.map(mapTailorDesign) });
+  });
+
+  app.post('/api/admin/tailor-designs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const parsed = validateAndNormalizeDesignInput(b);
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const tailorStaffId = b.tailorStaffId ? Number(b.tailorStaffId) : null;
+    let tailorName = String(b.tailorName || req.user!.name || '').trim();
+    if (tailorStaffId && !tailorName) {
+      const staffRow = db.prepare(`SELECT full_name FROM staff WHERE id = ?`).get(tailorStaffId) as
+        | { full_name: string }
+        | undefined;
+      if (staffRow?.full_name) tailorName = staffRow.full_name;
+    }
+    if (!tailorName) {
+      res.status(400).json({ error: 'Tailor name is required.' });
+      return;
+    }
+
+    const approvalStatus = ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
+      ? String(b.approvalStatus)
+      : 'approved';
+    const designCode = generateTailorDesignCode();
+
+    const info = db
+      .prepare(
+        `INSERT INTO tailor_designs (
+          design_code, title, tailor_staff_id, tailor_name, description,
+          fabric_type, fabric_info, fabric_availability, stitching_details,
+          department, dress_type, category_name,
+          fabric_price, starting_price, stitching_charges, total_price,
+          estimated_delivery_days, customization_available, other_details,
+          images_json, approval_status, approval_notes, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        designCode,
+        parsed.title,
+        tailorStaffId,
+        tailorName,
+        parsed.description,
+        parsed.fabricType,
+        parsed.fabricInfo,
+        parsed.fabricAvailability,
+        parsed.stitchingDetails,
+        parsed.department,
+        parsed.dressType,
+        parsed.categoryName,
+        parsed.fabricPrice,
+        parsed.fabricPrice,
+        parsed.stitchingCharges,
+        parsed.totalPrice,
+        parsed.estimatedDeliveryDays,
+        parsed.customizationAvailable ? 1 : 0,
+        parsed.otherDetails,
+        JSON.stringify(parsed.images),
+        approvalStatus,
+        String(b.approvalNotes || ''),
+        parsed.isActive ? 1 : 0
+      );
+
+    const created = db
+      .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
+      .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+    res.status(201).json({ design: mapTailorDesign(created) });
+  });
+
+  app.put('/api/admin/tailor-designs/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Tailor design not found.' });
+      return;
+    }
+
+    const b = req.body as Record<string, unknown>;
+    const parsed = validateAndNormalizeDesignInput(b, existing);
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const nextApprovalStatus = ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
+      ? String(b.approvalStatus)
+      : String(existing.approval_status);
+    const nextTailorName =
+      b.tailorName !== undefined ? String(b.tailorName).trim() || String(existing.tailor_name) : String(existing.tailor_name);
+
+    db.prepare(
+      `UPDATE tailor_designs SET
+        title = ?, tailor_name = ?, description = ?,
+        fabric_type = ?, fabric_info = ?, fabric_availability = ?, stitching_details = ?,
+        department = ?, dress_type = ?, category_name = ?,
+        fabric_price = ?, starting_price = ?, stitching_charges = ?, total_price = ?,
+        estimated_delivery_days = ?, customization_available = ?, other_details = ?,
+        images_json = ?, approval_status = ?, approval_notes = ?, is_active = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      parsed.title,
+      nextTailorName,
+      parsed.description,
+      parsed.fabricType,
+      parsed.fabricInfo,
+      parsed.fabricAvailability,
+      parsed.stitchingDetails,
+      parsed.department,
+      parsed.dressType,
+      parsed.categoryName,
+      parsed.fabricPrice,
+      parsed.fabricPrice,
+      parsed.stitchingCharges,
+      parsed.totalPrice,
+      parsed.estimatedDeliveryDays,
+      parsed.customizationAvailable ? 1 : 0,
+      parsed.otherDetails,
+      JSON.stringify(parsed.images),
+      nextApprovalStatus,
+      b.approvalNotes !== undefined ? String(b.approvalNotes) : String(existing.approval_notes || ''),
+      parsed.isActive ? 1 : 0,
+      id
+    );
+
+    logBusinessAudit({
+      entityType: 'tailor_design',
+      entityId: String(existing.design_code),
+      action: `admin_review_${nextApprovalStatus}`,
+      summary: `Admin updated tailor design ${parsed.title} (approval=${nextApprovalStatus}, active=${parsed.isActive})`,
+      actorEmail: req.user!.email,
+    });
+
+    const updated = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as Record<string, unknown>;
+    res.json({ design: mapTailorDesign(updated) });
+  });
 
   app.delete('/api/admin/tailor-designs/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id);
@@ -8388,63 +8943,590 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true });
   });
 
-  app.get(
-    '/api/admin/tailor-design-bookings',
-    requirePermission(['stitching.view', 'stitching.update_progress', 'products.edit']),
-    (_req: AuthenticatedRequest, res: Response) => {
-      const rows = db
-        .prepare(
-          `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
-           FROM tailor_design_bookings bk
-           JOIN tailor_designs td ON td.id = bk.tailor_design_id
-           ORDER BY bk.id DESC`
-        )
-        .all() as Array<Record<string, unknown>>;
-      res.json({ bookings: rows.map(mapTailorDesignBooking) });
-    }
-  );
+  // Strict ADMIN-ONLY: Stitch My Dress Customer Requests & Registered Phone Numbers
+  const listAdminStitchRequests = (req: AuthenticatedRequest, res: Response) => {
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
 
-  app.put(
-    '/api/admin/tailor-design-bookings/:id',
-    requirePermission(['stitching.update_progress', 'products.edit']),
-    (req: AuthenticatedRequest, res: Response) => {
-      const id = Number(req.params.id);
-      const existing = db.prepare(`SELECT * FROM tailor_design_bookings WHERE id = ?`).get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!existing) {
-        res.status(404).json({ error: 'Tailor design booking not found.' });
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (statusFilter && STITCH_REQUEST_STATUSES.includes(statusFilter as StitchRequestStatus)) {
+      conditions.push(`bk.status = ?`);
+      params.push(statusFilter);
+    }
+    if (q) {
+      const like = `%${q}%`;
+      conditions.push(
+        `(LOWER(bk.booking_number) LIKE ? OR LOWER(bk.customer_name) LIKE ? OR LOWER(bk.customer_email) LIKE ? OR LOWER(COALESCE(NULLIF(u.phone, ''), bk.customer_phone)) LIKE ? OR LOWER(COALESCE(td.title, bk.design_title_snapshot)) LIKE ? OR LOWER(COALESCE(td.tailor_name, bk.tailor_name_snapshot)) LIKE ?)`
+      );
+      params.push(like, like, like, like, like, like);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT bk.*,
+                u.phone AS registered_customer_phone,
+                td.design_code AS design_code,
+                td.title AS design_title,
+                td.description AS design_description,
+                COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                td.images_json AS design_images_json,
+                td.fabric_info AS fabric_details,
+                td.stitching_details AS stitching_details,
+                td.tailor_name AS tailor_name
+         FROM tailor_design_bookings bk
+         JOIN tailor_designs td ON td.id = bk.tailor_design_id
+         LEFT JOIN users u ON u.id = bk.user_id
+         ${whereClause}
+         ORDER BY bk.id DESC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    const mapped = rows.map((r) => mapTailorDesignBooking(r, { includeAdminFields: true }));
+    res.json({ requests: mapped, bookings: mapped });
+  };
+  app.get('/api/admin/stitch-requests', requireAdmin, listAdminStitchRequests);
+  app.get('/api/admin/tailor-design-bookings', requireAdmin, listAdminStitchRequests);
+
+  const updateAdminStitchRequest = (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM tailor_design_bookings WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Stitch request not found.' });
+      return;
+    }
+
+    const b = req.body as Record<string, unknown>;
+    const nextStatus = STITCH_REQUEST_STATUSES.includes(String(b.status) as StitchRequestStatus)
+      ? String(b.status)
+      : String(existing.status);
+
+    let nextAgreedPrice: number | null =
+      existing.agreed_price === null || existing.agreed_price === undefined
+        ? null
+        : Number(existing.agreed_price);
+    if (b.agreedPrice !== undefined) {
+      if (b.agreedPrice === null || b.agreedPrice === '') {
+        nextAgreedPrice = null;
+      } else {
+        const val = Number(b.agreedPrice);
+        if (!Number.isFinite(val) || val < 0) {
+          res.status(400).json({ error: 'Agreed price must be a non-negative number.' });
+          return;
+        }
+        nextAgreedPrice = Math.round(val * 100) / 100;
+      }
+    } else if (b.totalPrice !== undefined) {
+      const val = Number(b.totalPrice);
+      if (Number.isFinite(val) && val >= 0) {
+        nextAgreedPrice = Math.round(val * 100) / 100;
+      }
+    }
+
+    if (nextStatus === 'Deal Confirmed' && (nextAgreedPrice === null || nextAgreedPrice <= 0)) {
+      const fallbackPrice = Number(existing.quoted_price_snapshot || existing.total_price || 0);
+      if (fallbackPrice > 0) {
+        nextAgreedPrice = fallbackPrice;
+      } else {
+        res.status(400).json({ error: 'Enter a valid final agreed price before confirming the deal.' });
         return;
       }
-      const b = req.body as Record<string, unknown>;
-      const validStatuses = ['Requested', 'Confirmed', 'In Stitching', 'Completed', 'Cancelled'];
-      const nextStatus = validStatuses.includes(String(b.status))
-        ? String(b.status)
-        : String(existing.status);
+    }
+
+    const nextDays =
+      b.estimatedDeliveryDays !== undefined
+        ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10))
+        : Number(existing.estimated_delivery_days || 10);
+
+    let nextDesignId = Number(existing.tailor_design_id);
+    let nextTailorStaffId = existing.tailor_staff_id ? Number(existing.tailor_staff_id) : null;
+    let nextTailorNameSnapshot = String(existing.tailor_name_snapshot || '');
+    let nextDesignTitleSnapshot = String(existing.design_title_snapshot || '');
+
+    if (b.tailorDesignId !== undefined && Number(b.tailorDesignId) !== nextDesignId) {
+      const candidateDesign = db
+        .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
+        .get(Number(b.tailorDesignId)) as Record<string, unknown> | undefined;
+      if (!candidateDesign) {
+        res.status(404).json({ error: 'Confirmed tailor design not found.' });
+        return;
+      }
+      nextDesignId = Number(candidateDesign.id);
+      nextTailorStaffId = candidateDesign.tailor_staff_id ? Number(candidateDesign.tailor_staff_id) : null;
+      nextTailorNameSnapshot = String(candidateDesign.tailor_name || '');
+      nextDesignTitleSnapshot = String(candidateDesign.title || '');
+    }
+
+    if (b.tailorStaffId !== undefined) {
+      if (b.tailorStaffId === null || b.tailorStaffId === '') {
+        nextTailorStaffId = null;
+      } else {
+        const staffRow = db
+          .prepare(`SELECT id, full_name FROM staff WHERE id = ?`)
+          .get(Number(b.tailorStaffId)) as { id: number; full_name: string } | undefined;
+        if (!staffRow) {
+          res.status(404).json({ error: 'Selected tailor staff member not found.' });
+          return;
+        }
+        nextTailorStaffId = Number(staffRow.id);
+        nextTailorNameSnapshot = staffRow.full_name;
+      }
+    }
+
+    let nextMeasurementsJson = String(existing.measurements_json || '{}');
+    if (b.measurements && typeof b.measurements === 'object') {
+      const cleanMeas: Record<string, string> = {};
+      for (const [k, v] of Object.entries(b.measurements as Record<string, unknown>)) {
+        const val = String(v ?? '').trim();
+        if (val) cleanMeas[k.slice(0, 40)] = val.slice(0, 60);
+      }
+      nextMeasurementsJson = JSON.stringify(cleanMeas);
+    }
+
+    let nextAddressJson = String(existing.delivery_address_json || '{}');
+    if (b.deliveryAddress && typeof b.deliveryAddress === 'object') {
+      const a = b.deliveryAddress as Record<string, unknown>;
+      nextAddressJson = JSON.stringify({
+        fullName: String(a.fullName || '').trim().slice(0, 120),
+        phone: String(a.phone || '').trim().slice(0, 30),
+        line1: String(a.line1 || '').trim().slice(0, 200),
+        line2: String(a.line2 || '').trim().slice(0, 200),
+        city: String(a.city || '').trim().slice(0, 80),
+        state: String(a.state || '').trim().slice(0, 80),
+        pincode: String(a.pincode || '').trim().slice(0, 20),
+      });
+    }
+
+    const nextInternalNotes =
+      b.internalNotes !== undefined
+        ? String(b.internalNotes)
+        : b.adminNotes !== undefined
+          ? String(b.adminNotes)
+          : String(existing.internal_notes || existing.admin_notes || '');
+
+    db.prepare(
+      `UPDATE tailor_design_bookings
+       SET tailor_design_id = ?,
+           tailor_staff_id = ?,
+           tailor_name_snapshot = ?,
+           design_title_snapshot = ?,
+           status = ?,
+           agreed_price = ?,
+           total_price = COALESCE(?, total_price),
+           estimated_delivery_days = ?,
+           color_preference = ?,
+           fabric_preference = ?,
+           measurements_json = ?,
+           delivery_address_json = ?,
+           required_date = ?,
+           special_instructions = ?,
+           internal_notes = ?,
+           admin_notes = ?,
+           confirmed_at = CASE WHEN ? = 'Deal Confirmed' THEN COALESCE(confirmed_at, datetime('now')) ELSE confirmed_at END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      nextDesignId,
+      nextTailorStaffId,
+      nextTailorNameSnapshot,
+      nextDesignTitleSnapshot,
+      nextStatus,
+      nextAgreedPrice,
+      nextAgreedPrice,
+      nextDays,
+      b.colorPreference !== undefined ? String(b.colorPreference).trim() : String(existing.color_preference || ''),
+      b.fabricPreference !== undefined ? String(b.fabricPreference).trim() : String(existing.fabric_preference || ''),
+      nextMeasurementsJson,
+      nextAddressJson,
+      b.requiredDate !== undefined ? String(b.requiredDate).trim() : String(existing.required_date || ''),
+      b.specialInstructions !== undefined
+        ? String(b.specialInstructions).trim()
+        : String(existing.special_instructions || ''),
+      nextInternalNotes,
+      nextInternalNotes,
+      nextStatus,
+      id
+    );
+
+    logBusinessAudit({
+      entityType: 'stitch_request',
+      entityId: String(existing.booking_number),
+      action: 'admin_update_request',
+      summary: `Updated Stitch request ${existing.booking_number}: status=${nextStatus}${nextAgreedPrice !== null ? `, agreed=₹${nextAgreedPrice}` : ''}`,
+      actorEmail: req.user!.email,
+    });
+
+    const updated = db
+      .prepare(
+        `SELECT bk.*,
+                u.phone AS registered_customer_phone,
+                td.design_code AS design_code,
+                td.title AS design_title,
+                td.description AS design_description,
+                COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                td.images_json AS design_images_json,
+                td.fabric_info AS fabric_details,
+                td.stitching_details AS stitching_details,
+                td.tailor_name AS tailor_name
+         FROM tailor_design_bookings bk
+         JOIN tailor_designs td ON td.id = bk.tailor_design_id
+         LEFT JOIN users u ON u.id = bk.user_id
+         WHERE bk.id = ?`
+      )
+      .get(id) as Record<string, unknown>;
+
+    const mapped = mapTailorDesignBooking(updated, { includeAdminFields: true });
+    res.json({ request: mapped, booking: mapped });
+  };
+  app.put('/api/admin/stitch-requests/:id', requireAdmin, updateAdminStitchRequest);
+  app.put('/api/admin/tailor-design-bookings/:id', requireAdmin, updateAdminStitchRequest);
+
+  // Strict ADMIN-ONLY: Convert a Deal Confirmed request into an official ZENZE Order
+  app.post('/api/admin/stitch-requests/:id/convert-to-order', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    db.exec('BEGIN IMMEDIATE;');
+    let orderId = 0;
+    let orderNumber = '';
+    try {
+      const reqRow = db
+        .prepare(
+          `SELECT bk.*,
+                  u.name AS user_name,
+                  u.email AS user_email,
+                  u.phone AS registered_customer_phone,
+                  td.design_code,
+                  td.title AS design_title,
+                  td.tailor_staff_id AS design_tailor_staff_id,
+                  td.tailor_name AS design_tailor_name,
+                  td.fabric_type AS design_fabric_type,
+                  td.fabric_info AS design_fabric_info,
+                  td.stitching_charges AS design_stitching_charges,
+                  td.images_json AS design_images_json
+           FROM tailor_design_bookings bk
+           JOIN tailor_designs td ON td.id = bk.tailor_design_id
+           LEFT JOIN users u ON u.id = bk.user_id
+           WHERE bk.id = ?`
+        )
+        .get(id) as Record<string, unknown> | undefined;
+
+      if (!reqRow) {
+        db.exec('ROLLBACK;');
+        res.status(404).json({ error: 'Stitch request not found.' });
+        return;
+      }
+
+      if (reqRow.converted_order_id) {
+        db.exec('ROLLBACK;');
+        res.status(409).json({
+          error: `This request was already converted to order ${reqRow.converted_order_number}.`,
+        });
+        return;
+      }
+
+      const currentStatus = String(reqRow.status);
+      if (currentStatus !== 'Deal Confirmed') {
+        db.exec('ROLLBACK;');
+        res.status(400).json({
+          error: 'Only requests with status "Deal Confirmed" can be converted into an order.',
+        });
+        return;
+      }
+
+      const rawPrice =
+        b.agreedPrice !== undefined && b.agreedPrice !== null && b.agreedPrice !== ''
+          ? Number(b.agreedPrice)
+          : Number(reqRow.agreed_price ?? reqRow.quoted_price_snapshot ?? reqRow.total_price ?? 0);
+
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({
+          error: 'A positive final agreed price is required before converting to an order.',
+        });
+        return;
+      }
+      const agreedPrice = Math.round(rawPrice * 100) / 100;
+
+      let existingAddress: Record<string, unknown> = {};
+      try {
+        existingAddress = JSON.parse(String(reqRow.delivery_address_json || '{}')) as Record<string, unknown>;
+      } catch {
+        existingAddress = {};
+      }
+      const incomingAddr =
+        b.deliveryAddress && typeof b.deliveryAddress === 'object'
+          ? (b.deliveryAddress as Record<string, unknown>)
+          : {};
+
+      const customerName = String(
+        incomingAddr.fullName || existingAddress.fullName || reqRow.customer_name || reqRow.user_name || ''
+      ).trim();
+      const customerEmail = String(reqRow.customer_email || reqRow.user_email || '').trim();
+      const customerPhone = String(
+        incomingAddr.phone ||
+          existingAddress.phone ||
+          reqRow.registered_customer_phone ||
+          reqRow.customer_phone ||
+          ''
+      ).trim();
+
+      const deliveryAddress = {
+        fullName: customerName,
+        phone: customerPhone,
+        line1: String(incomingAddr.line1 || existingAddress.line1 || '').trim(),
+        line2: String(incomingAddr.line2 || existingAddress.line2 || '').trim(),
+        city: String(incomingAddr.city || existingAddress.city || '').trim(),
+        state: String(incomingAddr.state || existingAddress.state || '').trim(),
+        postalCode: String(incomingAddr.pincode || existingAddress.pincode || '').trim(),
+      };
+
+      if (!deliveryAddress.line1 || !deliveryAddress.city) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({
+          error: 'Please enter the confirmed delivery address (Street/Line 1 and City) before creating the order.',
+        });
+        return;
+      }
+
+      const designTitle = String(reqRow.design_title_snapshot || reqRow.design_title || 'Custom Tailor Design');
+      const tailorStaffId = reqRow.tailor_staff_id
+        ? Number(reqRow.tailor_staff_id)
+        : reqRow.design_tailor_staff_id
+          ? Number(reqRow.design_tailor_staff_id)
+          : null;
+      const tailorName = String(
+        reqRow.tailor_name_snapshot || reqRow.design_tailor_name || 'ZENZE Tailor'
+      );
+
+      let designImages: string[] = [];
+      try {
+        designImages = JSON.parse(String(reqRow.design_images_json || '[]')) as string[];
+      } catch {
+        designImages = [];
+      }
+      const primaryImage = designImages[0] || '/src/assets/images/womens_stitch_atelier_1796642623268.jpg';
+
+      const colorPref = String(b.colorPreference ?? reqRow.color_preference ?? 'As Discussed').trim() || 'As Discussed';
+      const fabricPref =
+        String(
+          b.fabricPreference ?? reqRow.fabric_preference ?? reqRow.design_fabric_type ?? reqRow.design_fabric_info ?? ''
+        ).trim() || 'Custom Tailor Fabric';
+      const requiredDate = String(b.requiredDate ?? reqRow.required_date ?? '').trim();
+
+      let measurementsObj: Record<string, string> = {};
+      try {
+        measurementsObj = JSON.parse(String(reqRow.measurements_json || '{}')) as Record<string, string>;
+      } catch {
+        measurementsObj = {};
+      }
+      if (b.measurements && typeof b.measurements === 'object') {
+        const cleaned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(b.measurements as Record<string, unknown>)) {
+          const val = String(v ?? '').trim();
+          if (val) cleaned[k.slice(0, 40)] = val.slice(0, 60);
+        }
+        measurementsObj = cleaned;
+      }
+
+      const customNotes = [
+        `Stitch My Dress Request ${String(reqRow.booking_number)}`,
+        `Tailor: ${tailorName}`,
+        requiredDate ? `Required By: ${requiredDate}` : '',
+        String(reqRow.special_instructions || '').trim(),
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      orderNumber = `ZK-SMD-${crypto.randomInt(100000, 999999)}`;
+      const priceSnapshot = {
+        baseDressPrice: Number(reqRow.fabric_price_snapshot || 0),
+        fabricPrice: Number(reqRow.fabric_price_snapshot || 0),
+        stitchingFee: Number(reqRow.stitching_price_snapshot || reqRow.design_stitching_charges || 0),
+        unitTotal: agreedPrice,
+        lineTotal: agreedPrice,
+        quotedPriceSnapshot: Number(reqRow.quoted_price_snapshot || agreedPrice),
+        agreedPrice,
+      };
+
+      const orderRes = db
+        .prepare(
+          `INSERT INTO orders (
+            order_number, user_id, customer_name, customer_email, customer_phone,
+            delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
+            discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
+            advance_percentage, amount_paid, remaining_balance, payment_status,
+            order_status, delivery_mode, whatsapp_dispatch_status, order_pricing_type, task_session_key
+          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 100, 0, ?, 'pending', 'Confirmed', 'standard', 'not_applicable', 'normal', '')`
+        )
+        .run(
+          orderNumber,
+          Number(reqRow.user_id),
+          customerName,
+          customerEmail,
+          customerPhone,
+          JSON.stringify(deliveryAddress),
+          agreedPrice,
+          JSON.stringify([priceSnapshot]),
+          agreedPrice,
+          agreedPrice
+        );
+      orderId = Number(orderRes.lastInsertRowid);
+
+      const itemRes = db
+        .prepare(
+          `INSERT INTO order_items (
+            order_id, product_id, variant_id, tailor_design_id, tailor_request_id, tailor_name,
+            product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
+            quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
+            price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
+          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 100, ?, 0, ?, ?, 'normal', ?, NULL)`
+        )
+        .run(
+          orderId,
+          Number(reqRow.tailor_design_id),
+          id,
+          tailorName,
+          designTitle,
+          colorPref,
+          primaryImage,
+          fabricPref,
+          agreedPrice,
+          agreedPrice,
+          JSON.stringify(priceSnapshot),
+          customNotes,
+          agreedPrice
+        );
+      const orderItemId = Number(itemRes.lastInsertRowid);
+
+      if (Object.keys(measurementsObj).length > 0) {
+        db.prepare(
+          `INSERT INTO measurements (
+            order_id, order_item_id, user_id, size_mode, chest, waist, hips, shoulder,
+            sleeve_length, dress_length, other_measurements, custom_notes, status
+          ) VALUES (?, ?, ?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`
+        ).run(
+          orderId,
+          orderItemId,
+          Number(reqRow.user_id),
+          String(measurementsObj.chest || ''),
+          String(measurementsObj.waist || ''),
+          String(measurementsObj.hips || ''),
+          String(measurementsObj.shoulder || ''),
+          String(measurementsObj.sleeveLength || measurementsObj.sleeve_length || ''),
+          String(measurementsObj.dressLength || measurementsObj.dress_length || ''),
+          JSON.stringify(measurementsObj),
+          customNotes
+        );
+      }
+
+      db.prepare(
+        `INSERT OR IGNORE INTO stitching_tasks (
+          order_id, order_item_id, assigned_tailor_staff_id, assigned_tailor_name,
+          stitching_charges, stitching_status, notes, updated_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        orderId,
+        orderItemId,
+        tailorStaffId,
+        tailorName,
+        Number(reqRow.stitching_price_snapshot || reqRow.design_stitching_charges || 0),
+        tailorStaffId ? 'Assigned to Tailor' : 'Pending',
+        customNotes,
+        req.user!.email
+      );
 
       db.prepare(
         `UPDATE tailor_design_bookings
-         SET status = ?, total_price = ?, estimated_delivery_days = ?, admin_notes = ?, updated_at = datetime('now')
+         SET agreed_price = ?,
+             total_price = ?,
+             tailor_staff_id = ?,
+             tailor_name_snapshot = ?,
+             design_title_snapshot = ?,
+             color_preference = ?,
+             fabric_preference = ?,
+             measurements_json = ?,
+             delivery_address_json = ?,
+             required_date = ?,
+             confirmed_at = COALESCE(confirmed_at, datetime('now')),
+             converted_order_id = ?,
+             converted_order_number = ?,
+             updated_at = datetime('now')
          WHERE id = ?`
       ).run(
-        nextStatus,
-        b.totalPrice !== undefined ? Math.max(0, Number(b.totalPrice) || 0) : Number(existing.total_price),
-        b.estimatedDeliveryDays !== undefined ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)) : Number(existing.estimated_delivery_days),
-        b.adminNotes !== undefined ? String(b.adminNotes) : String(existing.admin_notes || ''),
+        agreedPrice,
+        agreedPrice,
+        tailorStaffId,
+        tailorName,
+        designTitle,
+        colorPref,
+        fabricPref,
+        JSON.stringify(measurementsObj),
+        JSON.stringify({
+          fullName: deliveryAddress.fullName,
+          phone: deliveryAddress.phone,
+          line1: deliveryAddress.line1,
+          line2: deliveryAddress.line2,
+          city: deliveryAddress.city,
+          state: deliveryAddress.state,
+          pincode: deliveryAddress.postalCode,
+        }),
+        requiredDate,
+        orderId,
+        orderNumber,
         id
       );
 
-      const updated = db
-        .prepare(
-          `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
-           FROM tailor_design_bookings bk
-           JOIN tailor_designs td ON td.id = bk.tailor_design_id
-           WHERE bk.id = ?`
-        )
-        .get(id) as Record<string, unknown>;
-      res.json({ booking: mapTailorDesignBooking(updated) });
+      logBusinessAudit({
+        entityType: 'order',
+        entityId: orderNumber,
+        action: 'convert_stitch_request_to_order',
+        summary: `Converted Stitch My Dress request ${String(reqRow.booking_number)} into order ${orderNumber} (₹${agreedPrice})`,
+        after: { orderId, orderNumber, requestId: id, agreedPrice, tailorStaffId, tailorName },
+        actorEmail: req.user!.email,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // already rolled back
+      }
+      throw err;
     }
-  );
+
+    const updated = db
+      .prepare(
+        `SELECT bk.*,
+                u.phone AS registered_customer_phone,
+                td.design_code AS design_code,
+                td.title AS design_title,
+                td.description AS design_description,
+                COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                td.images_json AS design_images_json,
+                td.fabric_info AS fabric_details,
+                td.stitching_details AS stitching_details,
+                td.tailor_name AS tailor_name
+         FROM tailor_design_bookings bk
+         JOIN tailor_designs td ON td.id = bk.tailor_design_id
+         LEFT JOIN users u ON u.id = bk.user_id
+         WHERE bk.id = ?`
+      )
+      .get(id) as Record<string, unknown>;
+
+    const mapped = mapTailorDesignBooking(updated, { includeAdminFields: true });
+    res.status(201).json({
+      orderId,
+      orderNumber,
+      request: mapped,
+      booking: mapped,
+    });
+  });
 
   registerSmartAdminAndTaskRoutes(app);
 }

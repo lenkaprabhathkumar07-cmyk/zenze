@@ -1,15 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   Camera,
   Check,
+  CheckCircle2,
   Clock,
+  ExternalLink,
+  Layers,
+  MapPin,
   Ruler,
   Scissors,
+  Search,
   ShoppingBag,
   Sparkles,
+  Tag,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -21,7 +29,7 @@ import type {
   TailorDesignRecord,
 } from '../shared/types';
 
-type StitchTab = 'ready_design' | 'your_design' | 'tailor_designs';
+type StitchTab = 'tailor_designs' | 'ready_design' | 'your_design';
 
 const EMPTY_MEASUREMENTS = {
   chest: '',
@@ -47,7 +55,7 @@ export function StitchMyDressPage() {
     showToast,
   } = useStore();
 
-  const [tab, setTab] = useState<StitchTab>('ready_design');
+  const [tab, setTab] = useState<StitchTab>('tailor_designs');
 
   // ---------- SERVICE 1: Stitch a Ready-Made Design ----------
   const stitchableProducts = useMemo(() => {
@@ -170,25 +178,66 @@ export function StitchMyDressPage() {
         apiRequest<{ requests: CustomDesignRequestRecord[] }>('/api/customer/custom-designs', {
           token: customerToken,
         }),
-        apiRequest<{ bookings: TailorDesignBookingRecord[] }>('/api/customer/tailor-design-bookings', {
+        apiRequest<{ requests: TailorDesignBookingRecord[] }>('/api/customer/stitch-requests', {
           token: customerToken,
         }),
       ]);
       setMyCustomRequests(cdRes.requests || []);
-      setMyTailorBookings(tbRes.bookings || []);
+      setMyTailorBookings(tbRes.requests || []);
     } catch {
       // handled silently
     }
   }, [customerToken]);
 
-  // ---------- SERVICE 3: Explore Tailor Designs ----------
+  // ---------- SERVICE 3: Tailor Marketplace (Approved & Active Only) ----------
+  const [marketplaceDesigns, setMarketplaceDesigns] = useState<TailorDesignRecord[]>(tailorDesigns);
+  const [loadingDesigns, setLoadingDesigns] = useState(false);
+  const [s3Search, setS3Search] = useState('');
+  const [s3CategoryFilter, setS3CategoryFilter] = useState('all');
   const [s3DeptFilter, setS3DeptFilter] = useState<'all' | 'Womens' | 'Mens'>('all');
+  const [s3SortBy, setS3SortBy] = useState<'newest' | 'price_asc' | 'price_desc'>('newest');
+  const [activeCardImageIdx, setActiveCardImageIdx] = useState<Record<number, number>>({});
+
   const [bookingModalDesign, setBookingModalDesign] = useState<TailorDesignRecord | null>(null);
+  const [modalImageIdx, setModalImageIdx] = useState(0);
   const [bookingColor, setBookingColor] = useState('');
+  const [bookingFabricPref, setBookingFabricPref] = useState('');
+  const [bookingRequiredDate, setBookingRequiredDate] = useState('');
   const [bookingMeasurements, setBookingMeasurements] = useState(EMPTY_MEASUREMENTS);
+  const [bookingAddress, setBookingAddress] = useState({
+    line1: '',
+    city: '',
+    state: '',
+    pincode: '',
+  });
   const [bookingNotes, setBookingNotes] = useState('');
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
+  const [requestBannerMessage, setRequestBannerMessage] = useState<string | null>(null);
   const [myTailorBookings, setMyTailorBookings] = useState<TailorDesignBookingRecord[]>([]);
+
+  const loadMarketplaceDesigns = useCallback(async () => {
+    setLoadingDesigns(true);
+    try {
+      const res = await apiRequest<{ designs: TailorDesignRecord[] }>('/api/tailor-designs');
+      if (Array.isArray(res.designs)) {
+        setMarketplaceDesigns(res.designs);
+      }
+    } catch {
+      // Fallback to context storefront tailorDesigns if needed
+    } finally {
+      setLoadingDesigns(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMarketplaceDesigns();
+  }, [loadMarketplaceDesigns]);
+
+  useEffect(() => {
+    if (tailorDesigns.length > 0 && marketplaceDesigns.length === 0) {
+      setMarketplaceDesigns(tailorDesigns);
+    }
+  }, [tailorDesigns, marketplaceDesigns.length]);
 
   useEffect(() => {
     loadCustomerDesignsAndBookings();
@@ -269,42 +318,151 @@ export function StitchMyDressPage() {
     }
   };
 
+  const approvedActiveDesigns = useMemo(
+    () =>
+      marketplaceDesigns.filter(
+        (d) => d.approvalStatus === 'approved' && d.isActive !== false
+      ),
+    [marketplaceDesigns]
+  );
+
+  const designCategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of approvedActiveDesigns) {
+      const cat = (d.categoryName || d.dressType || '').trim();
+      if (cat) set.add(cat);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [approvedActiveDesigns]);
+
   const visibleTailorDesigns = useMemo(() => {
-    if (s3DeptFilter === 'all') return tailorDesigns;
-    return tailorDesigns.filter((d) => d.department === s3DeptFilter);
-  }, [tailorDesigns, s3DeptFilter]);
+    const q = s3Search.trim().toLowerCase();
+    const filtered = approvedActiveDesigns.filter((d) => {
+      if (s3DeptFilter !== 'all' && d.department !== s3DeptFilter) return false;
+      if (s3CategoryFilter !== 'all') {
+        const cat = (d.categoryName || d.dressType || '').toLowerCase();
+        if (cat !== s3CategoryFilter.toLowerCase()) return false;
+      }
+      if (q) {
+        const hay = [
+          d.title,
+          d.description,
+          d.dressType,
+          d.categoryName,
+          d.fabricType,
+          d.fabricInfo,
+          d.stitchingDetails,
+          d.tailorName,
+          d.designCode,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const getDesignTotal = (d: TailorDesignRecord) =>
+      Number(d.totalPrice || 0) > 0
+        ? Number(d.totalPrice)
+        : Number(d.fabricPrice ?? d.startingPrice ?? 0) + Number(d.stitchingCharges || 0);
+
+    return [...filtered].sort((a, b) => {
+      if (s3SortBy === 'price_asc') return getDesignTotal(a) - getDesignTotal(b);
+      if (s3SortBy === 'price_desc') return getDesignTotal(b) - getDesignTotal(a);
+      return b.id - a.id;
+    });
+  }, [approvedActiveDesigns, s3DeptFilter, s3CategoryFilter, s3Search, s3SortBy]);
+
+  const activeOpenRequestByDesignId = useMemo(() => {
+    const map = new Map<number, TailorDesignBookingRecord>();
+    const openStatuses = new Set([
+      'New Request',
+      'Contact Pending',
+      'Contacted',
+      'Discussion in Progress',
+      'Deal Confirmed',
+    ]);
+    for (const bk of myTailorBookings) {
+      if (openStatuses.has(bk.status) && !bk.convertedOrderId && !map.has(bk.tailorDesignId)) {
+        map.set(bk.tailorDesignId, bk);
+      }
+    }
+    return map;
+  }, [myTailorBookings]);
+
+  const openRequestDesignModal = (design: TailorDesignRecord) => {
+    if (!customerToken) {
+      setAuthModalOpen(true);
+      showToast('Please sign in to request a tailor design.');
+      return;
+    }
+    const existingOpen = activeOpenRequestByDesignId.get(design.id);
+    if (existingOpen) {
+      showToast(
+        `Request ${existingOpen.bookingNumber} is already submitted (${existingOpen.status}). Our ZENZE team will contact you shortly.`
+      );
+      return;
+    }
+    setModalImageIdx(0);
+    setBookingColor('');
+    setBookingFabricPref(design.fabricType || '');
+    setBookingRequiredDate('');
+    setBookingMeasurements(EMPTY_MEASUREMENTS);
+    setBookingAddress({ line1: '', city: '', state: '', pincode: '' });
+    setBookingNotes('');
+    setBookingModalDesign(design);
+  };
 
   const handleSubmitTailorBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bookingModalDesign) return;
     if (!customerToken) {
       setAuthModalOpen(true);
-      showToast('Please sign in to book a tailor design.');
+      showToast('Please sign in to submit your request.');
       return;
     }
     setBookingSubmitting(true);
     try {
-      const res = await apiRequest<{ booking: TailorDesignBookingRecord }>(
-        '/api/customer/tailor-design-bookings',
-        {
-          method: 'POST',
-          token: customerToken,
-          body: {
-            tailorDesignId: bookingModalDesign.id,
-            colorPreference: bookingColor,
-            measurements: bookingMeasurements,
-            specialInstructions: bookingNotes,
+      const res = await apiRequest<{
+        request?: TailorDesignBookingRecord;
+        booking?: TailorDesignBookingRecord;
+        message?: string;
+      }>('/api/customer/stitch-requests', {
+        method: 'POST',
+        token: customerToken,
+        body: {
+          tailorDesignId: bookingModalDesign.id,
+          colorPreference: bookingColor,
+          fabricPreference: bookingFabricPref,
+          requiredDate: bookingRequiredDate,
+          measurements: bookingMeasurements,
+          deliveryAddress: {
+            fullName: customerUser?.name || '',
+            phone: customerUser?.phone || '',
+            ...bookingAddress,
           },
-        }
-      );
-      setMyTailorBookings((prev) => [res.booking, ...prev]);
+          specialInstructions: bookingNotes,
+        },
+      });
+      const createdReq = res.request || res.booking;
+      if (createdReq) {
+        setMyTailorBookings((prev) => [createdReq, ...prev]);
+      }
       setBookingModalDesign(null);
       setBookingColor('');
+      setBookingFabricPref('');
+      setBookingRequiredDate('');
       setBookingMeasurements(EMPTY_MEASUREMENTS);
+      setBookingAddress({ line1: '', city: '', state: '', pincode: '' });
       setBookingNotes('');
-      showToast(`Booking ${res.booking.bookingNumber} confirmed for ${res.booking.designTitle}!`);
+      const confirmationText =
+        res.message || 'Your request has been submitted. Our ZENZE team will contact you shortly.';
+      setRequestBannerMessage(confirmationText);
+      showToast(confirmationText);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create tailor booking.');
+      showToast(err instanceof Error ? err.message : 'Failed to submit design request.');
     } finally {
       setBookingSubmitting(false);
     }
@@ -353,25 +511,25 @@ export function StitchMyDressPage() {
           {(
             [
               {
+                id: 'tailor_designs',
+                num: 'Tailor Marketplace',
+                title: 'Original Tailor Designs',
+                sub: `Browse ${approvedActiveDesigns.length} Admin-approved tailor designs`,
+                icon: UserCheck,
+              },
+              {
                 id: 'ready_design',
-                num: 'Service 01',
+                num: 'Service 02',
                 title: 'Stitch a Ready-Made Design',
                 sub: 'Pick a ZENZE silhouette & tailor to your fit',
                 icon: Scissors,
               },
               {
                 id: 'your_design',
-                num: 'Service 02',
+                num: 'Service 03',
                 title: 'Your Design, We Stitch',
                 sub: 'Upload your reference photos & measurements',
                 icon: Sparkles,
-              },
-              {
-                id: 'tailor_designs',
-                num: 'Service 03',
-                title: 'Explore Tailor Designs',
-                sub: `Commission original atelier designs (${tailorDesigns.length})`,
-                icon: UserCheck,
               },
             ] as const
           ).map((item) => {
@@ -957,136 +1115,361 @@ export function StitchMyDressPage() {
           </div>
         )}
 
-        {/* ================= SERVICE 3 ================= */}
+        {/* ================= TAILOR MARKETPLACE (APPROVED & ACTIVE ONLY) ================= */}
         {tab === 'tailor_designs' && (
           <div className="space-y-8">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
-                  Service 03 · Atelier Masterworks
+            <div className="space-y-4 pb-5 border-b border-[#E8E4DC] dark:border-[#27272C]">
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
+                    ZENZE Tailor Marketplace · Admin Verified
+                  </div>
+                  <h2 className="font-display text-2xl sm:text-3xl font-semibold">
+                    Stitch My Dress — Original Tailor Designs
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] max-w-2xl">
+                    Explore original designs posted by registered ZENZE tailors and approved by our Admin team. Submit a design request and our ZENZE specialists will call you to confirm measurements, fabric preferences, and final pricing.
+                  </p>
                 </div>
-                <h2 className="font-display text-2xl sm:text-3xl font-semibold">
-                  Explore Original Tailor Designs
-                </h2>
-                <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
-                  Browse original couture pieces created and crafted by ZENZE's Admin-approved tailors and designers.
-                </p>
+
+                <div className="inline-flex flex-wrap rounded-lg p-1 bg-[#EFECE6] dark:bg-[#1B1B20] text-xs w-full sm:w-fit shrink-0">
+                  {(['all', 'Womens', 'Mens'] as const).map((dept) => (
+                    <button
+                      key={dept}
+                      type="button"
+                      onClick={() => setS3DeptFilter(dept)}
+                      className={`flex-1 sm:flex-initial min-h-[36px] px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+                        s3DeptFilter === dept
+                          ? 'bg-[#FFFFFF] dark:bg-[#141416] shadow-xs text-[#141413] dark:text-[#F5F3EE]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                      }`}
+                    >
+                      {dept === 'all' ? 'All' : `${dept}'s`}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="inline-flex flex-wrap rounded-lg p-1 bg-[#EFECE6] dark:bg-[#1B1B20] text-xs w-full sm:w-fit">
-                {(['all', 'Womens', 'Mens'] as const).map((dept) => (
-                  <button
-                    key={dept}
-                    type="button"
-                    onClick={() => setS3DeptFilter(dept)}
-                    className={`flex-1 sm:flex-initial min-h-[36px] px-3 py-1.5 rounded-md font-medium cursor-pointer ${
-                      s3DeptFilter === dept
-                        ? 'bg-[#FFFFFF] dark:bg-[#141416] shadow-xs'
-                        : 'text-[#6B6862]'
-                    }`}
+
+              {/* Search, Category Filter & Price Sorting */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-1">
+                <div className="md:col-span-5 relative">
+                  <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={s3Search}
+                    onChange={(e) => setS3Search(e.target.value)}
+                    placeholder="Search dress designs, fabrics, categories, or tailors..."
+                    className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <select
+                    aria-label="Filter by dress category"
+                    value={s3CategoryFilter}
+                    onChange={(e) => setS3CategoryFilter(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                   >
-                    {dept === 'all' ? 'All Designs' : `${dept}'s`}
-                  </button>
-                ))}
+                    <option value="all">All Dress Categories ({approvedActiveDesigns.length})</option>
+                    {designCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-3">
+                  <select
+                    aria-label="Sort designs by price"
+                    value={s3SortBy}
+                    onChange={(e) =>
+                      setS3SortBy(e.target.value as 'newest' | 'price_asc' | 'price_desc')
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  >
+                    <option value="newest">Sort: Newest Designs</option>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                  </select>
+                </div>
               </div>
             </div>
 
-            {visibleTailorDesigns.length === 0 ? (
-              <div className="p-12 text-center rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-2">
-                <p className="font-display text-xl font-semibold">No approved tailor designs published yet</p>
-                <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                  Once ZENZE master tailors upload and Admin approves original designs, they will showcase right here.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {visibleTailorDesigns.map((design) => (
-                  <article
-                    key={design.id}
-                    className="rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-hidden flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="aspect-[4/3] bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden relative">
-                        <SmartImage
-                          src={design.images[0] || fashionConfig.stitchImage}
-                          alt={design.title}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-[#141413]/85 text-white text-[11px] font-medium">
-                          By {design.tailorName}
-                        </span>
-                      </div>
-                      <div className="p-5 space-y-2">
-                        <div className="flex items-center justify-between text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
-                          <span>{design.department} · {design.dressType}</span>
-                          <span className="font-mono-tabular">{design.designCode}</span>
-                        </div>
-                        <h3 className="font-display text-xl font-semibold">{design.title}</h3>
-                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97] line-clamp-2">
-                          {design.description}
-                        </p>
-                        {design.fabricInfo && (
-                          <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
-                            Fabric: <strong>{design.fabricInfo}</strong>
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="px-5 pb-5 space-y-3">
-                      <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between text-xs">
-                        <div>
-                          <div className="text-[11px] text-[#6B6862]">
-                            Fabric {formatINR(design.startingPrice)} + Stitch {formatINR(design.stitchingCharges)}
-                          </div>
-                          <div className="font-mono-tabular text-base font-bold">
-                            Total {formatINR(design.startingPrice + design.stitchingCharges)}
-                          </div>
-                        </div>
-                        <span className="text-[11px] font-mono-tabular text-[#6B6862]">
-                          ~{design.estimatedDeliveryDays} days
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setBookingModalDesign(design)}
-                        className="w-full py-2.5 px-4 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        {design.customizationAvailable ? 'Customize & Book Stitching' : 'Request This Design'}
-                      </button>
-                    </div>
-                  </article>
-                ))}
+            {requestBannerMessage && (
+              <div className="p-4 sm:p-5 rounded-2xl border border-[#16A34A]/40 bg-[#DCFCE7]/70 dark:bg-[#14532D]/35 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="w-5 h-5 text-[#15803D] dark:text-[#86EFAC] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-[#14532D] dark:text-[#DCFCE7]">
+                      {requestBannerMessage}
+                    </p>
+                    <p className="text-xs text-[#166534] dark:text-[#BBF7D0]">
+                      Our team reviews your selected design and contacts you on your registered mobile number to finalize fabric, measurements, delivery schedule, and price.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRequestBannerMessage(null)}
+                  aria-label="Dismiss message"
+                  className="p-1 rounded hover:bg-black/10 text-[#14532D] dark:text-[#DCFCE7] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             )}
 
-            {/* My Tailor Design Bookings */}
-            {customerUser && myTailorBookings.length > 0 && (
-              <div className="space-y-3 pt-4 border-t border-[#E8E4DC] dark:border-[#27272C]">
-                <h3 className="font-display text-xl font-semibold">
-                  Your Tailor Design Bookings ({myTailorBookings.length})
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {myTailorBookings.map((bk) => (
-                    <div
-                      key={bk.id}
-                      className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-1.5 text-xs"
+            {loadingDesigns && visibleTailorDesigns.length === 0 ? (
+              <div className="p-10 text-center rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs text-[#6B6862]">
+                Loading Admin-approved tailor designs...
+              </div>
+            ) : visibleTailorDesigns.length === 0 ? (
+              <div className="p-12 text-center rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-2">
+                <p className="font-display text-xl font-semibold">
+                  {approvedActiveDesigns.length === 0
+                    ? 'No approved tailor designs published yet'
+                    : 'No designs match your search or category filters'}
+                </p>
+                <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                  {approvedActiveDesigns.length === 0
+                    ? 'Once registered tailors submit designs and Admin approves them, they appear right here.'
+                    : 'Try clearing your search keyword or switching category filters.'}
+                </p>
+                {approvedActiveDesigns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setS3Search('');
+                      setS3CategoryFilter('all');
+                      setS3DeptFilter('all');
+                    }}
+                    className="mt-2 px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] text-xs font-semibold cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {visibleTailorDesigns.map((design) => {
+                  const images =
+                    design.images && design.images.length > 0
+                      ? design.images
+                      : [fashionConfig.stitchImage];
+                  const imgIndex = Math.min(activeCardImageIdx[design.id] ?? 0, images.length - 1);
+                  const fabricCharge = Number(design.fabricPrice ?? design.startingPrice ?? 0);
+                  const stitchCharge = Number(design.stitchingCharges || 0);
+                  const totalQuoted =
+                    Number(design.totalPrice || 0) > 0
+                      ? Number(design.totalPrice)
+                      : fabricCharge + stitchCharge;
+                  const existingReq = activeOpenRequestByDesignId.get(design.id);
+
+                  return (
+                    <article
+                      key={design.id}
+                      className="rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-hidden flex flex-col justify-between shadow-xs"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono-tabular font-bold">{bk.bookingNumber}</span>
-                        <span className="px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] font-semibold">
-                          {bk.status}
-                        </span>
+                      <div>
+                        <div className="aspect-[4/3] bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden relative">
+                          <SmartImage
+                            src={images[imgIndex]}
+                            alt={design.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-3 left-3 px-2.5 py-1 rounded bg-[#141413]/88 text-white text-[11px] font-medium">
+                            By {design.tailorName}
+                          </span>
+                          <span className="absolute top-3 right-3 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-mono-tabular">
+                            {images.length} {images.length === 1 ? 'photo' : 'photos'}
+                          </span>
+                        </div>
+
+                        {images.length > 1 && (
+                          <div className="px-4 pt-3 flex items-center gap-1.5 overflow-x-auto">
+                            {images.map((imgUrl, idx) => (
+                              <button
+                                key={`${design.id}-thumb-${idx}`}
+                                type="button"
+                                onClick={() =>
+                                  setActiveCardImageIdx((prev) => ({ ...prev, [design.id]: idx }))
+                                }
+                                className={`w-11 h-11 rounded-md overflow-hidden border-2 shrink-0 cursor-pointer ${
+                                  idx === imgIndex
+                                    ? 'border-[#141413] dark:border-white'
+                                    : 'border-transparent opacity-70 hover:opacity-100'
+                                }`}
+                              >
+                                <SmartImage
+                                  src={imgUrl}
+                                  alt={`${design.title} view ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="p-5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
+                            <span className="inline-flex items-center gap-1">
+                              <Tag className="w-3 h-3" />
+                              <span>{design.department} · {design.categoryName || design.dressType}</span>
+                            </span>
+                            <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                              {design.designCode}
+                            </span>
+                          </div>
+
+                          <h3 className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            {design.title}
+                          </h3>
+                          <p className="text-xs text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
+                            {design.description}
+                          </p>
+
+                          <div className="p-3 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/80 dark:border-[#27272C] space-y-1.5 text-[11px]">
+                            {(design.fabricType || design.fabricInfo) && (
+                              <div className="flex items-start gap-1.5">
+                                <Layers className="w-3.5 h-3.5 text-[#141413] dark:text-[#F5F3EE] shrink-0 mt-0.5" />
+                                <div>
+                                  <strong className="text-[#141413] dark:text-[#F5F3EE]">Fabric / Cloth:</strong>{' '}
+                                  <span className="text-[#57544F] dark:text-[#B5B0A8]">
+                                    {[design.fabricType, design.fabricInfo].filter(Boolean).join(' — ')}
+                                  </span>
+                                  {design.fabricAvailability && (
+                                    <span className="ml-1.5 font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      ({design.fabricAvailability})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            {design.stitchingDetails && (
+                              <div className="flex items-start gap-1.5">
+                                <Scissors className="w-3.5 h-3.5 text-[#141413] dark:text-[#F5F3EE] shrink-0 mt-0.5" />
+                                <div>
+                                  <strong className="text-[#141413] dark:text-[#F5F3EE]">Stitching:</strong>{' '}
+                                  <span className="text-[#57544F] dark:text-[#B5B0A8]">
+                                    {design.stitchingDetails}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                            {design.otherDetails && (
+                              <div className="text-[#6B6862] dark:text-[#A39F97] pl-5">
+                                {design.otherDetails}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="font-semibold text-sm">{bk.designTitle}</div>
-                      <div className="text-[#6B6862]">
-                        Tailor: {bk.tailorName} · Booked {formatDate(bk.createdAt)}
+
+                      <div className="px-5 pb-5 space-y-3">
+                        <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-end justify-between gap-2 text-xs">
+                          <div>
+                            <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                              {fabricCharge > 0
+                                ? `Fabric ${formatINR(fabricCharge)} + Stitching ${formatINR(stitchCharge)}`
+                                : `Stitching ${formatINR(stitchCharge)} (fabric discussed on call)`}
+                            </div>
+                            <div className="font-mono-tabular text-lg font-bold text-[#141413] dark:text-[#F5F3EE]">
+                              Total {formatINR(totalQuoted)}
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>~{design.estimatedDeliveryDays} days</span>
+                          </span>
+                        </div>
+
+                        {existingReq ? (
+                          <div className="w-full py-2.5 px-3 rounded-lg border border-[#16A34A]/40 bg-[#DCFCE7]/50 dark:bg-[#14532D]/30 text-center text-xs font-semibold text-[#14532D] dark:text-[#BBF7D0]">
+                            Requested ({existingReq.bookingNumber}) · {existingReq.status}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openRequestDesignModal(design)}
+                            className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#3A3937] dark:hover:bg-[#E2DFD7] text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Request This Design
+                          </button>
+                        )}
                       </div>
-                      <div className="font-mono-tabular font-semibold">
-                        {formatINR(bk.totalPrice)} · Est. {bk.estimatedDeliveryDays} days
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Customer's Own Stitch My Dress Requests */}
+            {customerUser && myTailorBookings.length > 0 && (
+              <div className="space-y-4 pt-6 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                <div>
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold">
+                    Your Stitch My Dress Requests ({myTailorBookings.length})
+                  </h3>
+                  <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                    Track call consultation progress. Orders are only placed once our ZENZE team confirms your final price and details with you.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {myTailorBookings.map((bk) => {
+                    const effectivePrice =
+                      bk.agreedPrice && bk.agreedPrice > 0 ? bk.agreedPrice : bk.totalPrice;
+                    return (
+                      <div
+                        key={bk.id}
+                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                            {bk.bookingNumber}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold text-[11px]">
+                            {bk.status}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {bk.designImages?.[0] && (
+                            <div className="w-12 h-14 rounded overflow-hidden bg-[#EFECE6] shrink-0">
+                              <SmartImage
+                                src={bk.designImages[0]}
+                                alt={bk.designTitle}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm truncate">{bk.designTitle}</div>
+                            <div className="text-[#6B6862] dark:text-[#A39F97]">
+                              Tailor: {bk.tailorName} · Requested {formatDate(bk.createdAt)}
+                            </div>
+                            <div className="font-mono-tabular font-semibold mt-0.5">
+                              {bk.agreedPrice && bk.agreedPrice > 0 ? 'Agreed Price: ' : 'Quoted: '}
+                              {formatINR(effectivePrice)} · Est. {bk.estimatedDeliveryDays} days
+                            </div>
+                          </div>
+                        </div>
+
+                        {bk.convertedOrderNumber && (
+                          <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#15803D] dark:text-[#86EFAC]">
+                              Order Created: <span className="font-mono-tabular">{bk.convertedOrderNumber}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/orders')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#141413] dark:border-[#F5F3EE] font-semibold cursor-pointer"
+                            >
+                              <span>View in My Orders</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1094,92 +1477,218 @@ export function StitchMyDressPage() {
         )}
       </div>
 
-      {/* Tailor Design Booking Modal */}
+      {/* Request This Design Modal (Consultation Request — NO instant order or payment) */}
       {bookingModalDesign && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <form
             onSubmit={handleSubmitTailorBooking}
-            className="w-full max-w-lg my-auto rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 sm:p-6 space-y-4 text-xs max-h-[92dvh] overflow-y-auto"
+            className="w-full max-w-xl my-auto rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 sm:p-6 space-y-4 text-xs max-h-[92dvh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-[#8C1D2F]">
-                  Commission {bookingModalDesign.tailorName}'s Design
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                  Request This Design · By {bookingModalDesign.tailorName}
                 </div>
-                <h3 className="font-display text-xl font-semibold break-words">{bookingModalDesign.title}</h3>
+                <h3 className="font-display text-xl font-semibold break-words">
+                  {bookingModalDesign.title}
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setBookingModalDesign(null)}
-                className="min-h-[34px] px-2 text-[#6B6862] hover:text-[#141413] cursor-pointer shrink-0"
+                aria-label="Close modal"
+                className="min-h-[34px] px-2 text-[#6B6862] hover:text-[#141413] dark:hover:text-white cursor-pointer shrink-0"
               >
-                Close
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div>
-              <label className="block font-semibold mb-1">Colour Preference</label>
-              <input
-                type="text"
-                value={bookingColor}
-                onChange={(e) => setBookingColor(e.target.value)}
-                placeholder="Keep original colour or specify shade"
-                className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
+            {/* Design Preview & Price Summary */}
+            <div className="p-3 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="w-full sm:w-28 h-40 sm:h-32 rounded-lg overflow-hidden bg-[#EFECE6] shrink-0">
+                  <SmartImage
+                    src={
+                      bookingModalDesign.images[modalImageIdx] ||
+                      bookingModalDesign.images[0] ||
+                      fashionConfig.stitchImage
+                    }
+                    alt={bookingModalDesign.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="flex-1 space-y-1.5 min-w-0">
+                  <div className="font-semibold">
+                    {bookingModalDesign.categoryName || bookingModalDesign.dressType}
+                  </div>
+                  {(bookingModalDesign.fabricType || bookingModalDesign.fabricInfo) && (
+                    <div className="text-[#57544F] dark:text-[#B5B0A8]">
+                      <strong>Fabric:</strong>{' '}
+                      {[bookingModalDesign.fabricType, bookingModalDesign.fabricInfo]
+                        .filter(Boolean)
+                        .join(' — ')}
+                    </div>
+                  )}
+                  {bookingModalDesign.stitchingDetails && (
+                    <div className="text-[#57544F] dark:text-[#B5B0A8]">
+                      <strong>Stitching:</strong> {bookingModalDesign.stitchingDetails}
+                    </div>
+                  )}
+                  <div className="font-mono-tabular font-bold text-sm pt-1">
+                    Quoted Total: {formatINR(
+                      Number(bookingModalDesign.totalPrice || 0) > 0
+                        ? Number(bookingModalDesign.totalPrice)
+                        : Number(bookingModalDesign.fabricPrice ?? bookingModalDesign.startingPrice ?? 0) +
+                            Number(bookingModalDesign.stitchingCharges || 0)
+                    )}{' '}
+                    <span className="font-normal text-[11px] text-[#6B6862]">
+                      · Est. {bookingModalDesign.estimatedDeliveryDays} days prep
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {bookingModalDesign.images.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto pt-1">
+                  {bookingModalDesign.images.map((img, i) => (
+                    <button
+                      key={`modal-img-${i}`}
+                      type="button"
+                      onClick={() => setModalImageIdx(i)}
+                      className={`w-12 h-12 rounded overflow-hidden border-2 shrink-0 cursor-pointer ${
+                        modalImageIdx === i
+                          ? 'border-[#141413] dark:border-white'
+                          : 'border-transparent opacity-65'
+                      }`}
+                    >
+                      <SmartImage src={img} alt="Design photo" className="w-full h-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {(
-                [
-                  ['chest', 'Chest (in)'],
-                  ['waist', 'Waist (in)'],
-                  ['hips', 'Hips (in)'],
-                  ['shoulder', 'Shoulder (in)'],
-                  ['sleeveLength', 'Sleeve (in)'],
-                  ['dressLength', 'Length (in)'],
-                ] as const
-              ).map(([k, lbl]) => (
-                <div key={k}>
-                  <label className="block text-[11px] text-[#6B6862] mb-1">{lbl}</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Colour Preference</label>
+                <input
+                  type="text"
+                  value={bookingColor}
+                  onChange={(e) => setBookingColor(e.target.value)}
+                  placeholder="Keep original or specify shade"
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Fabric / Cloth Preference</label>
+                <input
+                  type="text"
+                  value={bookingFabricPref}
+                  onChange={(e) => setBookingFabricPref(e.target.value)}
+                  placeholder="e.g. Same as design or Pure Silk"
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1.5">
+                Preferred Measurements (Optional — can also be confirmed on call)
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {(
+                  [
+                    ['chest', 'Chest / Bust (in)'],
+                    ['waist', 'Waist (in)'],
+                    ['hips', 'Hips (in)'],
+                    ['shoulder', 'Shoulder (in)'],
+                    ['sleeveLength', 'Sleeve (in)'],
+                    ['dressLength', 'Length (in)'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <div key={k}>
+                    <label className="block text-[11px] text-[#6B6862] mb-1">{lbl}</label>
+                    <input
+                      type="text"
+                      value={bookingMeasurements[k]}
+                      onChange={(e) =>
+                        setBookingMeasurements((prev) => ({ ...prev, [k]: e.target.value }))
+                      }
+                      placeholder="e.g. 36"
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Required By Date (Optional)</span>
+                </label>
+                <input
+                  type="date"
+                  value={bookingRequiredDate}
+                  onChange={(e) => setBookingRequiredDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>City & Pincode (Optional)</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
-                    value={bookingMeasurements[k]}
-                    onChange={(e) =>
-                      setBookingMeasurements((prev) => ({ ...prev, [k]: e.target.value }))
-                    }
+                    value={bookingAddress.city}
+                    onChange={(e) => setBookingAddress((p) => ({ ...p, city: e.target.value }))}
+                    placeholder="City"
+                    className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                  <input
+                    type="text"
+                    value={bookingAddress.pincode}
+                    onChange={(e) => setBookingAddress((p) => ({ ...p, pincode: e.target.value }))}
+                    placeholder="Pincode"
                     className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                   />
                 </div>
-              ))}
+              </div>
             </div>
 
             <div>
-              <label className="block font-semibold mb-1">Customization Instructions</label>
+              <label className="block font-semibold mb-1">Delivery Address / Special Notes</label>
               <textarea
                 rows={2}
                 value={bookingNotes}
                 onChange={(e) => setBookingNotes(e.target.value)}
-                placeholder="Sleeve adjustments, neckline preference, event date..."
+                placeholder="Share street address, neckline tweaks, event notes, or best time for our ZENZE team to call you..."
                 className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-              <div>
-                <div className="text-[11px] text-[#6B6862]">
-                  Est. {bookingModalDesign.estimatedDeliveryDays} days delivery
-                </div>
-                <div className="font-mono-tabular text-base font-bold">
-                  {formatINR(bookingModalDesign.startingPrice + bookingModalDesign.stitchingCharges)}
-                </div>
-              </div>
+            <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+              No payment is collected now. After submission, our ZENZE team will call your registered account phone number to verify details and confirm the final quote before creating your order.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => setBookingModalDesign(null)}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 disabled={bookingSubmitting}
-                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#8C1D2F] text-white font-semibold cursor-pointer disabled:opacity-50"
+                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                <span>{bookingSubmitting ? 'Submitting...' : 'Confirm Tailor Request'}</span>
+                <span>{bookingSubmitting ? 'Submitting Request...' : 'Submit Design Request'}</span>
               </button>
             </div>
           </form>

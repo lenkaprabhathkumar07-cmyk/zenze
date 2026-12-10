@@ -385,10 +385,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const rawRef = (searchParams.get('ref') || '').trim().toUpperCase();
       if (!rawRef || !rawRef.startsWith('ZENZE-')) return;
       window.sessionStorage.setItem('zenze_pending_ref', rawRef);
-      let visitorKey = window.sessionStorage.getItem('zenze_task_session_id') || '';
+      let visitorKey =
+        window.localStorage.getItem('zenze_task_session_id') ||
+        window.sessionStorage.getItem('zenze_task_session_id') ||
+        '';
       if (!visitorKey) {
         visitorKey = `zk_vis_${Math.random().toString(36).slice(2, 12)}`;
-        window.sessionStorage.setItem('zenze_task_session_id', visitorKey);
+        window.localStorage.setItem('zenze_task_session_id', visitorKey);
+      } else {
+        window.localStorage.setItem('zenze_task_session_id', visitorKey);
       }
       apiRequest('/api/referrals/track-visit', {
         method: 'POST',

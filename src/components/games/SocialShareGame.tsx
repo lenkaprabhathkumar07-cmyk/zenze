@@ -22,7 +22,7 @@ export function SocialShareGame({
   task,
   onSessionUpdate,
 }: GameModuleProps) {
-  const productTitle = task.publicConfig.productTitle || 'ZENZE Atelier Piece';
+  const productTitle = task.publicConfig.productTitle || 'ZENZE Collection';
   const productImg = task.publicConfig.productImageUrl || '';
   const accountHandle = task.publicConfig.accountHandle || '@zenze.fashion';
   const relativeProductUrl = task.publicConfig.productUrl || `/product/${slug}`;
@@ -32,7 +32,7 @@ export function SocialShareGame({
       : relativeProductUrl;
   const shareCaption =
     task.publicConfig.shareCaption ||
-    `Exploring ${productTitle} from ZENZE Couture (${fullShareUrl}) ${accountHandle}`;
+    `Exploring ${productTitle} on ZENZE (${fullShareUrl}) ${accountHandle}`;
 
   const [proofImageUrl, setProofImageUrl] = useState(task.proofImageUrl || '');
   const [note, setNote] = useState(task.submittedAnswer || '');
@@ -149,14 +149,14 @@ export function SocialShareGame({
         )}
         <div className="min-w-0 space-y-1">
           <div className="text-[10px] uppercase tracking-[0.18em] text-[#8C1D2F] font-semibold">
-            Spotlight Garment · {accountHandle}
+            Featured Product · {accountHandle}
           </div>
           <div className="font-display text-lg font-semibold truncate text-[#141413] dark:text-[#F5F3EE]">
             {productTitle}
           </div>
           <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] line-clamp-2">
             {task.publicConfig.proofInstructions ||
-              'Share your curated piece and attach a screenshot of your story or post.'}
+              'Share this product and attach a screenshot of your story or post.'}
           </p>
         </div>
       </div>
@@ -169,7 +169,7 @@ export function SocialShareGame({
           className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-[11px] uppercase tracking-wider font-medium cursor-pointer"
         >
           <Share2 className="w-3.5 h-3.5" />
-          <span>Share Garment</span>
+          <span>Share Product</span>
         </button>
         <button
           type="button"

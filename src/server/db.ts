@@ -244,8 +244,11 @@ export function initDatabase(): void {
     CREATE TABLE IF NOT EXISTS order_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      variant_id INTEGER NOT NULL REFERENCES product_variants(id),
+      product_id INTEGER REFERENCES products(id),
+      variant_id INTEGER REFERENCES product_variants(id),
+      tailor_design_id INTEGER REFERENCES tailor_designs(id) ON DELETE SET NULL,
+      tailor_request_id INTEGER REFERENCES tailor_design_bookings(id) ON DELETE SET NULL,
+      tailor_name TEXT NOT NULL DEFAULT '',
       product_name TEXT NOT NULL,
       product_type TEXT NOT NULL CHECK (product_type IN ('ready_to_ship', 'custom_stitching')),
       color_name TEXT NOT NULL,
@@ -258,7 +261,10 @@ export function initDatabase(): void {
       advance_amount REAL NOT NULL,
       remaining_amount REAL NOT NULL DEFAULT 0,
       price_snapshot_json TEXT NOT NULL,
-      customization_notes TEXT NOT NULL DEFAULT ''
+      customization_notes TEXT NOT NULL DEFAULT '',
+      pricing_mode TEXT NOT NULL DEFAULT 'normal',
+      normal_unit_price REAL,
+      special_unit_price REAL
     );
 
     CREATE TABLE IF NOT EXISTS measurements (
@@ -965,13 +971,20 @@ export function initDatabase(): void {
       tailor_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
       tailor_name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
+      fabric_type TEXT NOT NULL DEFAULT '',
       fabric_info TEXT NOT NULL DEFAULT '',
+      fabric_availability TEXT NOT NULL DEFAULT 'In Stock',
+      stitching_details TEXT NOT NULL DEFAULT '',
       department TEXT NOT NULL CHECK (department IN ('Womens', 'Mens')) DEFAULT 'Womens',
       dress_type TEXT NOT NULL DEFAULT '',
+      category_name TEXT NOT NULL DEFAULT '',
+      fabric_price REAL NOT NULL DEFAULT 0,
       starting_price REAL NOT NULL DEFAULT 0,
       stitching_charges REAL NOT NULL DEFAULT 0,
+      total_price REAL NOT NULL DEFAULT 0,
       estimated_delivery_days INTEGER NOT NULL DEFAULT 10,
       customization_available INTEGER NOT NULL DEFAULT 1,
+      other_details TEXT NOT NULL DEFAULT '',
       images_json TEXT NOT NULL DEFAULT '[]',
       approval_status TEXT NOT NULL CHECK (approval_status IN ('pending', 'approved', 'rejected')) DEFAULT 'pending',
       approval_notes TEXT NOT NULL DEFAULT '',
@@ -984,17 +997,39 @@ export function initDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       booking_number TEXT NOT NULL UNIQUE,
       tailor_design_id INTEGER NOT NULL REFERENCES tailor_designs(id) ON DELETE CASCADE,
+      tailor_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
+      tailor_name_snapshot TEXT NOT NULL DEFAULT '',
+      design_title_snapshot TEXT NOT NULL DEFAULT '',
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       customer_name TEXT NOT NULL,
       customer_email TEXT NOT NULL DEFAULT '',
       customer_phone TEXT NOT NULL DEFAULT '',
       color_preference TEXT NOT NULL DEFAULT '',
+      fabric_preference TEXT NOT NULL DEFAULT '',
       measurements_json TEXT NOT NULL DEFAULT '{}',
       special_instructions TEXT NOT NULL DEFAULT '',
+      delivery_address_json TEXT NOT NULL DEFAULT '{}',
+      required_date TEXT NOT NULL DEFAULT '',
+      fabric_price_snapshot REAL NOT NULL DEFAULT 0,
+      stitching_price_snapshot REAL NOT NULL DEFAULT 0,
+      quoted_price_snapshot REAL NOT NULL DEFAULT 0,
       total_price REAL NOT NULL DEFAULT 0,
+      agreed_price REAL,
       estimated_delivery_days INTEGER NOT NULL DEFAULT 10,
-      status TEXT NOT NULL CHECK (status IN ('Requested', 'Confirmed', 'In Stitching', 'Completed', 'Cancelled')) DEFAULT 'Requested',
+      status TEXT NOT NULL CHECK (status IN (
+        'New Request',
+        'Contact Pending',
+        'Contacted',
+        'Discussion in Progress',
+        'Deal Confirmed',
+        'Deal Rejected',
+        'Cancelled'
+      )) DEFAULT 'New Request',
       admin_notes TEXT NOT NULL DEFAULT '',
+      internal_notes TEXT NOT NULL DEFAULT '',
+      confirmed_at TEXT,
+      converted_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+      converted_order_number TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -2109,13 +2144,15 @@ function runSchemaMigrations(): void {
       product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
       task_id INTEGER NOT NULL REFERENCES tasks_and_games(id) ON DELETE CASCADE,
       core_type TEXT NOT NULL,
-      difficulty TEXT NOT NULL DEFAULT 'advanced',
+      difficulty TEXT NOT NULL DEFAULT 'medium',
       public_config_json TEXT NOT NULL DEFAULT '{}',
       solution_json TEXT NOT NULL DEFAULT '{}',
       runtime_state_json TEXT NOT NULL DEFAULT '{}',
       attempts_used INTEGER NOT NULL DEFAULT 0,
       max_attempts INTEGER NOT NULL DEFAULT 3,
-      time_limit_sec INTEGER NOT NULL DEFAULT 150,
+      time_limit_sec INTEGER NOT NULL DEFAULT 180,
+      min_completion_sec INTEGER NOT NULL DEFAULT 15,
+      completion_duration_sec INTEGER,
       started_at TEXT,
       completed_at TEXT,
       ai_generated INTEGER NOT NULL DEFAULT 0,
@@ -2148,6 +2185,325 @@ function runSchemaMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_cust_task_sub_status ON customer_task_submissions(status, product_id);
     CREATE INDEX IF NOT EXISTS idx_sci_session_lookup ON session_challenge_instances(session_key, product_id, task_id);
     CREATE INDEX IF NOT EXISTS idx_referral_code_status ON referral_events(referral_code, status);
+  `);
+
+  const sciCols = db.prepare(`PRAGMA table_info(session_challenge_instances)`).all() as Array<{ name: string }>;
+  const sciColNames = new Set(sciCols.map((c) => c.name));
+  if (!sciColNames.has('min_completion_sec')) {
+    db.exec(`ALTER TABLE session_challenge_instances ADD COLUMN min_completion_sec INTEGER NOT NULL DEFAULT 15;`);
+  }
+  if (!sciColNames.has('completion_duration_sec')) {
+    db.exec(`ALTER TABLE session_challenge_instances ADD COLUMN completion_duration_sec INTEGER;`);
+  }
+
+  // 22. Stitch My Dress Marketplace: Tailor Designs columns, 7-stage Request Statuses & Nullable order_items product_id
+  const tdCols = db.prepare(`PRAGMA table_info(tailor_designs)`).all() as Array<{ name: string }>;
+  const tdColNames = new Set(tdCols.map((c) => c.name));
+  if (!tdColNames.has('fabric_type')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN fabric_type TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!tdColNames.has('fabric_availability')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN fabric_availability TEXT NOT NULL DEFAULT 'In Stock';`);
+  }
+  if (!tdColNames.has('stitching_details')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN stitching_details TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!tdColNames.has('category_name')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN category_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!tdColNames.has('fabric_price')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN fabric_price REAL NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE tailor_designs SET fabric_price = COALESCE(starting_price, 0);`);
+  }
+  if (!tdColNames.has('total_price')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN total_price REAL NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE tailor_designs SET total_price = COALESCE(fabric_price, starting_price, 0) + COALESCE(stitching_charges, 0);`);
+  }
+  if (!tdColNames.has('other_details')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN other_details TEXT NOT NULL DEFAULT '';`);
+  }
+
+  const tdbSchema = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tailor_design_bookings'`)
+    .get() as { sql?: string } | undefined;
+  const tdbCols = db.prepare(`PRAGMA table_info(tailor_design_bookings)`).all() as Array<{ name: string }>;
+  const tdbColNames = new Set(tdbCols.map((c) => c.name));
+  if (tdbSchema?.sql && (!tdbSchema.sql.includes("'New Request'") || !tdbColNames.has('converted_order_id'))) {
+    const colOrDef = (name: string, def: string) => (tdbColNames.has(name) ? name : def);
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN;
+        CREATE TABLE tailor_design_bookings_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          booking_number TEXT NOT NULL UNIQUE,
+          tailor_design_id INTEGER NOT NULL REFERENCES tailor_designs(id) ON DELETE CASCADE,
+          tailor_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
+          tailor_name_snapshot TEXT NOT NULL DEFAULT '',
+          design_title_snapshot TEXT NOT NULL DEFAULT '',
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          customer_name TEXT NOT NULL,
+          customer_email TEXT NOT NULL DEFAULT '',
+          customer_phone TEXT NOT NULL DEFAULT '',
+          color_preference TEXT NOT NULL DEFAULT '',
+          fabric_preference TEXT NOT NULL DEFAULT '',
+          measurements_json TEXT NOT NULL DEFAULT '{}',
+          special_instructions TEXT NOT NULL DEFAULT '',
+          delivery_address_json TEXT NOT NULL DEFAULT '{}',
+          required_date TEXT NOT NULL DEFAULT '',
+          fabric_price_snapshot REAL NOT NULL DEFAULT 0,
+          stitching_price_snapshot REAL NOT NULL DEFAULT 0,
+          quoted_price_snapshot REAL NOT NULL DEFAULT 0,
+          total_price REAL NOT NULL DEFAULT 0,
+          agreed_price REAL,
+          estimated_delivery_days INTEGER NOT NULL DEFAULT 10,
+          status TEXT NOT NULL CHECK (status IN (
+            'New Request',
+            'Contact Pending',
+            'Contacted',
+            'Discussion in Progress',
+            'Deal Confirmed',
+            'Deal Rejected',
+            'Cancelled'
+          )) DEFAULT 'New Request',
+          admin_notes TEXT NOT NULL DEFAULT '',
+          internal_notes TEXT NOT NULL DEFAULT '',
+          confirmed_at TEXT,
+          converted_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+          converted_order_number TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO tailor_design_bookings_migrated (
+          id, booking_number, tailor_design_id, tailor_staff_id, tailor_name_snapshot, design_title_snapshot,
+          user_id, customer_name, customer_email, customer_phone, color_preference, fabric_preference,
+          measurements_json, special_instructions, delivery_address_json, required_date,
+          fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price, agreed_price,
+          estimated_delivery_days, status, admin_notes, internal_notes, confirmed_at,
+          converted_order_id, converted_order_number, created_at, updated_at
+        )
+        SELECT
+          id,
+          booking_number,
+          tailor_design_id,
+          ${colOrDef('tailor_staff_id', 'NULL')},
+          ${colOrDef('tailor_name_snapshot', "''")},
+          ${colOrDef('design_title_snapshot', "''")},
+          user_id,
+          customer_name,
+          customer_email,
+          customer_phone,
+          color_preference,
+          ${colOrDef('fabric_preference', "''")},
+          measurements_json,
+          special_instructions,
+          ${colOrDef('delivery_address_json', "'{}'")},
+          ${colOrDef('required_date', "''")},
+          ${colOrDef('fabric_price_snapshot', '0')},
+          ${colOrDef('stitching_price_snapshot', '0')},
+          ${colOrDef('quoted_price_snapshot', 'COALESCE(total_price, 0)')},
+          total_price,
+          ${colOrDef('agreed_price', 'NULL')},
+          estimated_delivery_days,
+          CASE status
+            WHEN 'Requested' THEN 'New Request'
+            WHEN 'Confirmed' THEN 'Deal Confirmed'
+            WHEN 'In Stitching' THEN 'Deal Confirmed'
+            WHEN 'Completed' THEN 'Deal Confirmed'
+            WHEN 'New Request' THEN 'New Request'
+            WHEN 'Contact Pending' THEN 'Contact Pending'
+            WHEN 'Contacted' THEN 'Contacted'
+            WHEN 'Discussion in Progress' THEN 'Discussion in Progress'
+            WHEN 'Deal Confirmed' THEN 'Deal Confirmed'
+            WHEN 'Deal Rejected' THEN 'Deal Rejected'
+            WHEN 'Cancelled' THEN 'Cancelled'
+            ELSE 'New Request'
+          END,
+          admin_notes,
+          ${colOrDef('internal_notes', 'admin_notes')},
+          ${colOrDef('confirmed_at', 'NULL')},
+          ${colOrDef('converted_order_id', 'NULL')},
+          ${colOrDef('converted_order_number', "''")},
+          created_at,
+          updated_at
+        FROM tailor_design_bookings;
+        DROP TABLE tailor_design_bookings;
+        ALTER TABLE tailor_design_bookings_migrated RENAME TO tailor_design_bookings;
+        CREATE INDEX IF NOT EXISTS idx_tailor_bookings_user ON tailor_design_bookings(user_id, created_at);
+        COMMIT;
+      `);
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  const orderItemsInfo = db.prepare(`PRAGMA table_info(order_items)`).all() as Array<{
+    name: string;
+    notnull: number;
+  }>;
+  const prodIdCol = orderItemsInfo.find((c) => c.name === 'product_id');
+  const orderItemColSet = new Set(orderItemsInfo.map((c) => c.name));
+  if ((prodIdCol && prodIdCol.notnull === 1) || !orderItemColSet.has('tailor_design_id')) {
+    const colOrDef = (name: string, def: string) => (orderItemColSet.has(name) ? name : def);
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN;
+        CREATE TABLE order_items_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+          product_id INTEGER REFERENCES products(id),
+          variant_id INTEGER REFERENCES product_variants(id),
+          tailor_design_id INTEGER REFERENCES tailor_designs(id) ON DELETE SET NULL,
+          tailor_request_id INTEGER REFERENCES tailor_design_bookings(id) ON DELETE SET NULL,
+          tailor_name TEXT NOT NULL DEFAULT '',
+          product_name TEXT NOT NULL,
+          product_type TEXT NOT NULL CHECK (product_type IN ('ready_to_ship', 'custom_stitching')),
+          color_name TEXT NOT NULL,
+          color_image_url TEXT NOT NULL,
+          size_code TEXT NOT NULL,
+          fabric_selected TEXT NOT NULL DEFAULT '',
+          quantity INTEGER NOT NULL DEFAULT 1,
+          unit_price REAL NOT NULL,
+          advance_percentage INTEGER NOT NULL DEFAULT 100,
+          advance_amount REAL NOT NULL,
+          remaining_amount REAL NOT NULL DEFAULT 0,
+          price_snapshot_json TEXT NOT NULL,
+          customization_notes TEXT NOT NULL DEFAULT '',
+          pricing_mode TEXT NOT NULL DEFAULT 'normal',
+          normal_unit_price REAL,
+          special_unit_price REAL
+        );
+        INSERT INTO order_items_migrated (
+          id, order_id, product_id, variant_id, tailor_design_id, tailor_request_id, tailor_name,
+          product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
+          quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
+          price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
+        )
+        SELECT
+          id, order_id, product_id, variant_id,
+          ${colOrDef('tailor_design_id', 'NULL')},
+          ${colOrDef('tailor_request_id', 'NULL')},
+          ${colOrDef('tailor_name', "''")},
+          product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
+          quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
+          price_snapshot_json, customization_notes,
+          ${colOrDef('pricing_mode', "'normal'")},
+          ${colOrDef('normal_unit_price', 'NULL')},
+          ${colOrDef('special_unit_price', 'NULL')}
+        FROM order_items;
+        DROP TABLE order_items;
+        ALTER TABLE order_items_migrated RENAME TO order_items;
+        COMMIT;
+      `);
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  // 23. Per-Product & Per-Tailor-Design Admin Tasks & Games Toggle + Snapshot Columns
+  // Safe default: existing products and tailor designs default to 0 (NO – Disabled) so Tasks & Games are never silently enabled.
+  const prodCols23 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
+  const prodColSet23 = new Set(prodCols23.map((c) => c.name));
+  if (!prodColSet23.has('tasks_enabled')) {
+    db.exec(`ALTER TABLE products ADD COLUMN tasks_enabled INTEGER NOT NULL DEFAULT 0;`);
+  }
+
+  const orderItemsCols23 = db.prepare(`PRAGMA table_info(order_items)`).all() as Array<{ name: string }>;
+  const orderItemsColSet23 = new Set(orderItemsCols23.map((c) => c.name));
+  if (!orderItemsColSet23.has('tasks_enabled_snapshot')) {
+    db.exec(`ALTER TABLE order_items ADD COLUMN tasks_enabled_snapshot INTEGER NOT NULL DEFAULT 0;`);
+  }
+
+  const tdCols23 = db.prepare(`PRAGMA table_info(tailor_designs)`).all() as Array<{ name: string }>;
+  const tdColSet23 = new Set(tdCols23.map((c) => c.name));
+  if (!tdColSet23.has('tasks_enabled')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN tasks_enabled INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!tdColSet23.has('task_completion_price')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN task_completion_price REAL;`);
+  }
+
+  const tdbCols23 = db.prepare(`PRAGMA table_info(tailor_design_bookings)`).all() as Array<{ name: string }>;
+  const tdbColSet23 = new Set(tdbCols23.map((c) => c.name));
+  if (!tdbColSet23.has('tasks_enabled_snapshot')) {
+    db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN tasks_enabled_snapshot INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!tdbColSet23.has('pricing_mode')) {
+    db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN pricing_mode TEXT NOT NULL DEFAULT 'normal';`);
+  }
+  if (!tdbColSet23.has('special_price_snapshot')) {
+    db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN special_price_snapshot REAL;`);
+  }
+  if (!tdbColSet23.has('task_session_key')) {
+    db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN task_session_key TEXT NOT NULL DEFAULT '';`);
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tailor_design_task_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      tailor_design_id INTEGER NOT NULL REFERENCES tailor_designs(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      assigned_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      unlocked_special_price INTEGER NOT NULL DEFAULT 0,
+      unlocked_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_key, tailor_design_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tailor_design_task_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      tailor_design_id INTEGER NOT NULL REFERENCES tailor_designs(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES tasks_and_games(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      status TEXT NOT NULL CHECK (status IN ('Not Started', 'In Progress', 'Submitted', 'AI Verification', 'Admin Review', 'Approved', 'Rejected')) DEFAULT 'Not Started',
+      submitted_answer TEXT NOT NULL DEFAULT '',
+      proof_image_url TEXT NOT NULL DEFAULT '',
+      ai_verdict_json TEXT NOT NULL DEFAULT '{}',
+      ai_confidence REAL,
+      ai_verification_notes TEXT NOT NULL DEFAULT '',
+      admin_review_notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_key, tailor_design_id, task_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tailor_design_challenge_instances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      instance_id TEXT NOT NULL UNIQUE,
+      session_key TEXT NOT NULL,
+      tailor_design_id INTEGER NOT NULL REFERENCES tailor_designs(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES tasks_and_games(id) ON DELETE CASCADE,
+      core_type TEXT NOT NULL,
+      difficulty TEXT NOT NULL DEFAULT 'medium',
+      public_config_json TEXT NOT NULL DEFAULT '{}',
+      solution_json TEXT NOT NULL DEFAULT '{}',
+      runtime_state_json TEXT NOT NULL DEFAULT '{}',
+      attempts_used INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      time_limit_sec INTEGER NOT NULL DEFAULT 0,
+      min_completion_sec INTEGER NOT NULL DEFAULT 12,
+      completion_duration_sec INTEGER,
+      started_at TEXT,
+      completed_at TEXT,
+      ai_generated INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_key, tailor_design_id, task_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_td_task_sess_lookup ON tailor_design_task_sessions(session_key, tailor_design_id);
+    CREATE INDEX IF NOT EXISTS idx_td_task_sub_status ON tailor_design_task_submissions(status, tailor_design_id);
+    CREATE INDEX IF NOT EXISTS idx_td_sci_lookup ON tailor_design_challenge_instances(session_key, tailor_design_id, task_id);
   `);
 }
 
@@ -2220,6 +2576,12 @@ function seedInitialData(): void {
         'support.review_returns',
         'support.escalate_refunds',
       ],
+    ],
+    [
+      'tailor',
+      'Master Tailor',
+      'Registered atelier tailor who creates, edits, and manages their own Stitch My Dress designs pending Admin approval.',
+      ['tailor.manage_own_designs'],
     ],
   ];
   for (const [roleKey, displayName, description, perms] of defaultRoles) {
@@ -2595,67 +2957,10 @@ function seedInitialData(): void {
     );
   }
 
-  // Starter Tasks & Games seed (idempotent)
+  // Starter Tasks & Games seed (idempotent — skipped when flagship GK suite seeds)
   const taskCountRow = db.prepare(`SELECT COUNT(*) AS cnt FROM tasks_and_games`).get() as { cnt: number };
   if (taskCountRow.cnt === 0) {
-    const insTask = db.prepare(
-      `INSERT INTO tasks_and_games (
-        title, kind, task_type, description, instructions, verification_mode, config_json, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
-    );
-    insTask.run(
-      'ZENZE Style & Craft Quiz',
-      'game',
-      'quiz',
-      'Answer one quick question about ZENZE atelier craftsmanship.',
-      'Select the correct answer below to clear this challenge instantly.',
-      'deterministic',
-      JSON.stringify({
-        question: 'Which pure natural silk fabric is prized by Indian weavers for breathable drape and festive structure?',
-        options: ['Mulberry Silk', 'PVC Vinyl', 'Nylon Mesh', 'Acrylic Canvas'],
-        correctOptionIndex: 0,
-        hint: 'It is woven from silkworm cocoons fed on mulberry leaves.',
-      })
-    );
-    insTask.run(
-      'Unscramble the Atelier Word',
-      'game',
-      'word_jumble',
-      'Decode a classic fashion & tailoring term.',
-      'Rearrange the scrambled letters into the original fashion word (case-insensitive).',
-      'deterministic',
-      JSON.stringify({
-        scrambledWord: 'LEATIER',
-        answer: 'ATELIER',
-        hint: 'French studio word for a designer workshop (7 letters, starts with A).',
-      })
-    );
-    insTask.run(
-      'Silk Care Riddle Puzzle',
-      'game',
-      'puzzle',
-      'Solve a quick fashion care clue.',
-      'Type the single-word answer to unlock progress.',
-      'deterministic',
-      JSON.stringify({
-        puzzlePrompt: 'I come in four letters, woven from cocoons, and give ZENZE couture its signature sheen. What fabric am I?',
-        answer: 'SILK',
-        hint: 'Starts with S and ends with K.',
-      })
-    );
-    insTask.run(
-      'Instagram Story / Screenshot Proof',
-      'task',
-      'instagram_story',
-      'Share this ZENZE garment on your Instagram Story or upload a proof screenshot.',
-      'Upload a clear screenshot showing @zenze.fashion or this outfit shared/saved for verification.',
-      'ai_vision',
-      JSON.stringify({
-        accountHandle: '@zenze.fashion',
-        targetUrl: 'https://instagram.com/zenze.fashion',
-        proofInstructions: 'Upload a clear screenshot showing ZENZE or your shared outfit story.',
-      })
-    );
+    // Flagship Medium General Knowledge suite will seed below; keep empty so no legacy fashion placeholders appear
   }
 
   // One-time migration to enforce ZENZE fixed catalog structure (₹150 wholesale / ₹50 pack / ₹50 deliv / ₹50 alloc, ₹499 normal / ₹350 task, ₹0 extra checkout fees, 0% default GST)
@@ -2744,212 +3049,174 @@ function seedInitialData(): void {
     );
   }
 
-  db.prepare(`UPDATE tasks_and_games SET config_json = ? WHERE task_type = 'word_jumble' AND title = 'Unscramble the Atelier Word'`).run(
-    JSON.stringify({
-      scrambledWord: 'LEATIER',
-      answer: 'ATELIER',
-      hint: 'French studio word for a designer workshop (7 letters, starts with A).',
-    })
-  );
-
-  // Seed all 9 flagship ZENZE STYLE CHALLENGE experiences (idempotent migration)
-  const challengeSeeded = db
-    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_style_challenge_v1_seeded'`)
+  // Seed & Migrate all 9 Medium General Knowledge ZENZE STYLE CHALLENGE experiences (idempotent)
+  const gkChallengeMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_gk_medium_v2_migrated'`)
     .get();
-  if (!challengeSeeded) {
+  if (!gkChallengeMigrated) {
     const insChallenge = db.prepare(
       `INSERT INTO tasks_and_games (
         title, kind, task_type, description, instructions, verification_mode, config_json, is_active
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
     );
+    const updChallenge = db.prepare(
+      `UPDATE tasks_and_games
+       SET title = ?, kind = ?, description = ?, instructions = ?, verification_mode = ?, config_json = ?, is_active = 1, updated_at = datetime('now')
+       WHERE id = ?`
+    );
 
-    const flagshipChallenges: Array<[string, 'game' | 'task', string, string, string, 'deterministic' | 'ai_vision' | 'admin_review', Record<string, unknown>]> = [
+    const flagshipGkChallenges: Array<[string, 'game' | 'task', string, string, string, 'deterministic' | 'ai_vision' | 'admin_review', Record<string, unknown>]> = [
       [
         'Word Intelligence',
         'game',
         'word_intelligence',
-        'Decode haute-couture textile and tailoring terminology under limited attempts.',
-        'Tap letter tiles in sequence to reconstruct the original 7–12 letter fashion term.',
+        'Unscramble 4 medium general knowledge words across geography, space, science, monuments, and brands.',
+        'Arrange the scrambled letters for all 4 general knowledge rounds to complete this challenge (~60–75s).',
         'deterministic',
         {
-          difficulty: 'advanced',
-          estimatedTimeSec: 60,
-          timeLimitSec: 120,
-          maxAttempts: 4,
-          answer: 'SILHOUETTE',
-          hint: 'The architectural outline or contour of a garment.',
-          categoryClue: 'Couture Construction',
+          difficulty: 'medium',
+          estimatedTimeSec: 65,
+          minCompletionSec: 14,
+          timeLimitSec: 240,
+          maxAttempts: 6,
         },
       ],
       [
         'Memory Intelligence',
         'game',
         'memory_intelligence',
-        'Complete a precision 6×6 archive matrix matching 18 pairs of ZENZE textures and silhouettes.',
-        'Flip two cards per turn to pair all 18 house motifs within the move allowance.',
+        'Match all 10 pairs of world monuments, space, flags, wildlife, and cultural icons in a 4×5 matrix.',
+        'Flip two cards at a time to pair all 10 general knowledge tiles within 30 moves (~60–75s).',
         'deterministic',
         {
-          difficulty: 'expert',
-          estimatedTimeSec: 140,
+          difficulty: 'medium',
+          estimatedTimeSec: 70,
+          minCompletionSec: 18,
           timeLimitSec: 240,
-          maxMoves: 56,
-          gridSize: 6,
+          maxMoves: 30,
+          gridSize: 5,
           imagePool: [
-            '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
-            '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg',
-            '/src/assets/images/dress_obsidian_midi_1796290088558.jpg',
-            '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg',
-            '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg',
-            '/src/assets/images/hero_mens_editorial_1796642621215.jpg',
-            '/src/assets/images/style_boy_mens_editorial_1796642620556.jpg',
-            '/src/assets/images/style_girl_womens_editorial_1796642619911.jpg',
-            '/src/assets/images/womens_instant_order_1796642621650.jpg',
-            '/src/assets/images/womens_stitch_atelier_1796642623268.jpg',
-            '/src/assets/images/stitch_service_couture_1796642622465.jpg',
-            '/src/assets/images/hero_zenkart_atelier_1796290087456.jpg',
+            '/challenge-art/taj-mahal.svg',
+            '/challenge-art/solar-system.svg',
+            '/challenge-art/world-compass.svg',
+            '/challenge-art/himalaya-peaks.svg',
+            '/challenge-art/eiffel-paris.svg',
+            '/challenge-art/wildlife-tiger.svg',
+            '/challenge-art/science-atom.svg',
+            '/challenge-art/olympic-torch.svg',
+            '/challenge-art/world-flags.svg',
+            '/challenge-art/culinary-spices.svg',
           ],
         },
       ],
       [
-        'The Image Reconstruction',
+        'Picture Puzzle Reconstruction',
         'game',
         'image_reconstruction',
-        'Restore a scrambled 5×5 ZENZE editorial frame using precision sliding moves.',
-        'Tap tiles adjacent to the open slot to restore the complete fashion portrait.',
+        'Restore a scrambled 4×4 landmark, space, or world heritage picture using sliding tile moves.',
+        'Tap tiles adjacent to the open slot to assemble the 4×4 picture in sequence (~60–75s).',
         'deterministic',
         {
-          difficulty: 'expert',
-          estimatedTimeSec: 150,
-          timeLimitSec: 300,
-          maxMoves: 220,
-          gridSize: 5,
-          imageUrl: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
+          difficulty: 'medium',
+          estimatedTimeSec: 70,
+          minCompletionSec: 15,
+          timeLimitSec: 270,
+          maxMoves: 140,
+          gridSize: 4,
+          imageUrl: '/challenge-art/taj-mahal.svg',
         },
       ],
       [
-        'Fashion Intelligence',
+        'General Knowledge Quiz',
         'game',
         'fashion_intelligence',
-        'Demonstrate mastery of weave structure, drape physics, and bespoke tailoring craft.',
-        'Evaluate the atelier question carefully and select the single accurate option.',
+        'Answer 5 fair medium-difficulty trivia questions covering countries, science, space, Indian states, sports, and culture.',
+        'Think carefully and answer all 5 multi-topic general knowledge questions (~60–75s).',
         'deterministic',
         {
-          difficulty: 'advanced',
-          estimatedTimeSec: 45,
-          timeLimitSec: 90,
-          maxAttempts: 2,
-          categoryLabel: 'Textile Craft',
-          question: 'Why does a bias-cut silk satin gown contour along the body without rigid darting?',
-          options: [
-            'Fabric cut at 45° to the warp and weft gains natural diagonal elasticity',
-            'Threads are heat-bonded with synthetic elastane along the hem',
-            'Only double-faced wool interlining can stretch diagonally',
-            'Cross-grain cutting locks the weave completely stiff',
-          ],
-          correctOptionIndex: 0,
-          hint: 'Consider how warp and weft threads behave when tensioned at a 45-degree angle.',
+          difficulty: 'medium',
+          estimatedTimeSec: 65,
+          minCompletionSec: 15,
+          timeLimitSec: 240,
+          maxAttempts: 5,
+          categoryLabel: 'Global General Knowledge',
         },
       ],
       [
-        'Number Intelligence',
+        'Logical & Number Reasoning',
         'game',
         'number_intelligence',
-        'Solve an editorial progression derived from bespoke pleating ratios and archive editions.',
-        'Identify the mathematical logic governing the series and enter the next exact value.',
+        'Solve 3 progressive number and logical reasoning puzzles drawn from science, calendars, ratios, and sequences.',
+        'Analyze each series or logic clue and solve all 3 rounds accurately (~60–75s).',
         'deterministic',
         {
-          difficulty: 'advanced',
-          estimatedTimeSec: 60,
-          timeLimitSec: 120,
-          maxAttempts: 3,
-          puzzlePrompt: 'Calculate the missing atelier edition index in the progression:',
-          sequence: [3, 8, 18, 38, 78, '?'],
-          answer: '158',
-          hint: 'Notice each step doubles the previous value and adds a constant offset.',
-          unitLabel: 'Next Value',
+          difficulty: 'medium',
+          estimatedTimeSec: 65,
+          minCompletionSec: 15,
+          timeLimitSec: 240,
+          maxAttempts: 5,
         },
       ],
       [
         'Colour Precision',
         'game',
         'colour_precision',
-        'Distinguish subtle luxury undertone variations across four progressive atelier calibration rounds.',
-        'Match the exact reference tone among four closely calibrated textile swatches.',
+        'Identify exact flag, nature, space, and global brand palette shades across 6 progressive matching rounds.',
+        'Compare luminosity and tone carefully to clear all 6 calibration rounds (~60–75s).',
         'deterministic',
         {
-          difficulty: 'advanced',
-          estimatedTimeSec: 55,
-          timeLimitSec: 120,
-          maxAttempts: 3,
-          colourRounds: 4,
+          difficulty: 'medium',
+          estimatedTimeSec: 65,
+          minCompletionSec: 12,
+          timeLimitSec: 210,
+          maxAttempts: 4,
+          colourRounds: 6,
         },
       ],
       [
         'Social Share Challenge',
         'task',
         'social_share',
-        'Share this curated ZENZE piece with your circle and upload verification proof.',
-        'Use the Share or Copy controls below, post your story or recommendation, and submit proof for verification.',
+        'Share this curated ZENZE product page with your network and upload screenshot proof for verification.',
+        'Use Share or Copy controls below, post your recommendation, and upload screenshot proof for AI / Admin approval.',
         'ai_vision',
         {
-          difficulty: 'standard',
-          estimatedTimeSec: 90,
+          difficulty: 'medium',
+          estimatedTimeSec: 70,
+          minCompletionSec: 8,
           timeLimitSec: 0,
           maxAttempts: 3,
           accountHandle: '@zenze.fashion',
           targetUrl: 'https://instagram.com/zenze.fashion',
-          proofInstructions: 'Upload a clear screenshot showing the shared ZENZE piece or @zenze.fashion mention.',
+          proofInstructions: 'Upload a clear screenshot showing the shared product link or @zenze.fashion mention.',
         },
       ],
       [
-        'Style Opinion Studio',
+        'World Knowledge Match',
         'task',
         'style_opinion',
-        'Advise the ZENZE curation desk on silhouette pairing, contrast balance, and occasion styling.',
-        'Select your preferred editorial direction and add a brief styling perspective.',
+        'Complete 4 interactive visual matching rounds connecting monuments, flags, currencies, wildlife, food, and movies.',
+        'Examine all 3 visual cards in each round and pick the accurate match across all 4 rounds (~60–75s).',
         'deterministic',
         {
-          difficulty: 'standard',
-          estimatedTimeSec: 50,
-          timeLimitSec: 0,
-          maxAttempts: 3,
-          scenarioPrompt: 'For an evening gallery reception pairing structured black wool-crepe with warm metallic accents, which direction best preserves ZENZE restraint?',
-          followUpQuestion: 'What detail anchors your choice?',
-          pairingOptions: [
-            {
-              id: 'monochrome-silk',
-              title: 'Tone-on-Tone Charcoal Silk Scarf & Satin Collar',
-              subtitle: 'Architectural minimalism with depth through sheen contrast',
-              fabricNote: 'Matte crepe against liquid mulberry satin',
-              imageUrl: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg',
-            },
-            {
-              id: 'ivory-contrast',
-              title: 'Warm Ivory Raw Silk Layering & Hand-Finished Piping',
-              subtitle: 'Crisp high-contrast tailoring inspired by classic bandhgala lines',
-              fabricNote: 'Slubbed tussar weave with matte horn buttons',
-              imageUrl: '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg',
-            },
-            {
-              id: 'crimson-accent',
-              title: 'Deep Wine Zari Border & Sculpted Cuff Detail',
-              subtitle: 'Focused heritage focal point within a disciplined dark palette',
-              fabricNote: 'Hand-guided metallic threadwork on dark silk',
-              imageUrl: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
-            },
-          ],
+          difficulty: 'medium',
+          estimatedTimeSec: 65,
+          minCompletionSec: 12,
+          timeLimitSec: 240,
+          maxAttempts: 5,
         },
       ],
       [
         'Exclusive Referral Challenge',
         'task',
         'referral_challenge',
-        'Invite a new guest to explore ZENZE using your verified private invitation link.',
-        'Copy your unique referral link and share it with a friend. Completion unlocks once an invited friend genuinely joins or engages from their own device.',
+        'Invite a friend to explore ZENZE using your verified personal invitation link.',
+        'Copy your unique referral link and share it with a friend. Completion unlocks once an invited guest genuinely engages or signs up.',
         'deterministic',
         {
-          difficulty: 'standard',
-          estimatedTimeSec: 120,
+          difficulty: 'medium',
+          estimatedTimeSec: 70,
+          minCompletionSec: 5,
           timeLimitSec: 0,
           maxAttempts: 10,
           requiredQualifiedReferrals: 1,
@@ -2958,11 +3225,20 @@ function seedInitialData(): void {
     ];
 
     const createdIds: number[] = [];
-    for (const row of flagshipChallenges) {
+    for (const row of flagshipGkChallenges) {
       const existingSame = db
-        .prepare(`SELECT id FROM tasks_and_games WHERE task_type = ? LIMIT 1`)
+        .prepare(`SELECT id FROM tasks_and_games WHERE task_type = ? ORDER BY id ASC LIMIT 1`)
         .get(row[2]) as { id: number } | undefined;
       if (existingSame) {
+        updChallenge.run(
+          row[0],
+          row[1],
+          row[3],
+          row[4],
+          row[5],
+          JSON.stringify(row[6]),
+          Number(existingSame.id)
+        );
         createdIds.push(Number(existingSame.id));
       } else {
         const resIns = insChallenge.run(
@@ -2978,14 +3254,27 @@ function seedInitialData(): void {
       }
     }
 
-    // Retire superseded starter placeholders so customer Random 6-from-9 draws cleanly from the 9 curated flagship types
+    // Retire legacy starter / duplicate fashion tasks so Random 6-from-9 draws strictly from the 9 Medium GK challenges
     db.prepare(
-      `UPDATE tasks_and_games SET is_active = 0
-       WHERE task_type IN ('quiz', 'word_jumble', 'puzzle', 'instagram_story')
-       AND title IN ('ZENZE Style & Craft Quiz', 'Unscramble the Atelier Word', 'Silk Care Riddle Puzzle', 'Instagram Story / Screenshot Proof')`
-    ).run();
+      `UPDATE tasks_and_games SET is_active = 0, updated_at = datetime('now')
+       WHERE id NOT IN (${createdIds.map(() => '?').join(',')})`
+    ).run(...createdIds);
 
-    // Link all flagship challenge types to every existing product
+    // Clear stale non-approved challenge instances so existing visitors immediately receive the Medium GK rounds
+    db.prepare(
+      `DELETE FROM session_challenge_instances
+       WHERE completed_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM customer_task_submissions cts
+           WHERE cts.session_key = session_challenge_instances.session_key
+             AND cts.product_id = session_challenge_instances.product_id
+             AND cts.task_id = session_challenge_instances.task_id
+             AND cts.status IN ('Approved', 'Admin Review')
+         )`
+    ).run();
+    db.prepare(`UPDATE session_challenge_instances SET difficulty = 'medium' WHERE difficulty != 'medium'`).run();
+
+    // Link all 9 Medium GK challenges cleanly to every product
     const allProducts = db.prepare(`SELECT id FROM products`).all() as Array<{ id: number }>;
     const linkStmt = db.prepare(
       `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
@@ -2996,8 +3285,11 @@ function seedInitialData(): void {
       });
     }
 
-    db.prepare(`INSERT INTO admin_settings (key, value_json) VALUES ('zenze_style_challenge_v1_seeded', ?)`).run(
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_style_challenge_v1_seeded', ?)`).run(
       JSON.stringify({ seededAt: new Date().toISOString(), count: createdIds.length })
+    );
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_gk_medium_v2_migrated', ?)`).run(
+      JSON.stringify({ migratedAt: new Date().toISOString(), count: createdIds.length })
     );
   }
 }

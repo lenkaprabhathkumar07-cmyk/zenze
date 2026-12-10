@@ -398,6 +398,7 @@ export function createEmptyAiProductDraft(): AiProductDraft {
     otherCharges: 0,
     companyProfit: null,
     normalPrice: null,
+    tasksEnabled: false,
     taskCompletionPrice: null,
     pricingMismatchConfirmed: false,
     availableSizes: ['S', 'M', 'L', 'XL'],
@@ -509,6 +510,7 @@ export function evaluateSmartPricing(draft: AiProductDraft): SmartPricingEvaluat
       ? Math.round(Number(draft.normalPrice))
       : null;
   const enteredSpecialPrice =
+    draft.tasksEnabled &&
     draft.taskCompletionPrice !== null &&
     draft.taskCompletionPrice !== undefined &&
     Number(draft.taskCompletionPrice) > 0
@@ -711,7 +713,8 @@ function compactDraftForPrompt(draft: AiProductDraft): Record<string, unknown> {
   if (draft.packagingCharge !== null) out.packagingCharge = draft.packagingCharge;
   if (draft.companyProfit !== null) out.companyProfit = draft.companyProfit;
   if (draft.normalPrice !== null) out.normalPrice = draft.normalPrice;
-  if (draft.taskCompletionPrice !== null) out.taskCompletionPrice = draft.taskCompletionPrice;
+  out.tasksEnabled = Boolean(draft.tasksEnabled);
+  if (draft.tasksEnabled && draft.taskCompletionPrice !== null) out.taskCompletionPrice = draft.taskCompletionPrice;
   if (draft.colors.length > 0) out.colors = draft.colors.map((c) => c.name);
   if (draft.availableSizes.length > 0) out.availableSizes = draft.availableSizes;
   if (draft.attachTaskIds.length > 0) out.attachTaskIds = draft.attachTaskIds;
@@ -1025,7 +1028,7 @@ function buildWorkflowSchema(workflow: AdminAiWorkflow) {
               ],
             },
             count: { type: Type.INTEGER, nullable: true },
-            difficulty: { type: Type.STRING, nullable: true, enum: ['standard', 'advanced', 'expert'] },
+            difficulty: { type: Type.STRING, nullable: true, enum: ['medium'] },
             timeLimitSec: { type: Type.INTEGER, nullable: true },
             maxAttempts: { type: Type.INTEGER, nullable: true },
             maxMoves: { type: Type.INTEGER, nullable: true },
@@ -1093,6 +1096,7 @@ function buildWorkflowSchema(workflow: AdminAiWorkflow) {
           otherCharges: { type: Type.NUMBER, nullable: true },
           companyProfit: { type: Type.NUMBER, nullable: true },
           normalPrice: { type: Type.NUMBER, nullable: true },
+          tasksEnabled: { type: Type.BOOLEAN, nullable: true },
           taskCompletionPrice: { type: Type.NUMBER, nullable: true },
           pricingMismatchConfirmed: { type: Type.BOOLEAN, nullable: true },
           availableSizes: { type: Type.ARRAY, nullable: true, items: { type: Type.STRING } },
@@ -1171,6 +1175,9 @@ function sanitizeDraftUpdates(u: Record<string, unknown> | null | undefined): Pa
   }
   if (typeof u.normalPrice === 'number' && Number.isFinite(u.normalPrice)) {
     cleanUpdates.normalPrice = Math.max(0, u.normalPrice);
+  }
+  if (typeof u.tasksEnabled === 'boolean') {
+    cleanUpdates.tasksEnabled = u.tasksEnabled;
   }
   if (typeof u.taskCompletionPrice === 'number' && Number.isFinite(u.taskCompletionPrice)) {
     cleanUpdates.taskCompletionPrice = Math.max(0, u.taskCompletionPrice);
@@ -1296,17 +1303,19 @@ Rules:
       `Admin: ${input.userMessage}`,
     ].join('\n\n');
   } else if (workflow === 'task_game_gen') {
-    systemInstruction = `You are ZENZE AI Admin Assistant managing the luxury "ZENZE STYLE CHALLENGE" 9-game unlock system.
+    systemInstruction = `You are ZENZE AI Admin Assistant managing the "ZENZE STYLE CHALLENGE" 9-game unlock system.
 Available coreType values: word_intelligence, memory_intelligence, image_reconstruction, fashion_intelligence, number_intelligence, colour_precision, social_share, style_opinion, referral_challenge.
 Rules:
-- If Admin asks to generate/create N challenges (e.g. "Create 20 new expert word challenges" or "Generate 10 advanced fashion quizzes"), set proposedGameAction.actionType="generate_batch", coreType, count (1-25), and difficulty ("standard"|"advanced"|"expert").
-- If Admin asks to tune difficulty/time/moves (e.g. "Make memory challenges more difficult"), set proposedGameAction.actionType="adjust_difficulty", coreType, difficulty="expert", and sensible timeLimitSec/maxMoves/maxAttempts.
-- If Admin asks to enable/disable a game type (e.g. "Disable the referral challenge temporarily"), set proposedGameAction.actionType="toggle_type", coreType, enable=false/true.
+- ALL challenges MUST strictly use "medium" difficulty (never easy/standard/expert) and ONLY general knowledge topics (countries, flags, capitals, international brands, Indian states, geography, monuments, science, space, sports, currencies, food, culture, history, technology, wildlife, movies, logical reasoning).
+- STRICTLY FORBIDDEN: Never generate tailoring, stitching, dresses, clothing, fabrics, or fashion-related questions.
+- If Admin asks to generate/create N challenges (e.g. "Create 10 new medium general-knowledge word challenges"), set proposedGameAction.actionType="generate_batch", coreType, count (1-25), and difficulty="medium".
+- If Admin asks to tune difficulty/time/moves, keep difficulty="medium" and set sensible timeLimitSec/maxMoves/maxAttempts targeting ~60-75s gameplay.
+- If Admin asks to enable/disable a game type, set proposedGameAction.actionType="toggle_type", coreType, enable=false/true.
 - If Admin asks about abandonment or completion stats, set proposedGameAction.actionType="analytics_report" and summarize ONLY the real figures provided in Analytics.
-- For single challenge creation & attaching to the active product draft, populate proposedTask.`;
+- For single challenge creation & attaching to the active product draft, populate proposedTask with general-knowledge non-fashion content.`;
     promptBody = [
-      `Active garment: ${input.currentDraft.name || input.currentDraft.dressType || 'ZENZE Garment'}`,
-      `Existing tasks/games: ${JSON.stringify(input.availableTasks.slice(0, 15).map((t) => ({ id: t.id, title: t.title, type: t.taskType, active: t.isActive, difficulty: t.config.difficulty || 'advanced' })))}`,
+      `Active product: ${input.currentDraft.name || input.currentDraft.dressType || 'ZENZE Product'}`,
+      `Existing tasks/games: ${JSON.stringify(input.availableTasks.slice(0, 15).map((t) => ({ id: t.id, title: t.title, type: t.taskType, active: t.isActive, difficulty: 'medium' })))}`,
       input.gameAnalytics ? `Game Analytics: ${JSON.stringify(input.gameAnalytics)}` : '',
       recentText ? `Recent chat:\n${recentText}` : '',
       `Admin: ${input.userMessage}`,
@@ -1741,16 +1750,17 @@ export async function generateAiChallengesBatch(params: {
   note: string;
 }> {
   const targetCount = Math.max(1, Math.min(25, Math.round(params.count || 3)));
+  const enforcedDifficulty: ChallengeDifficulty = 'medium';
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     return {
       challenges: buildBatchFallbackChallenges({
         count: targetCount,
         coreType: params.coreType,
-        difficulty: params.difficulty,
+        difficulty: enforcedDifficulty,
       }),
       usedAi: false,
-      note: 'Generated from curated ZENZE atelier challenge bank (connect GEMINI_API_KEY for live Gemini generation).',
+      note: 'Generated from curated ZENZE general-knowledge challenge bank (connect GEMINI_API_KEY for live Gemini generation).',
     };
   }
 
@@ -1763,12 +1773,12 @@ export async function generateAiChallengesBatch(params: {
 
     const specInstruction =
       params.coreType === 'word_intelligence'
-        ? 'Generate unique luxury fashion/textile/tailoring words (answer MUST be single A-Z word between 7 and 12 characters, NO spaces/hyphens, plus hint and categoryClue).'
+        ? 'Generate unique Medium general-knowledge words (countries, capitals, science, space, geography, landmarks, sports, wildlife, food, culture, technology, history, movies; answer MUST be single A-Z word between 6 and 12 characters, NO spaces/hyphens, plus hint and categoryClue). NO fashion/clothing/tailoring/fabric words.'
         : params.coreType === 'fashion_intelligence'
-          ? 'Generate intelligent fashion craft / silk / tailoring questions with exactly 4 unique choices in options and valid correctOptionIndex (0-3), plus categoryLabel and hint.'
+          ? 'Generate fair, engaging Medium general-knowledge quiz questions (countries, capitals, flags, Indian states, science, space, sports, currencies, monuments, wildlife, movies, culture, technology) with exactly 4 unique options and valid correctOptionIndex (0-3), plus categoryLabel and hint. STRICTLY NO fashion, clothing, tailoring, stitching, or fabric questions.'
           : params.coreType === 'number_intelligence'
-            ? 'Generate non-trivial multi-step or alternating number sequences (never trivial +1/+2 arithmetic). Include puzzlePrompt, sequence (array ending with "?"), exact integer answer, and hint.'
-            : 'Generate editorial 5x5 image reconstruction challenges with refined title and description.';
+            ? 'Generate fair Medium logical reasoning & non-trivial number pattern puzzles solvable in ~20s each. Include puzzlePrompt, sequence (array ending with "?"), exact integer answer, and hint. NO fashion references.'
+            : 'Generate Medium 4x4 general-knowledge picture puzzle challenges (landmarks, space, geography, nature, science, culture) with refined title and description. NO fashion/clothing themes.';
 
     const response = await ai.models.generateContent({
       model: activeModel,
@@ -1777,9 +1787,9 @@ export async function generateAiChallengesBatch(params: {
           role: 'user',
           parts: [
             {
-              text: `Generate ${targetCount} distinct ${params.difficulty} challenges of type "${params.coreType}" for ZENZE luxury fashion house.${
+              text: `Generate ${targetCount} distinct MEDIUM difficulty general-knowledge challenges of type "${params.coreType}".${
                 params.theme ? ` Focus theme: ${params.theme}.` : ''
-              }\nRequirements: ${specInstruction}`,
+              }\nStrictly forbid any tailoring, stitching, dresses, clothing, fabrics, or fashion topics.\nRequirements: ${specInstruction}`,
             },
           ],
         },
@@ -1796,7 +1806,7 @@ export async function generateAiChallengesBatch(params: {
     const validated: GeneratedChallengeCandidate[] = [];
     const seenKeys = new Set<string>();
     for (const raw of parsed.challenges || []) {
-      const clean = validateAndSanitizeChallengeCandidate(raw, params.coreType, params.difficulty);
+      const clean = validateAndSanitizeChallengeCandidate(raw, params.coreType, enforcedDifficulty);
       if (!clean) continue;
       const dedupeKey = String(clean.config.answer || clean.config.question || clean.title).toLowerCase();
       if (seenKeys.has(dedupeKey)) continue;
@@ -1809,7 +1819,7 @@ export async function generateAiChallengesBatch(params: {
       const backup = buildBatchFallbackChallenges({
         count: targetCount,
         coreType: params.coreType,
-        difficulty: params.difficulty,
+        difficulty: enforcedDifficulty,
       });
       for (const b of backup) {
         if (validated.length >= targetCount) break;
@@ -1824,7 +1834,7 @@ export async function generateAiChallengesBatch(params: {
     return {
       challenges: validated,
       usedAi: true,
-      note: `Generated ${validated.length} validated ${params.difficulty} challenges via Gemini.`,
+      note: `Generated ${validated.length} validated Medium general-knowledge challenges via Gemini.`,
     };
   } catch (err) {
     console.warn('[ZENZE AI Batch Fallback]', err instanceof Error ? err.message : 'fallback');
@@ -1832,10 +1842,10 @@ export async function generateAiChallengesBatch(params: {
       challenges: buildBatchFallbackChallenges({
         count: targetCount,
         coreType: params.coreType,
-        difficulty: params.difficulty,
+        difficulty: enforcedDifficulty,
       }),
       usedAi: false,
-      note: 'Generated from curated ZENZE challenge bank (Gemini AI temporarily busy).',
+      note: 'Generated from curated ZENZE general-knowledge challenge bank (Gemini AI temporarily busy).',
     };
   }
 }

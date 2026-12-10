@@ -1,0 +1,1132 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Layers,
+  MapPin,
+  PackageCheck,
+  Phone,
+  RefreshCw,
+  Scissors,
+  Search,
+  ShieldCheck,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import { SmartImage } from '../../components/SmartImage';
+import { apiRequest } from '../../lib/api';
+import { formatDate, formatINR } from '../../lib/format';
+import type {
+  StitchRequestDeliveryAddress,
+  StitchRequestStatus,
+  TailorDesignApprovalStatus,
+  TailorDesignBookingRecord,
+  TailorDesignRecord,
+} from '../../shared/types';
+
+const STITCH_REQUEST_STATUSES: StitchRequestStatus[] = [
+  'New Request',
+  'Contact Pending',
+  'Contacted',
+  'Discussion in Progress',
+  'Deal Confirmed',
+  'Deal Rejected',
+  'Cancelled',
+];
+
+const STATUS_BADGE_MAP: Record<StitchRequestStatus, string> = {
+  'New Request': 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]',
+  'Contact Pending': 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]',
+  Contacted: 'bg-[#DBEAFE] text-[#1E40AF] dark:bg-[#1E3A8A]/50 dark:text-[#93C5FD]',
+  'Discussion in Progress':
+    'bg-[#E0E7FF] text-[#3730A3] dark:bg-[#312E81]/60 dark:text-[#C7D2FE]',
+  'Deal Confirmed': 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]',
+  'Deal Rejected': 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]',
+  Cancelled: 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#9CA3AF]',
+};
+
+interface RequestDraft {
+  status: StitchRequestStatus;
+  agreedPrice: string;
+  estimatedDeliveryDays: string;
+  tailorDesignId: number;
+  colorPreference: string;
+  fabricPreference: string;
+  requiredDate: string;
+  specialInstructions: string;
+  internalNotes: string;
+  measurements: Record<string, string>;
+  deliveryAddress: StitchRequestDeliveryAddress;
+}
+
+function buildInitialDraft(req: TailorDesignBookingRecord): RequestDraft {
+  const effectivePrice =
+    req.agreedPrice !== null && req.agreedPrice !== undefined
+      ? req.agreedPrice
+      : req.quotedPriceSnapshot ?? req.totalPrice;
+  return {
+    status: req.status,
+    agreedPrice: effectivePrice > 0 ? String(effectivePrice) : '',
+    estimatedDeliveryDays: String(req.estimatedDeliveryDays || 10),
+    tailorDesignId: req.tailorDesignId,
+    colorPreference: req.colorPreference || '',
+    fabricPreference: req.fabricPreference || '',
+    requiredDate: req.requiredDate || '',
+    specialInstructions: req.specialInstructions || '',
+    internalNotes: req.internalNotes ?? req.adminNotes ?? '',
+    measurements: {
+      chest: req.measurements?.chest || '',
+      waist: req.measurements?.waist || '',
+      hips: req.measurements?.hips || '',
+      shoulder: req.measurements?.shoulder || '',
+      sleeveLength: req.measurements?.sleeveLength || '',
+      dressLength: req.measurements?.dressLength || '',
+      armhole: req.measurements?.armhole || '',
+    },
+    deliveryAddress: {
+      fullName: req.deliveryAddress?.fullName || req.customerName || '',
+      phone: req.deliveryAddress?.phone || req.customerPhone || '',
+      line1: req.deliveryAddress?.line1 || '',
+      line2: req.deliveryAddress?.line2 || '',
+      city: req.deliveryAddress?.city || '',
+      state: req.deliveryAddress?.state || '',
+      pincode: req.deliveryAddress?.pincode || '',
+    },
+  };
+}
+
+export function AdminStitchRequests({
+  token,
+  onRefresh,
+}: {
+  token: string;
+  onRefresh: () => Promise<void>;
+}) {
+  const [subTab, setSubTab] = useState<'requests' | 'approvals'>('requests');
+  const [requests, setRequests] = useState<TailorDesignBookingRecord[]>([]);
+  const [designs, setDesigns] = useState<TailorDesignRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Requests filtering & editing
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, RequestDraft>>({});
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const [convertingId, setConvertingId] = useState<number | null>(null);
+
+  // Tailor approvals filtering & review notes
+  const [approvalFilter, setApprovalFilter] = useState<'all' | TailorDesignApprovalStatus>('all');
+  const [reviewNotes, setReviewNotes] = useState<Record<number, string>>({});
+  const [updatingDesignId, setUpdatingDesignId] = useState<number | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [reqRes, desRes] = await Promise.all([
+        apiRequest<{ requests: TailorDesignBookingRecord[] }>('/api/admin/stitch-requests', {
+          token,
+        }),
+        apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
+          token,
+        }),
+      ]);
+      const loadedRequests = Array.isArray(reqRes.requests) ? reqRes.requests : [];
+      const loadedDesigns = Array.isArray(desRes.designs) ? desRes.designs : [];
+      setRequests(loadedRequests);
+      setDesigns(loadedDesigns);
+      setDrafts((prev) => {
+        const next: Record<number, RequestDraft> = {};
+        for (const r of loadedRequests) {
+          next[r.id] = prev[r.id] ? prev[r.id] : buildInitialDraft(r);
+        }
+        return next;
+      });
+      setReviewNotes((prev) => {
+        const next: Record<number, string> = {};
+        for (const d of loadedDesigns) {
+          next[d.id] = prev[d.id] !== undefined ? prev[d.id] : d.approvalNotes || '';
+        }
+        return next;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load Stitch My Dress data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const pendingApprovalsCount = useMemo(
+    () => designs.filter((d) => d.approvalStatus === 'pending').length,
+    [designs]
+  );
+
+  const openNewRequestsCount = useMemo(
+    () =>
+      requests.filter(
+        (r) => r.status === 'New Request' || r.status === 'Contact Pending'
+      ).length,
+    [requests]
+  );
+
+  const visibleRequests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return requests.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (q) {
+        const hay = [
+          r.bookingNumber,
+          r.customerName,
+          r.customerEmail,
+          r.customerPhone,
+          r.designTitle,
+          r.tailorName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [requests, statusFilter, searchQuery]);
+
+  const visibleDesigns = useMemo(() => {
+    if (approvalFilter === 'all') return designs;
+    return designs.filter((d) => d.approvalStatus === approvalFilter);
+  }, [designs, approvalFilter]);
+
+  const updateDraft = (id: number, req: TailorDesignBookingRecord, patch: Partial<RequestDraft>) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] || buildInitialDraft(req)), ...patch },
+    }));
+  };
+
+  const handleSaveRequest = async (
+    req: TailorDesignBookingRecord,
+    overrideStatus?: StitchRequestStatus
+  ) => {
+    const draft = drafts[req.id] || buildInitialDraft(req);
+    const nextStatus = overrideStatus || draft.status;
+    setSavingId(req.id);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await apiRequest<{ request: TailorDesignBookingRecord }>(
+        `/api/admin/stitch-requests/${req.id}`,
+        {
+          method: 'PUT',
+          token,
+          body: {
+            status: nextStatus,
+            agreedPrice: draft.agreedPrice === '' ? null : Number(draft.agreedPrice),
+            estimatedDeliveryDays: Number(draft.estimatedDeliveryDays) || 10,
+            tailorDesignId: draft.tailorDesignId,
+            colorPreference: draft.colorPreference,
+            fabricPreference: draft.fabricPreference,
+            requiredDate: draft.requiredDate,
+            specialInstructions: draft.specialInstructions,
+            internalNotes: draft.internalNotes,
+            measurements: draft.measurements,
+            deliveryAddress: draft.deliveryAddress,
+          },
+        }
+      );
+      setRequests((prev) => prev.map((item) => (item.id === req.id ? res.request : item)));
+      setDrafts((prev) => ({ ...prev, [req.id]: buildInitialDraft(res.request) }));
+      setFeedback(`Updated request ${res.request.bookingNumber} (${res.request.status}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update request.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleConvertToOrder = async (req: TailorDesignBookingRecord) => {
+    const draft = drafts[req.id] || buildInitialDraft(req);
+    const agreedNum = Number(draft.agreedPrice);
+    if (!Number.isFinite(agreedNum) || agreedNum <= 0) {
+      setError('Enter a valid positive final agreed price before converting to an order.');
+      return;
+    }
+    setConvertingId(req.id);
+    setFeedback(null);
+    setError(null);
+    try {
+      // Persist latest draft state with Deal Confirmed before creating order
+      await apiRequest(`/api/admin/stitch-requests/${req.id}`, {
+        method: 'PUT',
+        token,
+        body: {
+          status: 'Deal Confirmed',
+          agreedPrice: agreedNum,
+          estimatedDeliveryDays: Number(draft.estimatedDeliveryDays) || 10,
+          tailorDesignId: draft.tailorDesignId,
+          colorPreference: draft.colorPreference,
+          fabricPreference: draft.fabricPreference,
+          requiredDate: draft.requiredDate,
+          specialInstructions: draft.specialInstructions,
+          internalNotes: draft.internalNotes,
+          measurements: draft.measurements,
+          deliveryAddress: draft.deliveryAddress,
+        },
+      });
+
+      const res = await apiRequest<{
+        orderNumber: string;
+        request?: TailorDesignBookingRecord;
+      }>(`/api/admin/stitch-requests/${req.id}/convert-to-order`, {
+        method: 'POST',
+        token,
+        body: {
+          agreedPrice: agreedNum,
+          estimatedDeliveryDays: Number(draft.estimatedDeliveryDays) || 10,
+          deliveryAddress: draft.deliveryAddress,
+          measurements: draft.measurements,
+          internalNotes: draft.internalNotes,
+        },
+      });
+
+      await Promise.all([loadAll(), onRefresh()]);
+      setFeedback(
+        `Converted ${req.bookingNumber} into official Order ${res.orderNumber}. It is now visible in Admin Orders and the customer's My Orders page.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to convert request to order.');
+    } finally {
+      setConvertingId(null);
+    }
+  };
+
+  const handleReviewDesign = async (
+    design: TailorDesignRecord,
+    approvalStatus: TailorDesignApprovalStatus,
+    isActive: boolean
+  ) => {
+    setUpdatingDesignId(design.id);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await apiRequest<{ design: TailorDesignRecord }>(
+        `/api/admin/tailor-designs/${design.id}`,
+        {
+          method: 'PUT',
+          token,
+          body: {
+            approvalStatus,
+            isActive,
+            approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
+          },
+        }
+      );
+      setDesigns((prev) => prev.map((d) => (d.id === design.id ? res.design : d)));
+      await onRefresh();
+      setFeedback(
+        `Design "${design.title}" marked ${approvalStatus}${isActive ? ' (Active)' : ' (Inactive)'}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update tailor design.');
+    } finally {
+      setUpdatingDesignId(null);
+    }
+  };
+
+  const handleDeleteDesign = async (design: TailorDesignRecord) => {
+    setUpdatingDesignId(design.id);
+    setFeedback(null);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/tailor-designs/${design.id}`, {
+        method: 'DELETE',
+        token,
+      });
+      setDesigns((prev) => prev.filter((d) => d.id !== design.id));
+      await onRefresh();
+      setFeedback(`Deleted tailor design "${design.title}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete tailor design.');
+    } finally {
+      setUpdatingDesignId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            Stitch My Dress Management
+          </h2>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+            Manage customer design requests, call customers on their registered numbers to confirm deals, convert deals into Orders, and approve Tailor submissions.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadAll()}
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] cursor-pointer w-fit"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* Sub-navigation Tabs */}
+      <div className="inline-flex flex-wrap gap-2 p-1 rounded-xl bg-[#EFECE6] dark:bg-[#1A1A1E] border border-[#E8E4DC] dark:border-[#27272C] text-xs">
+        <button
+          type="button"
+          onClick={() => setSubTab('requests')}
+          className={`min-h-[38px] px-4 py-2 rounded-lg font-semibold cursor-pointer inline-flex items-center gap-2 ${
+            subTab === 'requests'
+              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+              : 'text-[#57544F] dark:text-[#A39F97]'
+          }`}
+        >
+          <Phone className="w-3.5 h-3.5" />
+          <span>Stitch My Dress Requests ({requests.length})</span>
+          {openNewRequestsCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-[#8C1D2F] text-white text-[10px]">
+              {openNewRequestsCount} new
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('approvals')}
+          className={`min-h-[38px] px-4 py-2 rounded-lg font-semibold cursor-pointer inline-flex items-center gap-2 ${
+            subTab === 'approvals'
+              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+              : 'text-[#57544F] dark:text-[#A39F97]'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>Tailor Design Approvals ({designs.length})</span>
+          {pendingApprovalsCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-[#D97706] text-white text-[10px]">
+              {pendingApprovalsCount} pending
+            </span>
+          )}
+        </button>
+      </div>
+
+      {feedback && (
+        <div className="p-3 rounded-xl bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#14532D] dark:text-[#BBF7D0] text-xs font-medium">
+          {feedback}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded-xl bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium">
+          {error}
+        </div>
+      )}
+
+      {/* ==================== TAB 1: CUSTOMER REQUESTS & CALL WORKFLOW ==================== */}
+      {subTab === 'requests' && (
+        <div className="space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                  statusFilter === 'all'
+                    ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413]'
+                    : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C]'
+                }`}
+              >
+                All ({requests.length})
+              </button>
+              {STITCH_REQUEST_STATUSES.map((st) => {
+                const count = requests.filter((r) => r.status === st).length;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
+                      statusFilter === st
+                        ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413]'
+                        : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C]'
+                    }`}
+                  >
+                    {st} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative w-full md:w-72 shrink-0">
+              <Search className="w-3.5 h-3.5 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search request #, phone, customer..."
+                className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs text-[#6B6862]">
+              Loading Stitch My Dress requests...
+            </div>
+          ) : visibleRequests.length === 0 ? (
+            <div className="p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs text-[#6B6862]">
+              No customer design requests match this filter.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {visibleRequests.map((req) => {
+                const draft = drafts[req.id] || buildInitialDraft(req);
+                const isExpanded = expandedId === req.id;
+                const effectivePrice =
+                  req.agreedPrice !== null && req.agreedPrice !== undefined && req.agreedPrice > 0
+                    ? req.agreedPrice
+                    : req.quotedPriceSnapshot ?? req.totalPrice;
+
+                return (
+                  <div
+                    key={req.id}
+                    className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] overflow-hidden text-xs"
+                  >
+                    {/* Request Header Summary */}
+                    <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <div className="w-14 h-16 rounded-lg overflow-hidden bg-[#EFECE6] dark:bg-[#1E1E24] shrink-0">
+                          <SmartImage
+                            src={req.designImages?.[0] || ''}
+                            alt={req.designTitle}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                              {req.bookingNumber}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold text-[11px] ${
+                                STATUS_BADGE_MAP[req.status]
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                            {req.convertedOrderNumber && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] font-mono-tabular font-semibold text-[11px]">
+                                <PackageCheck className="w-3 h-3" />
+                                <span>Order: {req.convertedOrderNumber}</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] truncate">
+                            {req.designTitle}{' '}
+                            <span className="text-xs font-normal text-[#6B6862]">
+                              · Tailor: {req.tailorName}
+                            </span>
+                          </div>
+                          <div className="text-[#57544F] dark:text-[#B5B0A8] flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span>
+                              Customer: <strong>{req.customerName}</strong> ({req.customerEmail})
+                            </span>
+                            {req.customerPhone ? (
+                              <a
+                                href={`tel:${req.customerPhone}`}
+                                className="inline-flex items-center gap-1 font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE] underline decoration-[#8C1D2F]"
+                              >
+                                <Phone className="w-3 h-3 text-[#8C1D2F]" />
+                                <span>{req.customerPhone}</span>
+                              </a>
+                            ) : (
+                              <span className="text-[#991B1B]">No phone on account</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6B6862]">
+                            Requested {formatDate(req.createdAt)} · Quoted Snapshot:{' '}
+                            <strong className="font-mono-tabular">
+                              {formatINR(req.quotedPriceSnapshot ?? req.totalPrice)}
+                            </strong>
+                            {req.agreedPrice !== null && req.agreedPrice !== undefined && (
+                              <>
+                                {' '}
+                                · Agreed Final:{' '}
+                                <strong className="font-mono-tabular text-[#15803D] dark:text-[#86EFAC]">
+                                  {formatINR(req.agreedPrice)}
+                                </strong>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {req.customerPhone && (
+                          <a
+                            href={`tel:${req.customerPhone}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>Call {req.customerPhone}</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(isExpanded ? null : req.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] font-semibold cursor-pointer"
+                        >
+                          <span>{isExpanded ? 'Hide Consultation' : 'Manage Deal & Call'}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Expanded Consultation, Measurements, Deal Confirmation & Order Conversion */}
+                    {isExpanded && (
+                      <div className="p-4 border-t border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-4">
+                        {/* Step 1: Call Status + Tailor Assignment + Price Confirmation */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block font-semibold mb-1">Request Status</label>
+                            <select
+                              value={draft.status}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  status: e.target.value as StitchRequestStatus,
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            >
+                              {STITCH_REQUEST_STATUSES.map((st) => (
+                                <option key={st} value={st}>
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold mb-1">
+                              Final Agreed Price (₹)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={draft.agreedPrice}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, { agreedPrice: e.target.value })
+                              }
+                              placeholder={String(effectivePrice)}
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] font-mono-tabular"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold mb-1">
+                              Confirmed Design / Tailor
+                            </label>
+                            <select
+                              value={draft.tailorDesignId}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  tailorDesignId: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            >
+                              {designs.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.title} ({d.tailorName})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold mb-1">
+                              Est. Delivery Days
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={180}
+                              value={draft.estimatedDeliveryDays}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  estimatedDeliveryDays: e.target.value,
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] font-mono-tabular"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Customer Preferences & Required Date */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block font-semibold mb-1">Fabric Preference</label>
+                            <input
+                              type="text"
+                              value={draft.fabricPreference}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, { fabricPreference: e.target.value })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold mb-1">Colour Preference</label>
+                            <input
+                              type="text"
+                              value={draft.colorPreference}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, { colorPreference: e.target.value })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold mb-1">Required By Date</label>
+                            <input
+                              type="date"
+                              value={draft.requiredDate}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, { requiredDate: e.target.value })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Measurements confirmed on call */}
+                        <div className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2">
+                          <div className="font-semibold flex items-center gap-1.5">
+                            <Scissors className="w-3.5 h-3.5" />
+                            <span>Confirmed Customer Measurements (Inches)</span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                            {(
+                              [
+                                ['chest', 'Chest'],
+                                ['waist', 'Waist'],
+                                ['hips', 'Hips'],
+                                ['shoulder', 'Shoulder'],
+                                ['sleeveLength', 'Sleeve'],
+                                ['dressLength', 'Length'],
+                                ['armhole', 'Armhole'],
+                              ] as const
+                            ).map(([k, lbl]) => (
+                              <div key={k}>
+                                <label className="block text-[10px] text-[#6B6862] mb-0.5">
+                                  {lbl}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={draft.measurements[k] || ''}
+                                  onChange={(e) =>
+                                    updateDraft(req.id, req, {
+                                      measurements: {
+                                        ...draft.measurements,
+                                        [k]: e.target.value,
+                                      },
+                                    })
+                                  }
+                                  className="w-full px-2 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Confirmed Delivery Address */}
+                        <div className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2">
+                          <div className="font-semibold flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>Confirmed Delivery Address (for Order Conversion)</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.fullName}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    fullName: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="Recipient Full Name"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.phone}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    phone: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="Contact Phone"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.line1}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    line1: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="Address Line 1 *"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.city}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    city: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="City *"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.state}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    state: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="State"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                            <input
+                              type="text"
+                              value={draft.deliveryAddress.pincode}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  deliveryAddress: {
+                                    ...draft.deliveryAddress,
+                                    pincode: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="Pincode"
+                              className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Customer Notes & Admin Internal Notes */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-semibold mb-1">
+                              Customer Special Notes
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={draft.specialInstructions}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  specialInstructions: e.target.value,
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold mb-1">
+                              Internal ZENZE Call Notes (Admin-Only)
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={draft.internalNotes}
+                              onChange={(e) =>
+                                updateDraft(req.id, req, { internalNotes: e.target.value })
+                              }
+                              placeholder="Log call summary, tailor confirmation, agreed terms..."
+                              className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Actions Bar */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingId === req.id}
+                              onClick={() => handleSaveRequest(req)}
+                              className="px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {savingId === req.id ? 'Saving...' : 'Save Request Updates'}
+                            </button>
+                            {draft.status !== 'Deal Confirmed' && !req.convertedOrderId && (
+                              <button
+                                type="button"
+                                disabled={savingId === req.id}
+                                onClick={() => handleSaveRequest(req, 'Deal Confirmed')}
+                                className="px-3.5 py-2 rounded-lg border border-[#15803D] text-[#15803D] dark:text-[#86EFAC] font-semibold cursor-pointer"
+                              >
+                                Confirm Deal
+                              </button>
+                            )}
+                            {draft.status !== 'Deal Rejected' && !req.convertedOrderId && (
+                              <button
+                                type="button"
+                                disabled={savingId === req.id}
+                                onClick={() => handleSaveRequest(req, 'Deal Rejected')}
+                                className="px-3.5 py-2 rounded-lg border border-[#DC2626] text-[#DC2626] font-semibold cursor-pointer"
+                              >
+                                Reject Deal
+                              </button>
+                            )}
+                          </div>
+
+                          {req.convertedOrderNumber ? (
+                            <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] font-semibold">
+                              <PackageCheck className="w-4 h-4" />
+                              <span>
+                                Order Created: <span className="font-mono-tabular">{req.convertedOrderNumber}</span>
+                              </span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                convertingId === req.id ||
+                                draft.status !== 'Deal Confirmed' ||
+                                !Number(draft.agreedPrice)
+                              }
+                              onClick={() => handleConvertToOrder(req)}
+                              title={
+                                draft.status !== 'Deal Confirmed'
+                                  ? 'Confirm the deal first before converting to an Order.'
+                                  : 'Create an official ZENZE Order from this confirmed request'
+                              }
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <PackageCheck className="w-4 h-4" />
+                              <span>
+                                {convertingId === req.id ? 'Creating Order...' : 'Convert to Order'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 2: TAILOR DESIGN APPROVALS ==================== */}
+      {subTab === 'approvals' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {(
+              [
+                ['all', `All (${designs.length})`],
+                ['pending', `Pending Approval (${designs.filter((d) => d.approvalStatus === 'pending').length})`],
+                ['approved', `Approved (${designs.filter((d) => d.approvalStatus === 'approved').length})`],
+                ['rejected', `Rejected (${designs.filter((d) => d.approvalStatus === 'rejected').length})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setApprovalFilter(key)}
+                className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                  approvalFilter === key
+                    ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413]'
+                    : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {visibleDesigns.length === 0 ? (
+            <div className="p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs text-[#6B6862]">
+              No tailor submissions in this filter.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {visibleDesigns.map((d) => {
+                const fabricCharge = Number(d.fabricPrice ?? d.startingPrice ?? 0);
+                const stitchCharge = Number(d.stitchingCharges || 0);
+                const total = Number(d.totalPrice || 0) > 0 ? Number(d.totalPrice) : fabricCharge + stitchCharge;
+                return (
+                  <div
+                    key={d.id}
+                    className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-3 text-xs flex flex-col justify-between"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] font-mono-tabular text-[#6B6862]">
+                            {d.designCode} · Tailor: <strong>{d.tailorName}</strong> · {d.department}
+                          </div>
+                          <h3 className="font-display text-lg font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            {d.title}
+                          </h3>
+                          <div className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium">
+                            {d.categoryName || d.dressType}
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold capitalize ${
+                              d.approvalStatus === 'approved'
+                                ? 'bg-[#DCFCE7] text-[#166534]'
+                                : d.approvalStatus === 'rejected'
+                                  ? 'bg-[#FEE2E2] text-[#991B1B]'
+                                  : 'bg-[#FEF3C7] text-[#92400E]'
+                            }`}
+                          >
+                            {d.approvalStatus}
+                          </span>
+                          <span className="text-[10px] text-[#6B6862]">
+                            {d.isActive ? 'Active' : 'Inactive'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {d.images.length > 0 && (
+                        <div className="flex gap-2 overflow-x-auto pb-1">
+                          {d.images.map((url, idx) => (
+                            <div
+                              key={`${d.id}-img-${idx}`}
+                              className="w-16 h-20 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] shrink-0 bg-[#EFECE6]"
+                            >
+                              <SmartImage src={url} alt={d.title} className="w-full h-full object-cover" />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                        {d.description}
+                      </p>
+
+                      <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1 text-[11px]">
+                        <div>
+                          <Layers className="w-3 h-3 inline mr-1" />
+                          <strong>Fabric:</strong> {[d.fabricType, d.fabricInfo].filter(Boolean).join(' — ') || '—'}{' '}
+                          {d.fabricAvailability ? `(${d.fabricAvailability})` : ''}
+                        </div>
+                        <div>
+                          <Scissors className="w-3 h-3 inline mr-1" />
+                          <strong>Stitching:</strong> {d.stitchingDetails || '—'}
+                        </div>
+                        {d.otherDetails && (
+                          <div>
+                            <strong>Other:</strong> {d.otherDetails}
+                          </div>
+                        )}
+                        <div className="pt-1 font-mono-tabular flex flex-wrap gap-3">
+                          <span>Fabric: {formatINR(fabricCharge)}</span>
+                          <span>Stitching: {formatINR(stitchCharge)}</span>
+                          <span className="font-bold">Total: {formatINR(total)}</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> {d.estimatedDeliveryDays}d
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold mb-1">Admin Review Note</label>
+                        <input
+                          type="text"
+                          value={reviewNotes[d.id] ?? ''}
+                          onChange={(e) =>
+                            setReviewNotes((prev) => ({ ...prev, [d.id]: e.target.value }))
+                          }
+                          placeholder="Feedback for tailor (optional)"
+                          className="w-full px-3 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={updatingDesignId === d.id}
+                          onClick={() => handleReviewDesign(d, 'approved', true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#16A34A] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve & Publish</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingDesignId === d.id}
+                          onClick={() => handleReviewDesign(d, 'rejected', false)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#DC2626] text-[#DC2626] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Reject</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingDesignId === d.id}
+                          onClick={() => handleReviewDesign(d, d.approvalStatus, !d.isActive)}
+                          className="px-3 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {d.isActive ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={updatingDesignId === d.id}
+                        onClick={() => handleDeleteDesign(d)}
+                        aria-label="Delete design"
+                        className="p-1.5 text-[#DC2626] cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

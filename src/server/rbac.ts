@@ -55,6 +55,7 @@ export const ALL_PERMISSION_KEYS: PermissionKey[] = [
   'support.cancellations',
   'support.review_returns',
   'support.escalate_refunds',
+  'tailor.manage_own_designs',
 ];
 
 export const PERMISSION_METADATA: Record<
@@ -99,6 +100,7 @@ export const PERMISSION_METADATA: Record<
   'support.cancellations': { label: 'Handle Cancellation Requests', group: 'Customer Support' },
   'support.review_returns': { label: 'Review Return Requests & Communicate Status', group: 'Customer Support' },
   'support.escalate_refunds': { label: 'Escalate Refund Issues to Main Admin', group: 'Customer Support' },
+  'tailor.manage_own_designs': { label: 'Post & Manage Own Stitch My Dress Designs', group: 'Tailor Studio' },
 };
 
 export function isStaffPortalRole(role: string): role is StaffPortalRoleKey {

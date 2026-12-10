@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Lightbulb, Sparkles } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
-import { playErrorSound, playSuccessSound, playTapSound } from '../../lib/challengeAudio';
+import { playErrorSound, playMatchSound, playSuccessSound, playTapSound } from '../../lib/challengeAudio';
 import type { CustomerProductTaskSession, TaskSubmissionStatus } from '../../shared/types';
 import type { GameModuleProps } from './types';
 
@@ -16,6 +16,8 @@ export function FashionIntelligenceGame({
 }: GameModuleProps) {
   const options = task.publicConfig.options || [];
   const hintsRevealed = task.publicConfig.hintsRevealed || [];
+  const currentStep = task.publicConfig.currentStep || 1;
+  const totalSteps = task.publicConfig.totalSteps || 5;
 
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -24,8 +26,10 @@ export function FashionIntelligenceGame({
 
   useEffect(() => {
     setSelectedIndex(null);
-    setFeedback(null);
-  }, [task.instanceId, task.publicConfig.question]);
+    if (currentStep === 1 && task.status === 'Not Started') {
+      setFeedback(null);
+    }
+  }, [task.instanceId, task.publicConfig.question, currentStep, task.status]);
 
   const isSolved = task.status === 'Approved';
   const attemptsLeft = Math.max(0, task.maxAttempts - task.attemptsUsed);
@@ -57,6 +61,7 @@ export function FashionIntelligenceGame({
     try {
       const res = await apiRequest<{
         submissionStatus: TaskSubmissionStatus;
+        roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
       }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
@@ -65,8 +70,9 @@ export function FashionIntelligenceGame({
         body: { sessionKey, selectedOptionIndex: selectedIndex },
       });
       onSessionUpdate(res.session);
-      const ok = res.submissionStatus === 'Approved';
-      if (ok) playSuccessSound();
+      const ok = res.submissionStatus === 'Approved' || Boolean(res.roundAdvanced);
+      if (res.submissionStatus === 'Approved') playSuccessSound();
+      else if (res.roundAdvanced) playMatchSound();
       else playErrorSound();
       setFeedback({ ok, text: res.feedback });
     } catch (err) {
@@ -80,7 +86,9 @@ export function FashionIntelligenceGame({
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C] text-[11px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-        <span>{task.publicConfig.categoryLabel || 'Atelier Craftsmanship'}</span>
+        <span>
+          Question {currentStep} / {totalSteps} · {task.publicConfig.categoryLabel || 'General Knowledge'}
+        </span>
         <span className="font-mono-tabular">
           Attempts {task.attemptsUsed} / {task.maxAttempts}
         </span>
@@ -130,7 +138,7 @@ export function FashionIntelligenceGame({
             className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[#7A6128] dark:text-[#D8BA73] hover:underline cursor-pointer"
           >
             <Lightbulb className="w-3.5 h-3.5" />
-            <span>Need an atelier note? Reveal hint</span>
+            <span>Need a clue? Reveal hint</span>
           </button>
         </div>
       )}

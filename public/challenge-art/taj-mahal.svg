@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E3A5F"/>
+      <stop offset="55%" stop-color="#E07A5F"/>
+      <stop offset="100%" stop-color="#F2CC8F"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2A6F97"/>
+      <stop offset="100%" stop-color="#012A4A"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="420" fill="url(#sky)"/>
+  <circle cx="465" cy="115" r="52" fill="#FFF1C1" opacity="0.92"/>
+  <circle cx="465" cy="115" r="76" fill="#FFF1C1" opacity="0.22"/>
+  <rect y="420" width="600" height="180" fill="url(#water)"/>
+  <!-- Plinth -->
+  <rect x="85" y="382" width="430" height="38" fill="#EFE7DA" stroke="#C9BCA8" stroke-width="2"/>
+  <!-- Minarets -->
+  <g fill="#FAF6EE" stroke="#C9BCA8" stroke-width="2">
+    <rect x="108" y="210" width="22" height="172"/>
+    <rect x="155" y="248" width="16" height="134"/>
+    <rect x="429" y="248" width="16" height="134"/>
+    <rect x="470" y="210" width="22" height="172"/>
+    <circle cx="119" cy="198" r="11"/><polygon points="119,174 114,190 124,190" fill="#B89B5E"/>
+    <circle cx="481" cy="198" r="11"/><polygon points="481,174 476,190 486,190" fill="#B89B5E"/>
+  </g>
+  <!-- Main Mausoleum -->
+  <rect x="195" y="245" width="210" height="137" fill="#FAF6EE" stroke="#C9BCA8" stroke-width="2"/>
+  <!-- Central Onion Dome -->
+  <path d="M235 245 C235 170 280 140 300 112 C320 140 365 170 365 245 Z" fill="#FFFFFF" stroke="#C9BCA8" stroke-width="2"/>
+  <line x1="300" y1="80" x2="300" y2="112" stroke="#B89B5E" stroke-width="4"/>
+  <circle cx="300" cy="86" r="6" fill="#B89B5E"/>
+  <!-- Side Domes -->
+  <path d="M202 245 C202 212 222 200 227 188 C232 200 252 212 252 245 Z" fill="#F5EFE4" stroke="#C9BCA8" stroke-width="2"/>
+  <path d="M348 245 C348 212 368 200 373 188 C378 200 398 212 398 245 Z" fill="#F5EFE4" stroke="#C9BCA8" stroke-width="2"/>
+  <!-- Arches -->
+  <path d="M262 382 L262 295 Q300 252 338 295 L338 382 Z" fill="#5E4B3C"/>
+  <path d="M214 382 L214 335 Q229 312 244 335 L244 382 Z" fill="#7D6856"/>
+  <path d="M356 382 L356 335 Q371 312 386 335 L386 382 Z" fill="#7D6856"/>
+  <!-- Reflection & Gardens -->
+  <polygon points="240,420 360,420 430,600 170,600" fill="#4EA8DE" opacity="0.35"/>
+  <rect x="0" y="420" width="165" height="180" fill="#2D6A4F"/>
+  <rect x="435" y="420" width="165" height="180" fill="#2D6A4F"/>
+  <circle cx="80" cy="480" r="32" fill="#40916C"/>
+  <circle cx="520" cy="495" r="36" fill="#40916C"/>
+  <rect x="285" y="438" width="30" height="145" rx="6" fill="#FFFFFF" opacity="0.22"/>
+</svg>

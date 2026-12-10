@@ -35,10 +35,12 @@ const CUSTOM_STATUSES: CustomDesignRequestStatus[] = [
 ];
 
 const BOOKING_STATUSES: TailorDesignBookingRecord['status'][] = [
-  'Requested',
-  'Confirmed',
-  'In Stitching',
-  'Completed',
+  'New Request',
+  'Contact Pending',
+  'Contacted',
+  'Discussion in Progress',
+  'Deal Confirmed',
+  'Deal Rejected',
   'Cancelled',
 ];
 

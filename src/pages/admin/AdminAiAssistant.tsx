@@ -367,7 +367,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
           {[
             "Upload a men's casual shirt",
             "Upload a women's ready-made dress",
-            'Create 5 new expert word challenges',
+            'Create 5 new medium word intelligence challenges',
             'Show me which games customers are abandoning',
             'Show me recent orders',
           ].map((prompt) => (

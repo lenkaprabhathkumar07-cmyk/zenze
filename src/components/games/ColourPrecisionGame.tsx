@@ -9,6 +9,7 @@ interface PickRoundResponse {
   correct: boolean;
   exhausted?: boolean;
   timedOut?: boolean;
+  tooFast?: boolean;
   attemptsUsed: number;
   attemptsRemaining: number;
   completedAll: boolean;
@@ -25,9 +26,9 @@ export function ColourPrecisionGame({
   resetting,
 }: GameModuleProps) {
   const currentRound = task.publicConfig.currentRound || 1;
-  const totalRounds = task.publicConfig.totalRounds || 4;
+  const totalRounds = task.publicConfig.totalRounds || 6;
   const targetHex = task.publicConfig.targetHex || '#8C1D2F';
-  const targetDescriptor = task.publicConfig.targetDescriptor || 'Archive Shade';
+  const targetDescriptor = task.publicConfig.targetDescriptor || 'World Shade';
   const swatches = task.publicConfig.roundSwatches || [];
 
   const [pickingIdx, setPickingIdx] = useState<number | null>(null);
@@ -58,19 +59,25 @@ export function ColourPrecisionGame({
 
       if (res.completedAll) {
         playSuccessSound();
-        setFeedback({ ok: true, text: 'All dye-lot calibration rounds verified.' });
+        setFeedback({ ok: true, text: 'All colour precision rounds verified!' });
+      } else if (res.tooFast) {
+        playErrorSound();
+        setFeedback({
+          ok: false,
+          text: 'Completed too rapidly to verify — tap Reset Swatches and match carefully.',
+        });
       } else if (res.correct) {
         playMatchSound();
-        setFeedback({ ok: true, text: `Round ${currentRound} calibrated. Advancing to next tone.` });
+        setFeedback({ ok: true, text: `Round ${currentRound} matched. Advancing to next shade.` });
       } else {
         playErrorSound();
         setFeedback({
           ok: false,
           text: res.timedOut
-            ? 'Time limit exceeded. Reset to calibrate a fresh palette.'
+            ? 'Time limit exceeded. Reset to match a fresh palette.'
             : res.exhausted
-              ? 'Calibration allowance reached. Reset to generate a new shade sequence.'
-              : `Subtle undertone mismatch (${res.attemptsRemaining} attempt${res.attemptsRemaining === 1 ? '' : 's'} remaining).`,
+              ? 'Attempt allowance reached. Reset to generate a new shade sequence.'
+              : `Subtle tone mismatch (${res.attemptsRemaining} attempt${res.attemptsRemaining === 1 ? '' : 's'} remaining).`,
         });
       }
     } catch (err) {
@@ -85,27 +92,27 @@ export function ColourPrecisionGame({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C] text-[11px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
         <span>
-          Round {Math.min(currentRound, totalRounds)} / {totalRounds} · Undertone Calibration
+          Round {Math.min(currentRound, totalRounds)} / {totalRounds} · Colour Matching
         </span>
         <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
           Mistakes {task.attemptsUsed} / {task.maxAttempts}
         </span>
       </div>
 
-      {/* Reference Silk Target */}
+      {/* Reference World Colour Target */}
       <div className="p-4 bg-[#FAF9F7] dark:bg-[#0F0F12] border border-[#E8E4DC] dark:border-[#27272C] flex flex-col sm:flex-row items-center gap-4">
         <div
           className="w-24 h-24 sm:w-28 sm:h-28 shrink-0 border border-[#141413]/20 dark:border-white/20 shadow-inner"
           style={{ backgroundColor: targetHex }}
-          aria-label={`Target reference swatch ${targetDescriptor}`}
+          aria-label={`Target reference colour ${targetDescriptor}`}
         />
         <div className="text-center sm:text-left space-y-1">
           <div className="text-[10px] uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
-            Reference Silk Swatch
+            World Palette Reference
           </div>
           <h4 className="font-display text-xl text-[#141413] dark:text-[#F5F3EE]">{targetDescriptor}</h4>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Inspect luminosity and undertone closely, then select the exact matching dye sample below.
+            Inspect brightness and hue closely, then select the exact matching colour sample below.
           </p>
         </div>
       </div>
@@ -150,7 +157,7 @@ export function ColourPrecisionGame({
 
       <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
         <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-          Match all {totalRounds} progressive atelier dye lots.
+          Match all {totalRounds} progressive world palette shades.
         </span>
         <button
           type="button"

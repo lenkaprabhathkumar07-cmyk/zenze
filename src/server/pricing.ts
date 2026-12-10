@@ -513,14 +513,15 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     appliedOfferTitle = null;
   }
 
-  // Server-verified Tasks & Games Special Completion Price unlock
+  // Server-verified Tasks & Games Special Completion Price unlock (only when Admin enabled Tasks & Games for this product)
   let taskSpecialPriceApplied = false;
   if (opts.taskUnlockedSpecialPrice) {
     const prodSpecialRow = db
-      .prepare(`SELECT task_completion_price FROM products WHERE id = ?`)
-      .get(opts.productId) as { task_completion_price: number | null } | undefined;
+      .prepare(`SELECT tasks_enabled, task_completion_price FROM products WHERE id = ?`)
+      .get(opts.productId) as { tasks_enabled: number; task_completion_price: number | null } | undefined;
+    const isTasksEnabled = Boolean(prodSpecialRow?.tasks_enabled);
     const rawSpecialBase = prodSpecialRow?.task_completion_price;
-    if (rawSpecialBase !== null && rawSpecialBase !== undefined && Number(rawSpecialBase) > 0) {
+    if (isTasksEnabled && rawSpecialBase !== null && rawSpecialBase !== undefined && Number(rawSpecialBase) > 0) {
       const specialTotal = Math.round(Number(rawSpecialBase)) + variantAdj;
       const taskDiscount = Math.max(0, rawSelling - specialTotal);
       if (taskDiscount > discountAmount) {
@@ -768,8 +769,8 @@ export function getAdminProductPricing(productId: number): AdminProductPricing |
     .get(productId) as ProductPricingRow | undefined;
   if (!row) return undefined;
   const prodMeta = db
-    .prepare(`SELECT task_completion_price FROM products WHERE id = ?`)
-    .get(productId) as { task_completion_price: number | null } | undefined;
+    .prepare(`SELECT tasks_enabled, task_completion_price FROM products WHERE id = ?`)
+    .get(productId) as { tasks_enabled: number; task_completion_price: number | null } | undefined;
   const internalExtra = db
     .prepare(
       `SELECT COALESCE(SUM(amount), 0) AS total FROM product_charges WHERE product_id = ? AND is_enabled = 1 AND charge_scope = 'internal_cost'`
@@ -823,6 +824,7 @@ export function getAdminProductPricing(productId: number): AdminProductPricing |
 
   return {
     ...summary,
+    tasksEnabled: Boolean(prodMeta?.tasks_enabled),
     companyCommission: summary.companyAllocation,
     gstAmount:
       row.gst_amount && Number(row.gst_amount) > 0 && summary.gstRate > 0

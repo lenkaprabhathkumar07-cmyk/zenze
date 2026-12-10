@@ -64,7 +64,101 @@ import type {
 
 function isSafeLocalImage(url: string): boolean {
   const clean = String(url || '').trim();
-  return clean.startsWith('/uploads/') || clean.startsWith('/src/assets/');
+  return clean.startsWith('/uploads/') || clean.startsWith('/src/assets/') || clean.startsWith('/challenge-art/');
+}
+
+function parseSqlTimestampMs(ts: unknown): number | null {
+  if (!ts) return null;
+  const raw = String(ts).trim();
+  if (!raw) return null;
+  const normalized = raw.includes('T') ? (raw.endsWith('Z') ? raw : `${raw}Z`) : `${raw.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function computeElapsedSec(startedAt: unknown): number {
+  const ms = parseSqlTimestampMs(startedAt);
+  if (!ms) return 0;
+  return Math.max(0, Math.round((Date.now() - ms) / 1000));
+}
+
+export function bindGuestTaskSessionToUser(sessionKey: string | undefined, userId: number): void {
+  const cleanKey = String(sessionKey || '').trim();
+  if (!cleanKey || !Number.isFinite(userId) || userId <= 0) return;
+
+  const guestSessions = db
+    .prepare(`SELECT * FROM customer_task_sessions WHERE session_key = ? AND (user_id IS NULL OR user_id = ?)`)
+    .all(cleanKey, userId) as Array<Record<string, unknown>>;
+
+  for (const gs of guestSessions) {
+    const productId = Number(gs.product_id);
+    const existingUserSess = db
+      .prepare(
+        `SELECT * FROM customer_task_sessions
+         WHERE user_id = ? AND product_id = ? AND session_key != ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(userId, productId, cleanKey) as Record<string, unknown> | undefined;
+
+    if (!existingUserSess) {
+      db.prepare(`UPDATE customer_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        userId,
+        Number(gs.id)
+      );
+    } else {
+      const guestApproved = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_task_submissions WHERE session_key = ? AND product_id = ? AND status = 'Approved'`
+          )
+          .get(cleanKey, productId) as { cnt: number }
+      ).cnt;
+      const userApproved = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_task_submissions WHERE session_key = ? AND product_id = ? AND status = 'Approved'`
+          )
+          .get(String(existingUserSess.session_key), productId) as { cnt: number }
+      ).cnt;
+
+      // Keep whichever session has higher verified progress as the user's primary active session
+      if (guestApproved > userApproved && !existingUserSess.unlocked_special_price) {
+        db.prepare(`UPDATE customer_task_sessions SET user_id = NULL WHERE id = ?`).run(Number(existingUserSess.id));
+        db.prepare(`UPDATE customer_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          userId,
+          Number(gs.id)
+        );
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE customer_task_submissions SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+  ).run(userId, cleanKey);
+
+  // Also bind guest Stitch My Dress (tailor_design) task sessions
+  const tdGuestSessions = db
+    .prepare(`SELECT * FROM tailor_design_task_sessions WHERE session_key = ? AND (user_id IS NULL OR user_id = ?)`)
+    .all(cleanKey, userId) as Array<Record<string, unknown>>;
+  for (const gs of tdGuestSessions) {
+    const tdId = Number(gs.tailor_design_id);
+    const existingTdUser = db
+      .prepare(
+        `SELECT * FROM tailor_design_task_sessions
+         WHERE user_id = ? AND tailor_design_id = ? AND session_key != ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(userId, tdId, cleanKey) as Record<string, unknown> | undefined;
+    if (!existingTdUser) {
+      db.prepare(`UPDATE tailor_design_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        userId,
+        Number(gs.id)
+      );
+    }
+  }
+  db.prepare(
+    `UPDATE tailor_design_task_submissions SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+  ).run(userId, cleanKey);
 }
 
 function mapTaskGameRow(row: Record<string, unknown>): TaskGameRecord {
@@ -124,20 +218,33 @@ export function qualifyReferralVisitOrSignup(params: {
     return { recorded: false, qualified: false, reason: 'Invalid referral code format.' };
   }
 
-  // Locate matching referral challenge instance on server
-  const candidates = db
+  // Locate matching referral challenge instance on server (catalog product OR Stitch My Dress tailor design)
+  const productCandidates = db
     .prepare(
-      `SELECT sci.*, p.slug AS product_slug
+      `SELECT sci.*, p.slug AS product_slug, 'product' AS target_type
        FROM session_challenge_instances sci
        JOIN products p ON p.id = sci.product_id
        WHERE sci.core_type = 'referral_challenge'`
     )
     .all() as Array<Record<string, unknown>>;
 
-  const targetInstance = candidates.find((row) => {
+  const tdCandidates = db
+    .prepare(
+      `SELECT tdci.*, 'tailor_design' AS target_type
+       FROM tailor_design_challenge_instances tdci
+       JOIN tailor_designs td ON td.id = tdci.tailor_design_id
+       WHERE tdci.core_type = 'referral_challenge'`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const targetInstance = [...productCandidates, ...tdCandidates].find((row) => {
+    const scopeId =
+      row.target_type === 'tailor_design'
+        ? -Number(row.tailor_design_id)
+        : Number(row.product_id);
     const computed = buildDeterministicReferralCode(
       String(row.session_key),
-      Number(row.product_id),
+      scopeId,
       Number(row.task_id)
     );
     return computed === cleanCode;
@@ -147,12 +254,20 @@ export function qualifyReferralVisitOrSignup(params: {
     return { recorded: false, qualified: false, reason: 'Referral invitation not found.' };
   }
 
+  const isTailorDesignTarget = targetInstance.target_type === 'tailor_design';
   const referrerSessionKey = String(targetInstance.session_key);
-  const productId = Number(targetInstance.product_id);
+  const entityId = isTailorDesignTarget
+    ? Number(targetInstance.tailor_design_id)
+    : Number(targetInstance.product_id);
+  const productId = isTailorDesignTarget ? -entityId : entityId;
   const taskId = Number(targetInstance.task_id);
-  const sessRow = db
-    .prepare(`SELECT user_id FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
-    .get(referrerSessionKey, productId) as { user_id: number | null } | undefined;
+  const sessRow = (isTailorDesignTarget
+    ? db
+        .prepare(`SELECT user_id FROM tailor_design_task_sessions WHERE session_key = ? AND tailor_design_id = ?`)
+        .get(referrerSessionKey, entityId)
+    : db
+        .prepare(`SELECT user_id FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
+        .get(referrerSessionKey, entityId)) as { user_id: number | null } | undefined;
   const referrerUserId = sessRow?.user_id ? Number(sessRow.user_id) : null;
 
   const visitorKey = String(params.visitorKey || '').trim();
@@ -249,31 +364,60 @@ export function qualifyReferralVisitOrSignup(params: {
       requiredCount: reqCount,
     });
     if (progress.met) {
-      db.prepare(
-        `INSERT INTO customer_task_submissions (
-          session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
-        ) VALUES (?, ?, ?, ?, 'Approved', ?, 'Verified friend referral completed.')
-        ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
-          status = 'Approved',
-          submitted_answer = excluded.submitted_answer,
-          ai_verification_notes = excluded.ai_verification_notes,
-          updated_at = datetime('now')`
-      ).run(referrerSessionKey, productId, taskId, referrerUserId, cleanCode);
+      if (isTailorDesignTarget) {
+        db.prepare(
+          `INSERT INTO tailor_design_task_submissions (
+            session_key, tailor_design_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'Approved', ?, 'Verified friend referral completed.')
+          ON CONFLICT(session_key, tailor_design_id, task_id) DO UPDATE SET
+            status = 'Approved',
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(referrerSessionKey, entityId, taskId, referrerUserId, cleanCode);
 
-      db.prepare(
-        `UPDATE session_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now')
-         WHERE session_key = ? AND product_id = ? AND task_id = ?`
-      ).run(referrerSessionKey, productId, taskId);
+        db.prepare(
+          `UPDATE tailor_design_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now')
+           WHERE session_key = ? AND tailor_design_id = ? AND task_id = ?`
+        ).run(referrerSessionKey, entityId, taskId);
 
-      const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
-        | Record<string, unknown>
-        | undefined;
-      if (prod) {
-        buildCustomerTaskSessionResponse({
-          productRow: prod,
-          sessionKey: referrerSessionKey,
-          userId: referrerUserId,
-        });
+        const tdRow = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(entityId) as
+          | Record<string, unknown>
+          | undefined;
+        if (tdRow) {
+          buildTailorDesignTaskSessionResponse({
+            designRow: tdRow,
+            sessionKey: referrerSessionKey,
+            userId: referrerUserId,
+          });
+        }
+      } else {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'Approved', ?, 'Verified friend referral completed.')
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = 'Approved',
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(referrerSessionKey, entityId, taskId, referrerUserId, cleanCode);
+
+        db.prepare(
+          `UPDATE session_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now')
+           WHERE session_key = ? AND product_id = ? AND task_id = ?`
+        ).run(referrerSessionKey, entityId, taskId);
+
+        const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(entityId) as
+          | Record<string, unknown>
+          | undefined;
+        if (prod) {
+          buildCustomerTaskSessionResponse({
+            productRow: prod,
+            sessionKey: referrerSessionKey,
+            userId: referrerUserId,
+          });
+        }
       }
     }
   }
@@ -382,7 +526,7 @@ export function buildCustomerTaskSessionResponse(params: {
   userId?: number | null;
 }): CustomerProductTaskSession {
   const productId = Number(params.productRow.id);
-  const cleanKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+  let cleanKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
 
   const normalBreakdown = calculateCustomerPriceBreakdown({
     productId,
@@ -395,8 +539,34 @@ export function buildCustomerTaskSessionResponse(params: {
     taskUnlockedSpecialPrice: false,
   });
 
+  const primaryImgRow = db
+    .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
+    .get(productId) as { image_url: string } | undefined;
+  const primaryImageUrl = primaryImgRow ? String(primaryImgRow.image_url) : '/challenge-art/taj-mahal.svg';
+
+  const isTasksEnabled = Boolean(params.productRow.tasks_enabled);
   const rawSpecial = params.productRow.task_completion_price;
-  const hasSpecialNum = rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0;
+  const hasSpecialNum = isTasksEnabled && rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0;
+
+  if (!isTasksEnabled || !hasSpecialNum) {
+    return {
+      sessionKey: cleanKey,
+      targetType: 'product',
+      tasksEnabled: isTasksEnabled,
+      productId,
+      productName: String(params.productRow.name),
+      productSlug: String(params.productRow.slug || ''),
+      productImageUrl: primaryImageUrl,
+      normalPrice: normalBreakdown.unitTotal,
+      specialPrice: null,
+      hasSpecialOffer: false,
+      unlockedSpecialPrice: false,
+      unlockedAt: null,
+      totalRequired: 0,
+      approvedCount: 0,
+      tasks: [],
+    };
+  }
 
   // Fetch all currently active, non-expired assigned tasks for this product
   const assignedRows = db
@@ -425,14 +595,45 @@ export function buildCustomerTaskSessionResponse(params: {
 
   const activeMap = new Map(activeTasks.map((t) => [t.id, t]));
 
-  const primaryImgRow = db
-    .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
-    .get(productId) as { image_url: string } | undefined;
-  const primaryImageUrl = primaryImgRow ? String(primaryImgRow.image_url) : '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg';
-
   let sessionRow = db
     .prepare(`SELECT * FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
     .get(cleanKey, productId) as Record<string, unknown> | undefined;
+
+  // If authenticated customer logs in on a clean browser or missing local key, restore their existing user session
+  if (params.userId) {
+    const existingUserSess = db
+      .prepare(
+        `SELECT * FROM customer_task_sessions
+         WHERE user_id = ? AND product_id = ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(params.userId, productId) as Record<string, unknown> | undefined;
+
+    if (!sessionRow && existingUserSess) {
+      sessionRow = existingUserSess;
+      cleanKey = String(existingUserSess.session_key);
+    } else if (sessionRow && existingUserSess && String(existingUserSess.session_key) !== cleanKey) {
+      const currSubs = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_task_submissions WHERE session_key = ? AND product_id = ? AND status != 'Not Started'`
+          )
+          .get(cleanKey, productId) as { cnt: number }
+      ).cnt;
+      const prevSubs = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_task_submissions WHERE session_key = ? AND product_id = ? AND status != 'Not Started'`
+          )
+          .get(String(existingUserSess.session_key), productId) as { cnt: number }
+      ).cnt;
+
+      if (currSubs === 0 && (prevSubs > 0 || Boolean(existingUserSess.unlocked_special_price))) {
+        sessionRow = existingUserSess;
+        cleanKey = String(existingUserSess.session_key);
+      }
+    }
+  }
 
   let orderedTaskIds: number[] = [];
   if (!sessionRow) {
@@ -481,7 +682,7 @@ export function buildCustomerTaskSessionResponse(params: {
       ).run(JSON.stringify(orderedTaskIds), Number(sessionRow.id));
     }
     if (params.userId && !sessionRow.user_id) {
-      db.prepare(`UPDATE customer_task_sessions SET user_id = ? WHERE id = ?`).run(
+      db.prepare(`UPDATE customer_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
         params.userId,
         Number(sessionRow.id)
       );
@@ -519,12 +720,18 @@ export function buildCustomerTaskSessionResponse(params: {
       description: t.description,
       instructions: t.instructions,
       verificationMode: t.verificationMode,
-      difficulty: (instance.difficulty as CustomerProductTaskItem['difficulty']) || timing.difficulty,
+      difficulty: 'medium',
       estimatedTimeSec: timing.estimatedTimeSec,
+      minCompletionSec: Number(instance.min_completion_sec ?? timing.minCompletionSec),
       timeLimitSec: Number(instance.time_limit_sec ?? timing.timeLimitSec),
       maxAttempts: Number(instance.max_attempts ?? timing.maxAttempts),
       attemptsUsed: Number(instance.attempts_used || 0),
       startedAt: instance.started_at ? String(instance.started_at) : null,
+      completedAt: instance.completed_at ? String(instance.completed_at) : null,
+      completionDurationSec:
+        instance.completion_duration_sec !== null && instance.completion_duration_sec !== undefined
+          ? Number(instance.completion_duration_sec)
+          : null,
       aiGenerated: Boolean(instance.ai_generated),
       isRequired: true,
       displayOrder: items.length,
@@ -538,8 +745,14 @@ export function buildCustomerTaskSessionResponse(params: {
     });
   }
 
+  const requiredSlots = Math.min(6, new Set(activeTasks.map((t) => normalizeCoreChallengeType(t.taskType))).size);
   const approvedCount = items.filter((i) => i.status === 'Approved').length;
-  const allApproved = items.length > 0 && approvedCount === items.length && hasSpecialNum;
+  const allApproved =
+    items.length > 0 &&
+    items.length >= requiredSlots &&
+    approvedCount === items.length &&
+    hasSpecialNum;
+
   const currentlyUnlocked = Boolean(sessionRow.unlocked_special_price);
   if (allApproved !== currentlyUnlocked) {
     db.prepare(
@@ -568,6 +781,8 @@ export function buildCustomerTaskSessionResponse(params: {
 
   return {
     sessionKey: cleanKey,
+    targetType: 'product',
+    tasksEnabled: true,
     productId,
     productName: String(params.productRow.name),
     productSlug: String(params.productRow.slug || ''),
@@ -575,6 +790,253 @@ export function buildCustomerTaskSessionResponse(params: {
     normalPrice: normalBreakdown.unitTotal,
     specialPrice,
     hasSpecialOffer: Boolean(hasSpecialNum && items.length > 0 && specialPrice !== null && specialPrice < normalBreakdown.unitTotal),
+    unlockedSpecialPrice: allApproved,
+    unlockedAt: allApproved ? (sessionRow.unlocked_at ? String(sessionRow.unlocked_at) : new Date().toISOString()) : null,
+    totalRequired: items.length,
+    approvedCount,
+    tasks: items,
+  };
+}
+
+export function buildTailorDesignTaskSessionResponse(params: {
+  designRow: Record<string, unknown>;
+  sessionKey: string;
+  userId?: number | null;
+}): CustomerProductTaskSession {
+  const tailorDesignId = Number(params.designRow.id);
+  let cleanKey = String(params.sessionKey || '').trim() || `zk_td_${crypto.randomBytes(8).toString('hex')}`;
+
+  const fabricPrice = Number(
+    params.designRow.fabric_price !== undefined && params.designRow.fabric_price !== null
+      ? params.designRow.fabric_price
+      : params.designRow.starting_price || 0
+  );
+  const stitchingCharges = Number(params.designRow.stitching_charges || 0);
+  const normalPrice =
+    Number(params.designRow.total_price || 0) > 0
+      ? Number(params.designRow.total_price)
+      : Math.max(0, fabricPrice + stitchingCharges);
+
+  let primaryImageUrl = '/challenge-art/taj-mahal.svg';
+  try {
+    const imgs = JSON.parse(String(params.designRow.images_json || '[]')) as string[];
+    if (Array.isArray(imgs) && imgs[0]) primaryImageUrl = String(imgs[0]);
+  } catch {
+    // fallback
+  }
+
+  const isTasksEnabled = Boolean(params.designRow.tasks_enabled);
+  const rawSpecial = params.designRow.task_completion_price;
+  const parsedSpecial =
+    rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0 ? Number(rawSpecial) : null;
+  const hasValidSpecial = isTasksEnabled && parsedSpecial !== null && parsedSpecial < normalPrice;
+
+  if (!isTasksEnabled || !hasValidSpecial || parsedSpecial === null) {
+    return {
+      sessionKey: cleanKey,
+      targetType: 'tailor_design',
+      tailorDesignId,
+      tasksEnabled: isTasksEnabled,
+      productId: tailorDesignId,
+      productName: String(params.designRow.title || 'Custom Tailor Design'),
+      productSlug: String(params.designRow.design_code || ''),
+      productImageUrl: primaryImageUrl,
+      normalPrice,
+      specialPrice: null,
+      hasSpecialOffer: false,
+      unlockedSpecialPrice: false,
+      unlockedAt: null,
+      totalRequired: 0,
+      approvedCount: 0,
+      tasks: [],
+    };
+  }
+
+  const globalRows = db
+    .prepare(`SELECT * FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+    .all() as Array<Record<string, unknown>>;
+  const activeTasks = globalRows.map(mapTaskGameRow).filter((t) => t.isActive && !isTaskExpired(t.expiresAt));
+  const activeMap = new Map(activeTasks.map((t) => [t.id, t]));
+
+  let sessionRow = db
+    .prepare(`SELECT * FROM tailor_design_task_sessions WHERE session_key = ? AND tailor_design_id = ?`)
+    .get(cleanKey, tailorDesignId) as Record<string, unknown> | undefined;
+
+  if (params.userId) {
+    const existingUserSess = db
+      .prepare(
+        `SELECT * FROM tailor_design_task_sessions
+         WHERE user_id = ? AND tailor_design_id = ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(params.userId, tailorDesignId) as Record<string, unknown> | undefined;
+
+    if (!sessionRow && existingUserSess) {
+      sessionRow = existingUserSess;
+      cleanKey = String(existingUserSess.session_key);
+    } else if (sessionRow && existingUserSess && String(existingUserSess.session_key) !== cleanKey) {
+      const currSubs = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM tailor_design_task_submissions WHERE session_key = ? AND tailor_design_id = ? AND status != 'Not Started'`
+          )
+          .get(cleanKey, tailorDesignId) as { cnt: number }
+      ).cnt;
+      const prevSubs = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM tailor_design_task_submissions WHERE session_key = ? AND tailor_design_id = ? AND status != 'Not Started'`
+          )
+          .get(String(existingUserSess.session_key), tailorDesignId) as { cnt: number }
+      ).cnt;
+      if (currSubs === 0 && (prevSubs > 0 || Boolean(existingUserSess.unlocked_special_price))) {
+        sessionRow = existingUserSess;
+        cleanKey = String(existingUserSess.session_key);
+      }
+    }
+  }
+
+  let orderedTaskIds: number[] = [];
+  if (!sessionRow) {
+    orderedTaskIds = selectSixFromNineTasks({
+      activeTasks,
+      sessionKey: cleanKey,
+      productId: -tailorDesignId,
+      userId: params.userId ?? null,
+    });
+    db.prepare(
+      `INSERT INTO tailor_design_task_sessions (session_key, tailor_design_id, user_id, assigned_task_ids_json, unlocked_special_price)
+       VALUES (?, ?, ?, ?, 0)`
+    ).run(cleanKey, tailorDesignId, params.userId ?? null, JSON.stringify(orderedTaskIds));
+    sessionRow = db
+      .prepare(`SELECT * FROM tailor_design_task_sessions WHERE session_key = ? AND tailor_design_id = ?`)
+      .get(cleanKey, tailorDesignId) as Record<string, unknown>;
+  } else {
+    try {
+      const saved = JSON.parse(String(sessionRow.assigned_task_ids_json || '[]')) as number[];
+      orderedTaskIds = Array.isArray(saved) ? saved.filter((id) => activeMap.has(id)) : [];
+    } catch {
+      orderedTaskIds = [];
+    }
+    const targetCap = Math.min(6, new Set(activeTasks.map((t) => normalizeCoreChallengeType(t.taskType))).size);
+    if (orderedTaskIds.length === 0 || (orderedTaskIds.length < targetCap && activeTasks.length >= targetCap)) {
+      const presentCoreTypes = new Set(
+        orderedTaskIds
+          .map((id) => activeMap.get(id))
+          .filter((t): t is TaskGameRecord => Boolean(t))
+          .map((t) => normalizeCoreChallengeType(t.taskType))
+      );
+      const candidates = fisherYatesShuffle(
+        activeTasks.filter((t) => !orderedTaskIds.includes(t.id) && !presentCoreTypes.has(normalizeCoreChallengeType(t.taskType)))
+      );
+      for (const c of candidates) {
+        if (orderedTaskIds.length >= targetCap) break;
+        const cCore = normalizeCoreChallengeType(c.taskType);
+        if (!presentCoreTypes.has(cCore)) {
+          presentCoreTypes.add(cCore);
+          orderedTaskIds.push(c.id);
+        }
+      }
+      db.prepare(
+        `UPDATE tailor_design_task_sessions SET assigned_task_ids_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(JSON.stringify(orderedTaskIds), Number(sessionRow.id));
+    }
+    if (params.userId && !sessionRow.user_id) {
+      db.prepare(`UPDATE tailor_design_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        params.userId,
+        Number(sessionRow.id)
+      );
+    }
+  }
+
+  const subRows = db
+    .prepare(`SELECT * FROM tailor_design_task_submissions WHERE session_key = ? AND tailor_design_id = ?`)
+    .all(cleanKey, tailorDesignId) as Array<Record<string, unknown>>;
+  const subByTaskId = new Map(subRows.map((s) => [Number(s.task_id), s]));
+
+  const items: CustomerProductTaskItem[] = [];
+  for (let index = 0; index < orderedTaskIds.length; index++) {
+    const taskId = orderedTaskIds[index];
+    const t = activeMap.get(taskId);
+    if (!t) continue;
+    const sub = subByTaskId.get(taskId);
+    const coreType = normalizeCoreChallengeType(t.taskType);
+    const timing = getDefaultDifficultyAndTiming(coreType, t.config);
+    const instance = getOrCreateChallengeInstance({
+      task: t,
+      sessionKey: cleanKey,
+      productRow: params.designRow,
+      primaryImageUrl,
+      targetType: 'tailor_design',
+    });
+    const publicConfig = refreshPublicConfigForInstance({ instance, task: t });
+
+    items.push({
+      taskId: t.id,
+      instanceId: instance.instance_id,
+      title: t.title,
+      kind: t.kind,
+      taskType: t.taskType,
+      coreType,
+      description: t.description,
+      instructions: t.instructions,
+      verificationMode: t.verificationMode,
+      difficulty: 'medium',
+      estimatedTimeSec: timing.estimatedTimeSec,
+      minCompletionSec: Number(instance.min_completion_sec ?? timing.minCompletionSec),
+      timeLimitSec: Number(instance.time_limit_sec ?? timing.timeLimitSec),
+      maxAttempts: Number(instance.max_attempts ?? timing.maxAttempts),
+      attemptsUsed: Number(instance.attempts_used || 0),
+      startedAt: instance.started_at ? String(instance.started_at) : null,
+      completedAt: instance.completed_at ? String(instance.completed_at) : null,
+      completionDurationSec:
+        instance.completion_duration_sec !== null && instance.completion_duration_sec !== undefined
+          ? Number(instance.completion_duration_sec)
+          : null,
+      aiGenerated: Boolean(instance.ai_generated),
+      isRequired: true,
+      displayOrder: items.length,
+      publicConfig,
+      status: (sub ? String(sub.status) : 'Not Started') as TaskSubmissionStatus,
+      proofImageUrl: sub ? String(sub.proof_image_url || '') : '',
+      submittedAnswer: sub ? String(sub.submitted_answer || '') : '',
+      aiVerificationNotes: sub ? String(sub.ai_verification_notes || '') : '',
+      adminReviewNotes: sub ? String(sub.admin_review_notes || '') : '',
+      updatedAt: sub ? String(sub.updated_at || '') : null,
+    });
+  }
+
+  const requiredSlots = Math.min(6, new Set(activeTasks.map((t) => normalizeCoreChallengeType(t.taskType))).size);
+  const approvedCount = items.filter((i) => i.status === 'Approved').length;
+  const allApproved =
+    items.length > 0 &&
+    items.length >= requiredSlots &&
+    approvedCount === items.length &&
+    hasValidSpecial;
+
+  const currentlyUnlocked = Boolean(sessionRow.unlocked_special_price);
+  if (allApproved !== currentlyUnlocked) {
+    db.prepare(
+      `UPDATE tailor_design_task_sessions
+       SET unlocked_special_price = ?,
+           unlocked_at = CASE WHEN ? = 1 THEN COALESCE(unlocked_at, datetime('now')) ELSE NULL END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(allApproved ? 1 : 0, allApproved ? 1 : 0, Number(sessionRow.id));
+  }
+
+  return {
+    sessionKey: cleanKey,
+    targetType: 'tailor_design',
+    tailorDesignId,
+    tasksEnabled: true,
+    productId: tailorDesignId,
+    productName: String(params.designRow.title || 'Custom Tailor Design'),
+    productSlug: String(params.designRow.design_code || ''),
+    productImageUrl: primaryImageUrl,
+    normalPrice,
+    specialPrice: parsedSpecial,
+    hasSpecialOffer: Boolean(items.length > 0 && parsedSpecial < normalPrice),
     unlockedSpecialPrice: allApproved,
     unlockedAt: allApproved ? (sessionRow.unlocked_at ? String(sessionRow.unlocked_at) : new Date().toISOString()) : null,
     totalRequired: items.length,
@@ -820,8 +1282,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       const act = params.turn.proposedGameAction;
       if (act.actionType === 'generate_batch' && act.coreType) {
         const count = Math.max(1, Math.min(25, Number(act.count || 5)));
-        const difficulty: ChallengeDifficulty =
-          act.difficulty === 'standard' || act.difficulty === 'expert' ? act.difficulty : 'advanced';
+        const difficulty: ChallengeDifficulty = 'medium';
         const batch = await generateAiChallengesBatch({
           coreType: act.coreType,
           count,
@@ -855,7 +1316,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         for (const pr of prodRows) {
           for (const tid of insertedIds) linkStmt.run(Number(pr.id), tid);
         }
-        finalReply = `${finalReply}\n\n[Saved ${insertedIds.length} validated ${difficulty} ${act.coreType.replace(/_/g, ' ')} challenges to Tasks & Games Studio.]`;
+        finalReply = `${finalReply}\n\n[Saved ${insertedIds.length} validated Medium ${act.coreType.replace(/_/g, ' ')} challenges to Tasks & Games Studio.]`;
       } else if (act.actionType === 'adjust_difficulty' && act.coreType) {
         const allRows = db.prepare(`SELECT * FROM tasks_and_games`).all() as Array<Record<string, unknown>>;
         let updatedCount = 0;
@@ -867,7 +1328,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           } catch {
             cfg = {};
           }
-          if (act.difficulty) cfg.difficulty = act.difficulty;
+          cfg.difficulty = 'medium';
           if (typeof act.timeLimitSec === 'number' && act.timeLimitSec >= 0) cfg.timeLimitSec = act.timeLimitSec;
           if (typeof act.maxAttempts === 'number' && act.maxAttempts > 0) cfg.maxAttempts = act.maxAttempts;
           if (typeof act.maxMoves === 'number' && act.maxMoves > 0) cfg.maxMoves = act.maxMoves;
@@ -1483,8 +1944,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     };
     const coreType = normalizeCoreChallengeType(body.coreType || 'word_intelligence');
     const count = Math.max(1, Math.min(25, Number(body.count || 3)));
-    const difficulty: ChallengeDifficulty =
-      body.difficulty === 'standard' || body.difficulty === 'expert' ? body.difficulty : 'advanced';
+    const difficulty: ChallengeDifficulty = 'medium';
 
     const result = await generateAiChallengesBatch({
       coreType,
@@ -1548,7 +2008,8 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           ? 'ai_vision'
           : 'deterministic';
 
-    const config = (b.config && typeof b.config === 'object' ? b.config : {}) as TaskGameConfig;
+    const rawCfg = (b.config && typeof b.config === 'object' ? b.config : {}) as TaskGameConfig;
+    const config: TaskGameConfig = { ...rawCfg, difficulty: 'medium' };
     const expiresAt = b.expiresAt ? String(b.expiresAt).trim() || null : null;
 
     const info = db
@@ -1599,8 +2060,17 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         ? String(b.verificationMode)
         : String(existing.verification_mode);
 
-    const nextConfigJson =
-      b.config && typeof b.config === 'object' ? JSON.stringify(b.config) : String(existing.config_json || '{}');
+    let nextConfigObj: TaskGameConfig = {};
+    try {
+      nextConfigObj =
+        b.config && typeof b.config === 'object'
+          ? (b.config as TaskGameConfig)
+          : (JSON.parse(String(existing.config_json || '{}')) as TaskGameConfig);
+    } catch {
+      nextConfigObj = {};
+    }
+    nextConfigObj.difficulty = 'medium';
+    const nextConfigJson = JSON.stringify(nextConfigObj);
 
     db.prepare(
       `UPDATE tasks_and_games
@@ -1757,6 +2227,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       (typeof headerKey === 'string' && headerKey.trim()) ||
       `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
 
+    if (req.user?.id) {
+      bindGuestTaskSessionToUser(sessionKey, req.user.id);
+    }
+
     const session = buildCustomerTaskSessionResponse({
       productRow: prod,
       sessionKey,
@@ -1832,9 +2306,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     const task = mapTaskGameRow(taskRow);
     const body = (req.body || {}) as {
       sessionKey?: string;
-      action?: 'flip' | 'pick_round' | 'hint' | 'reset_challenge';
+      action?: 'flip' | 'pick_round' | 'hint' | 'reset_challenge' | 'save_board';
       index?: number;
       chosenIndex?: number;
+      moves?: number[];
     };
     const sessionKey = String(body.sessionKey || req.headers['x-zenze-task-session'] || '').trim();
     if (!sessionKey) {
@@ -1857,6 +2332,15 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
            ai_verification_notes = CASE WHEN customer_task_submissions.status = 'Approved' THEN customer_task_submissions.ai_verification_notes ELSE '' END,
            updated_at = datetime('now')`
       ).run(sessionKey, productId, taskId, req.user?.id ?? null);
+      buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey,
+        userId: req.user?.id ?? null,
+      });
+      db.prepare(
+        `UPDATE session_challenge_instances SET started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now')
+         WHERE session_key = ? AND product_id = ? AND task_id = ?`
+      ).run(sessionKey, productId, taskId);
       const session = buildCustomerTaskSessionResponse({
         productRow: prod,
         sessionKey,
@@ -1881,27 +2365,72 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     }
 
     const coreType = normalizeCoreChallengeType(task.taskType);
+    const timing = getDefaultDifficultyAndTiming(coreType, task.config);
+    const minCompletionSec = Number(inst.min_completion_sec ?? timing.minCompletionSec);
     const sol = JSON.parse(String(inst.solution_json || '{}')) as Record<string, unknown>;
-    const pub = JSON.parse(String(inst.public_config_json || '{}')) as Record<string, unknown>;
     const runtime = JSON.parse(String(inst.runtime_state_json || '{}')) as Record<string, unknown>;
 
     if (body.action === 'hint') {
-      const revealed = Array.isArray(pub.hintsRevealed) ? (pub.hintsRevealed as string[]) : [];
+      const currRound = Math.max(1, Number(runtime.currentRound || 1));
+      const hintsByRound = ((runtime.hintsByRound as Record<string, string[]>) || {}) as Record<string, string[]>;
+      const revealed = Array.isArray(hintsByRound[String(currRound)]) ? [...hintsByRound[String(currRound)]] : [];
+
       if (coreType === 'word_intelligence') {
-        if (revealed.length === 0 && sol.hint) {
-          revealed.push(String(sol.hint));
-        } else if (revealed.length === 1 && sol.firstLastHint) {
-          revealed.push(String(sol.firstLastHint));
+        const rounds = Array.isArray(sol.rounds) ? (sol.rounds as Array<{ hint?: string; firstLastHint?: string }>) : [];
+        const active = rounds[currRound - 1];
+        if (active) {
+          if (revealed.length === 0 && active.hint) revealed.push(String(active.hint));
+          else if (revealed.length === 1 && active.firstLastHint) revealed.push(String(active.firstLastHint));
         }
-      } else if (task.config.hint && revealed.length === 0) {
-        revealed.push(String(task.config.hint));
+      } else if (coreType === 'fashion_intelligence' || coreType === 'number_intelligence') {
+        const rounds = Array.isArray(sol.rounds) ? (sol.rounds as Array<{ hint?: string }>) : [];
+        const active = rounds[currRound - 1];
+        if (active?.hint && revealed.length === 0) revealed.push(String(active.hint));
       }
-      pub.hintsRevealed = revealed;
+
+      hintsByRound[String(currRound)] = revealed;
+      runtime.hintsByRound = hintsByRound;
       db.prepare(
-        `UPDATE session_challenge_instances SET public_config_json = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(JSON.stringify(pub), Number(inst.id));
+        `UPDATE session_challenge_instances
+         SET runtime_state_json = ?, started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(JSON.stringify(runtime), Number(inst.id));
+
       const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
       res.json({ hintsRevealed: revealed, session });
+      return;
+    }
+
+    if (body.action === 'save_board' && coreType === 'image_reconstruction') {
+      const moves = Array.isArray(body.moves) ? body.moves.map(Number) : [];
+      const initialBoard = Array.isArray(sol.initialBoard) ? sol.initialBoard.map(Number) : [];
+      const gridSize = Number(sol.gridSize || 4);
+      const maxMoves = Number(sol.maxMoves || 140);
+      if (moves.length > maxMoves) {
+        res.status(400).json({ error: `Move limit (${maxMoves}) reached. Reset to generate a fresh puzzle.` });
+        return;
+      }
+      const check = replaySlidingPuzzleMoves(initialBoard, moves, gridSize);
+      if (!check.valid || !check.finalBoard) {
+        res.status(400).json({ error: check.reason || 'Invalid tile move sequence.' });
+        return;
+      }
+      runtime.currentBoard = check.finalBoard;
+      runtime.movesHistory = moves;
+      db.prepare(
+        `UPDATE session_challenge_instances
+         SET runtime_state_json = ?, started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(JSON.stringify(runtime), Number(inst.id));
+      db.prepare(
+        `INSERT INTO customer_task_submissions (session_key, product_id, task_id, user_id, status)
+         VALUES (?, ?, ?, ?, 'In Progress')
+         ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+           status = CASE WHEN customer_task_submissions.status = 'Not Started' THEN 'In Progress' ELSE customer_task_submissions.status END,
+           user_id = COALESCE(customer_task_submissions.user_id, excluded.user_id),
+           updated_at = datetime('now')`
+      ).run(sessionKey, productId, taskId, req.user?.id ?? null);
+      res.json({ saved: true, movesCount: moves.length, solved: check.solved });
       return;
     }
 
@@ -1917,11 +2446,12 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
             toneHex: string;
           }>)
         : [];
+      const totalPairs = Math.max(1, Number(sol.totalPairs || Math.floor(deck.length / 2) || 10));
       if (!Number.isInteger(idx) || idx < 0 || idx >= deck.length) {
         res.status(400).json({ error: 'Invalid card index.' });
         return;
       }
-      const maxMoves = Number(sol.maxMoves || 56);
+      const maxMoves = Number(sol.maxMoves || 30);
       const matchedIndices = Array.isArray(runtime.matchedIndices) ? (runtime.matchedIndices as number[]) : [];
       const matchedPairIds = Array.isArray(runtime.matchedPairIds) ? (runtime.matchedPairIds as string[]) : [];
       const openIndices = Array.isArray(runtime.openIndices) ? (runtime.openIndices as number[]) : [];
@@ -1932,9 +2462,16 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
 
-      if (movesUsed >= maxMoves && matchedPairIds.length < 18) {
-        res.status(400).json({ error: 'Move allowance exhausted. Resetting gives a fresh matrix.' });
+      if (movesUsed >= maxMoves && matchedPairIds.length < totalPairs) {
+        res.status(400).json({ error: 'Move allowance exhausted. Resetting gives a fresh board.' });
         return;
+      }
+
+      if (!inst.started_at) {
+        db.prepare(
+          `UPDATE session_challenge_instances SET started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
+        ).run(Number(inst.id));
+        inst.started_at = new Date().toISOString();
       }
 
       const card = deck[idx];
@@ -1949,6 +2486,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           movesUsed,
           maxMoves,
           matchedPairs: matchedPairIds.length,
+          totalPairs,
           isMatch: false,
           gameWon: false,
           gameOver: false,
@@ -1966,8 +2504,11 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         if (!matchedPairIds.includes(card.pairId)) matchedPairIds.push(card.pairId);
       }
 
-      const gameWon = matchedPairIds.length >= 18;
-      const gameOver = !gameWon && movesUsed >= maxMoves;
+      const allPairsMatched = matchedPairIds.length >= totalPairs;
+      const elapsedSec = computeElapsedSec(inst.started_at);
+      const tooFast = allPairsMatched && elapsedSec < minCompletionSec;
+      const gameWon = allPairsMatched && !tooFast;
+      const gameOver = !allPairsMatched && movesUsed >= maxMoves;
 
       runtime.openIndices = [];
       runtime.movesUsed = movesUsed;
@@ -1978,9 +2519,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         `UPDATE session_challenge_instances
          SET runtime_state_json = ?,
              completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, datetime('now')) ELSE completed_at END,
+             completion_duration_sec = CASE WHEN ? = 1 THEN ? ELSE completion_duration_sec END,
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(JSON.stringify(runtime), gameWon ? 1 : 0, Number(inst.id));
+      ).run(JSON.stringify(runtime), gameWon ? 1 : 0, gameWon ? 1 : 0, elapsedSec, Number(inst.id));
 
       if (gameWon) {
         db.prepare(
@@ -1997,7 +2539,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           productId,
           taskId,
           req.user?.id ?? null,
-          `18/18 pairs in ${movesUsed} moves`,
+          `${totalPairs}/${totalPairs} pairs in ${movesUsed} moves (${elapsedSec}s)`,
           `Memory matrix solved in ${movesUsed} moves.`
         );
       } else if (gameOver) {
@@ -2015,13 +2557,31 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           productId,
           taskId,
           req.user?.id ?? null,
-          `${matchedPairIds.length}/18 pairs in ${movesUsed} moves`,
+          `${matchedPairIds.length}/${totalPairs} pairs in ${movesUsed} moves`,
           `Move limit reached (${movesUsed}/${maxMoves}). Reset board to try a fresh arrangement.`
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'In Progress', ?)
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = CASE WHEN customer_task_submissions.status = 'Not Started' THEN 'In Progress' ELSE customer_task_submissions.status END,
+            ai_verification_notes = CASE WHEN ? != '' THEN ? ELSE customer_task_submissions.ai_verification_notes END,
+            updated_at = datetime('now')`
+        ).run(
+          sessionKey,
+          productId,
+          taskId,
+          req.user?.id ?? null,
+          tooFast ? `Completed suspiciously fast (${elapsedSec}s). Play again to verify.` : '',
+          tooFast ? `Completed suspiciously fast (${elapsedSec}s). Play again to verify.` : '',
+          tooFast ? `Completed suspiciously fast (${elapsedSec}s). Play again to verify.` : ''
         );
       }
 
       const session =
-        gameWon || gameOver
+        gameWon || gameOver || tooFast
           ? buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null })
           : undefined;
 
@@ -2032,9 +2592,11 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         movesUsed,
         maxMoves,
         matchedPairs: matchedPairIds.length,
+        totalPairs,
         isMatch,
         gameWon,
         gameOver,
+        tooFast,
         session,
       });
       return;
@@ -2057,29 +2619,34 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
 
+      if (!inst.started_at) {
+        db.prepare(
+          `UPDATE session_challenge_instances SET started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
+        ).run(Number(inst.id));
+        inst.started_at = new Date().toISOString();
+      }
+
       const chosenIndex = Number(body.chosenIndex);
       if (!Number.isInteger(chosenIndex) || chosenIndex < 0 || chosenIndex >= activeRound.swatches.length) {
-        res.status(400).json({ error: 'Select one calibration swatch.' });
+        res.status(400).json({ error: 'Select one colour swatch.' });
         return;
       }
 
       const timeLimitSec = Number(inst.time_limit_sec || 0);
-      if (timeLimitSec > 0 && inst.started_at) {
-        const startedMs = Date.parse(String(inst.started_at) + (String(inst.started_at).endsWith('Z') ? '' : 'Z'));
-        if (Number.isFinite(startedMs) && (Date.now() - startedMs) / 1000 > timeLimitSec + 8) {
-          db.prepare(
-            `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Time limit exceeded. Reset to calibrate a fresh palette.', updated_at = datetime('now')
-             WHERE session_key = ? AND product_id = ? AND task_id = ?`
-          ).run(sessionKey, productId, taskId);
-          const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
-          res.json({ correct: false, timedOut: true, attemptsRemaining: 0, completedAll: false, session });
-          return;
-        }
+      const elapsedSec = computeElapsedSec(inst.started_at);
+      if (timeLimitSec > 0 && elapsedSec > timeLimitSec + 10) {
+        db.prepare(
+          `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Time limit exceeded. Reset to calibrate a fresh palette.', updated_at = datetime('now')
+           WHERE session_key = ? AND product_id = ? AND task_id = ?`
+        ).run(sessionKey, productId, taskId);
+        const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+        res.json({ correct: false, timedOut: true, attemptsRemaining: 0, completedAll: false, session });
+        return;
       }
 
       const isCorrect = chosenIndex === activeRound.correctIndex;
       let attemptsUsed = Number(inst.attempts_used || 0);
-      const maxAttempts = Number(inst.max_attempts || 3);
+      const maxAttempts = Number(inst.max_attempts || 4);
 
       if (!isCorrect) {
         attemptsUsed += 1;
@@ -2103,7 +2670,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
             taskId,
             req.user?.id ?? null,
             `Round ${currRound}/${rounds.length}`,
-            'Calibration attempt allowance reached. Reset to generate a new colour sequence.'
+            'Attempt allowance reached. Tap Reset Challenge to try a fresh colour set.'
           );
         }
         const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
@@ -2118,16 +2685,19 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
 
-      // Matched current round
-      const completedAll = currRound >= rounds.length;
-      runtime.currentRound = completedAll ? currRound : currRound + 1;
+      const finishedAllRounds = currRound >= rounds.length;
+      const tooFast = finishedAllRounds && elapsedSec < minCompletionSec;
+      const completedAll = finishedAllRounds && !tooFast;
+      runtime.currentRound = finishedAllRounds ? currRound : currRound + 1;
+
       db.prepare(
         `UPDATE session_challenge_instances
          SET runtime_state_json = ?,
              completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, datetime('now')) ELSE completed_at END,
+             completion_duration_sec = CASE WHEN ? = 1 THEN ? ELSE completion_duration_sec END,
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(JSON.stringify(runtime), completedAll ? 1 : 0, Number(inst.id));
+      ).run(JSON.stringify(runtime), completedAll ? 1 : 0, completedAll ? 1 : 0, elapsedSec, Number(inst.id));
 
       if (completedAll) {
         db.prepare(
@@ -2144,8 +2714,28 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           productId,
           taskId,
           req.user?.id ?? null,
-          `${rounds.length}/${rounds.length} rounds calibrated`,
+          `${rounds.length}/${rounds.length} rounds calibrated (${elapsedSec}s)`,
           'All colour precision rounds matched.'
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'In Progress', ?, ?)
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = CASE WHEN customer_task_submissions.status = 'Approved' THEN 'Approved' ELSE 'In Progress' END,
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(
+          sessionKey,
+          productId,
+          taskId,
+          req.user?.id ?? null,
+          `Round ${currRound}/${rounds.length}`,
+          tooFast
+            ? `Completed in ${elapsedSec}s — please match carefully (minimum ${minCompletionSec}s verification threshold).`
+            : `Round ${currRound}/${rounds.length} matched.`
         );
       }
 
@@ -2155,6 +2745,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         attemptsUsed,
         attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
         completedAll,
+        tooFast,
         session,
       });
       return;
@@ -2251,150 +2842,285 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
 
-      const coreType = normalizeCoreChallengeType(task.taskType);
-      const sol = JSON.parse(String(inst.solution_json || '{}')) as Record<string, unknown>;
-      const pub = JSON.parse(String(inst.public_config_json || '{}')) as Record<string, unknown>;
-      const runtime = JSON.parse(String(inst.runtime_state_json || '{}')) as Record<string, unknown>;
-      const attemptsUsed = Number(inst.attempts_used || 0);
-      const maxAttempts = Number(inst.max_attempts || 3);
-      const timeLimitSec = Number(inst.time_limit_sec || 0);
-
-      // Server-side timer validation (grace +8s)
-      if (timeLimitSec > 0 && inst.started_at && ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'image_reconstruction', 'memory_intelligence', 'colour_precision'].includes(coreType)) {
-        const startedMs = Date.parse(String(inst.started_at) + (String(inst.started_at).endsWith('Z') ? '' : 'Z'));
-        if (Number.isFinite(startedMs) && (Date.now() - startedMs) / 1000 > timeLimitSec + 8) {
-          db.prepare(
-            `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Challenge timer expired. Reset to attempt a fresh round.', updated_at = datetime('now')
-             WHERE session_key = ? AND product_id = ? AND task_id = ?`
-          ).run(sessionKey, productId, taskId);
-          const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
-          res.json({ submissionStatus: 'Rejected', feedback: 'Time allowance elapsed — reset to launch a fresh challenge.', session });
-          return;
-        }
+      if (!inst.started_at) {
+        db.prepare(
+          `UPDATE session_challenge_instances SET started_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+        ).run(Number(inst.id));
+        inst.started_at = new Date().toISOString();
       }
 
-      if (attemptsUsed >= maxAttempts && ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'colour_precision'].includes(coreType)) {
-        res.status(400).json({ error: 'Maximum attempts used for this round. Click New Challenge to try again.' });
+      const coreType = normalizeCoreChallengeType(task.taskType);
+      const timing = getDefaultDifficultyAndTiming(coreType, task.config);
+      const sol = JSON.parse(String(inst.solution_json || '{}')) as Record<string, unknown>;
+      const runtime = JSON.parse(String(inst.runtime_state_json || '{}')) as Record<string, unknown>;
+      const attemptsUsed = Number(inst.attempts_used || 0);
+      const maxAttempts = Number(inst.max_attempts || timing.maxAttempts);
+      const timeLimitSec = Number(inst.time_limit_sec || 0);
+      const minCompletionSec = Number(inst.min_completion_sec ?? timing.minCompletionSec);
+      const elapsedSec = computeElapsedSec(inst.started_at);
+
+      // Server-side upper timeout validation (grace +10s)
+      if (
+        timeLimitSec > 0 &&
+        elapsedSec > timeLimitSec + 10 &&
+        ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'image_reconstruction', 'memory_intelligence', 'colour_precision', 'style_opinion'].includes(coreType)
+      ) {
+        db.prepare(
+          `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Challenge timer expired. Reset to attempt a fresh round.', updated_at = datetime('now')
+           WHERE session_key = ? AND product_id = ? AND task_id = ?`
+        ).run(sessionKey, productId, taskId);
+        const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+        res.json({ submissionStatus: 'Rejected', feedback: 'Time allowance elapsed — tap Reset to start a fresh challenge.', session });
         return;
       }
 
-      let nextStatus: TaskSubmissionStatus = 'Submitted';
+      if (attemptsUsed >= maxAttempts && ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'colour_precision', 'style_opinion'].includes(coreType)) {
+        res.status(400).json({ error: 'Maximum attempts used for this round. Tap New Challenge to try again.' });
+        return;
+      }
+
+      let nextStatus: TaskSubmissionStatus = 'In Progress';
       let aiFeedback = '';
       let aiConfidence: number | null = null;
       let aiVerdictJson = '{}';
+      let roundAdvanced = false;
       let submittedAnswer = String(
         body.selectedOptionIndex !== undefined ? body.selectedOptionIndex : body.selectedOptionId || body.answer || ''
       ).trim();
       const proofImageUrl = String(body.proofImageUrl || '').trim();
 
       if (coreType === 'word_intelligence') {
-        const expected = String(sol.answer || task.config.answer || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+        const rounds = Array.isArray(sol.rounds)
+          ? (sol.rounds as Array<{ roundNumber: number; answer: string }>)
+          : [];
+        const currRound = Math.max(1, Math.min(rounds.length || 1, Number(runtime.currentRound || 1)));
+        const active = rounds[currRound - 1];
+        const expected = String(active?.answer || sol.answer || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
         const actual = submittedAnswer.toUpperCase().replace(/[^A-Z]/g, '');
         if (!actual) {
           res.status(400).json({ error: 'Assemble or enter your decoded word first.' });
           return;
         }
         if (expected && actual === expected) {
-          nextStatus = 'Approved';
-          aiFeedback = `Verified "${expected}".`;
+          const solvedWords = Array.isArray(runtime.solvedWords) ? (runtime.solvedWords as string[]) : [];
+          if (!solvedWords.includes(expected)) solvedWords.push(expected);
+          runtime.solvedWords = solvedWords;
+          if (currRound < rounds.length) {
+            runtime.currentRound = currRound + 1;
+            db.prepare(
+              `UPDATE session_challenge_instances SET runtime_state_json = ?, updated_at = datetime('now') WHERE id = ?`
+            ).run(JSON.stringify(runtime), Number(inst.id));
+            nextStatus = 'In Progress';
+            roundAdvanced = true;
+            submittedAnswer = `${solvedWords.length}/${rounds.length} words decoded`;
+            aiFeedback = `Verified "${expected}"! Next up: Word ${currRound + 1} of ${rounds.length}.`;
+          } else if (elapsedSec < minCompletionSec) {
+            nextStatus = 'In Progress';
+            aiFeedback = `Completed in ${elapsedSec}s (minimum ${minCompletionSec}s needed for fair verification). Please review carefully before submitting.`;
+          } else {
+            nextStatus = 'Approved';
+            submittedAnswer = `${solvedWords.length}/${rounds.length} words verified (${elapsedSec}s)`;
+            aiFeedback = `All ${rounds.length} words verified cleanly!`;
+          }
         } else {
           db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
           const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
-          nextStatus = 'Rejected';
+          nextStatus = rem > 0 ? 'In Progress' : 'Rejected';
           aiFeedback =
             rem > 0
               ? `Incorrect arrangement (${rem} attempt${rem === 1 ? '' : 's'} remaining).`
-              : 'Attempt limit reached. Tap New Challenge to draw another word.';
+              : 'Attempt limit reached. Tap New Challenge to draw fresh words.';
         }
       } else if (coreType === 'fashion_intelligence') {
+        const rounds = Array.isArray(sol.rounds)
+          ? (sol.rounds as Array<{ roundNumber: number; correctOptionIndex: number }>)
+          : [];
+        const currRound = Math.max(1, Math.min(rounds.length || 1, Number(runtime.currentRound || 1)));
+        const active = rounds[currRound - 1];
         const chosenIdx = Number(body.selectedOptionIndex);
-        const correctIdx = Number(sol.correctOptionIndex ?? task.config.correctOptionIndex ?? 0);
+        const correctIdx = Number(active?.correctOptionIndex ?? sol.correctOptionIndex ?? 0);
         if (!Number.isFinite(chosenIdx) || chosenIdx < 0) {
           res.status(400).json({ error: 'Select one option to submit.' });
           return;
         }
         if (chosenIdx === correctIdx) {
-          nextStatus = 'Approved';
-          aiFeedback = 'Correct atelier insight verified.';
+          const solvedRounds = Array.isArray(runtime.solvedRounds) ? (runtime.solvedRounds as number[]) : [];
+          if (!solvedRounds.includes(currRound)) solvedRounds.push(currRound);
+          runtime.solvedRounds = solvedRounds;
+          if (currRound < rounds.length) {
+            runtime.currentRound = currRound + 1;
+            db.prepare(
+              `UPDATE session_challenge_instances SET runtime_state_json = ?, updated_at = datetime('now') WHERE id = ?`
+            ).run(JSON.stringify(runtime), Number(inst.id));
+            nextStatus = 'In Progress';
+            roundAdvanced = true;
+            submittedAnswer = `${currRound}/${rounds.length} questions answered`;
+            aiFeedback = `Correct! Question ${currRound + 1} of ${rounds.length} ready.`;
+          } else if (elapsedSec < minCompletionSec) {
+            nextStatus = 'In Progress';
+            aiFeedback = `Completed in ${elapsedSec}s — please ensure genuine reading before submitting (${minCompletionSec}s verification threshold).`;
+          } else {
+            nextStatus = 'Approved';
+            submittedAnswer = `${rounds.length}/${rounds.length} quiz questions verified (${elapsedSec}s)`;
+            aiFeedback = `All ${rounds.length} General Knowledge questions verified!`;
+          }
         } else {
           db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
           const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
-          nextStatus = 'Rejected';
+          nextStatus = rem > 0 ? 'In Progress' : 'Rejected';
           aiFeedback =
             rem > 0
-              ? `Not quite accurate (${rem} attempt${rem === 1 ? '' : 's'} left).`
-              : 'Attempt limit reached. Tap New Challenge for another question.';
+              ? `Not quite right (${rem} attempt${rem === 1 ? '' : 's'} left). Try another option!`
+              : 'Attempt limit reached. Tap New Challenge for a fresh quiz set.';
         }
       } else if (coreType === 'number_intelligence') {
-        const expected = Number(sol.answer ?? task.config.answer);
+        const rounds = Array.isArray(sol.rounds)
+          ? (sol.rounds as Array<{ roundNumber: number; answer: number }>)
+          : [];
+        const currRound = Math.max(1, Math.min(rounds.length || 1, Number(runtime.currentRound || 1)));
+        const active = rounds[currRound - 1];
+        const expected = Number(active?.answer ?? sol.answer);
         const actual = Number(submittedAnswer.replace(/,/g, ''));
         if (!submittedAnswer || !Number.isFinite(actual)) {
           res.status(400).json({ error: 'Enter a valid numeric solution.' });
           return;
         }
         if (Number.isFinite(expected) && Math.abs(actual - expected) < 0.0001) {
-          nextStatus = 'Approved';
-          aiFeedback = `Sequence solved (${expected}).`;
+          const solvedAnswers = Array.isArray(runtime.solvedAnswers) ? (runtime.solvedAnswers as number[]) : [];
+          solvedAnswers.push(expected);
+          runtime.solvedAnswers = solvedAnswers;
+          if (currRound < rounds.length) {
+            runtime.currentRound = currRound + 1;
+            db.prepare(
+              `UPDATE session_challenge_instances SET runtime_state_json = ?, updated_at = datetime('now') WHERE id = ?`
+            ).run(JSON.stringify(runtime), Number(inst.id));
+            nextStatus = 'In Progress';
+            roundAdvanced = true;
+            submittedAnswer = `${currRound}/${rounds.length} sequences solved`;
+            aiFeedback = `Correct (${expected})! Puzzle ${currRound + 1} of ${rounds.length} loaded.`;
+          } else if (elapsedSec < minCompletionSec) {
+            nextStatus = 'In Progress';
+            aiFeedback = `Completed in ${elapsedSec}s — minimum ${minCompletionSec}s verification time required.`;
+          } else {
+            nextStatus = 'Approved';
+            submittedAnswer = `${rounds.length}/${rounds.length} puzzles solved (${elapsedSec}s)`;
+            aiFeedback = `All ${rounds.length} logical reasoning puzzles verified!`;
+          }
         } else {
           db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
           const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
-          nextStatus = 'Rejected';
+          nextStatus = rem > 0 ? 'In Progress' : 'Rejected';
           aiFeedback =
             rem > 0
               ? `Incorrect value (${rem} attempt${rem === 1 ? '' : 's'} remaining).`
-              : 'Attempt limit reached. Reset to receive a new sequence.';
+              : 'Attempt limit reached. Reset to receive fresh logic puzzles.';
         }
       } else if (coreType === 'image_reconstruction') {
         const moves = Array.isArray(body.moves) ? body.moves.map(Number) : [];
         const initialBoard = Array.isArray(sol.initialBoard) ? sol.initialBoard.map(Number) : [];
-        const maxMoves = Number(sol.maxMoves || 220);
+        const gridSize = Number(sol.gridSize || 4);
+        const maxMoves = Number(sol.maxMoves || 140);
         if (moves.length === 0 || moves.length > maxMoves) {
           res.status(400).json({ error: `Submit a valid move sequence (1–${maxMoves} moves).` });
           return;
         }
-        const check = replaySlidingPuzzleMoves(initialBoard, moves, 5);
+        const check = replaySlidingPuzzleMoves(initialBoard, moves, gridSize);
+        if (check.valid && check.finalBoard) {
+          runtime.currentBoard = check.finalBoard;
+          runtime.movesHistory = moves;
+          db.prepare(
+            `UPDATE session_challenge_instances SET runtime_state_json = ?, updated_at = datetime('now') WHERE id = ?`
+          ).run(JSON.stringify(runtime), Number(inst.id));
+        }
         if (!check.valid || !check.solved) {
-          nextStatus = 'Rejected';
-          aiFeedback = check.reason || 'Reconstruction tiles are not yet aligned in solved order.';
+          nextStatus = 'In Progress';
+          aiFeedback = check.reason || 'Picture puzzle tiles are not yet aligned in solved order.';
+        } else if (elapsedSec < minCompletionSec) {
+          nextStatus = 'In Progress';
+          aiFeedback = `Completed in ${elapsedSec}s (minimum ${minCompletionSec}s verification threshold).`;
         } else {
-          submittedAnswer = `5x5 reconstructed in ${moves.length} moves`;
+          submittedAnswer = `4x4 picture solved in ${moves.length} moves (${elapsedSec}s)`;
           nextStatus = 'Approved';
-          aiFeedback = `Image reconstructed in ${moves.length} verified moves.`;
+          aiFeedback = `4×4 picture reconstructed cleanly in ${moves.length} verified moves!`;
         }
       } else if (coreType === 'memory_intelligence') {
+        const totalPairs = Math.max(1, Number(sol.totalPairs || 10));
         const matchedPairs = Array.isArray(runtime.matchedPairIds) ? (runtime.matchedPairIds as string[]).length : 0;
         const movesUsed = Number(runtime.movesUsed || 0);
-        const maxMoves = Number(sol.maxMoves || 56);
-        if (matchedPairs >= 18 && movesUsed <= maxMoves) {
-          nextStatus = 'Approved';
-          submittedAnswer = `18/18 pairs in ${movesUsed} moves`;
-          aiFeedback = '6×6 memory matrix verified.';
+        const maxMoves = Number(sol.maxMoves || 30);
+        if (matchedPairs < totalPairs || movesUsed > maxMoves) {
+          nextStatus = 'In Progress';
+          aiFeedback = `Complete all ${totalPairs} pairs (${matchedPairs}/${totalPairs} matched) within ${maxMoves} moves.`;
+        } else if (elapsedSec < minCompletionSec) {
+          nextStatus = 'In Progress';
+          aiFeedback = `Completed in ${elapsedSec}s — please play carefully (minimum ${minCompletionSec}s verification threshold).`;
         } else {
-          nextStatus = 'Rejected';
-          aiFeedback = `Complete all 18 pairs (${matchedPairs}/18 matched) within ${maxMoves} moves.`;
+          nextStatus = 'Approved';
+          submittedAnswer = `${totalPairs}/${totalPairs} pairs in ${movesUsed} moves (${elapsedSec}s)`;
+          aiFeedback = '4×5 memory matrix verified!';
         }
       } else if (coreType === 'colour_precision') {
         const rounds = Array.isArray(sol.rounds) ? sol.rounds : [];
         const currRound = Number(runtime.currentRound || 1);
-        const completed = Boolean(inst.completed_at) || currRound > rounds.length;
-        if (completed) {
-          nextStatus = 'Approved';
-          aiFeedback = 'All colour precision rounds verified.';
-        } else {
-          nextStatus = 'Rejected';
+        const finishedAll = Boolean(inst.completed_at) || currRound > rounds.length;
+        if (!finishedAll) {
+          nextStatus = 'In Progress';
           aiFeedback = `Finish all ${rounds.length} colour calibration rounds to unlock.`;
+        } else if (elapsedSec < minCompletionSec) {
+          nextStatus = 'In Progress';
+          aiFeedback = `Completed in ${elapsedSec}s — minimum ${minCompletionSec}s verification threshold required.`;
+        } else {
+          nextStatus = 'Approved';
+          submittedAnswer = `${rounds.length}/${rounds.length} colour rounds verified (${elapsedSec}s)`;
+          aiFeedback = 'All colour precision rounds verified!';
         }
       } else if (coreType === 'style_opinion') {
-        const options = Array.isArray(pub.pairingOptions) ? (pub.pairingOptions as Array<{ id: string; title: string }>) : [];
-        const opt = options.find((o) => o.id === String(body.selectedOptionId || ''));
-        if (!opt) {
-          res.status(400).json({ error: 'Select a curated styling direction first.' });
+        const rounds = Array.isArray(sol.rounds)
+          ? (sol.rounds as Array<{
+              roundNumber: number;
+              roundId: string;
+              correctOptionId: string;
+              options: Array<{ id: string; title: string }>;
+            }>)
+          : [];
+        const currRound = Math.max(1, Math.min(rounds.length || 1, Number(runtime.currentRound || 1)));
+        const active = rounds[currRound - 1];
+        const chosenId = String(body.selectedOptionId || '').trim();
+        const opt = active?.options?.find((o) => o.id === chosenId);
+        if (!active || !opt) {
+          res.status(400).json({ error: 'Select the matching knowledge card first.' });
           return;
         }
-        const note = String(body.opinionNote || body.answer || '').trim().slice(0, 300);
-        submittedAnswer = note ? `${opt.title} — "${note}"` : opt.title;
-        nextStatus = 'Approved';
-        aiFeedback = 'Thank you for your styling perspective. Editorial preference recorded.';
+        if (chosenId === active.correctOptionId) {
+          const matchedRoundIds = Array.isArray(runtime.matchedRoundIds) ? (runtime.matchedRoundIds as string[]) : [];
+          if (!matchedRoundIds.includes(active.roundId)) matchedRoundIds.push(active.roundId);
+          runtime.matchedRoundIds = matchedRoundIds;
+          if (currRound < rounds.length) {
+            runtime.currentRound = currRound + 1;
+            db.prepare(
+              `UPDATE session_challenge_instances SET runtime_state_json = ?, updated_at = datetime('now') WHERE id = ?`
+            ).run(JSON.stringify(runtime), Number(inst.id));
+            nextStatus = 'In Progress';
+            roundAdvanced = true;
+            submittedAnswer = `${currRound}/${rounds.length} knowledge cards matched`;
+            aiFeedback = `Matched "${opt.title}"! Round ${currRound + 1} of ${rounds.length} ready.`;
+          } else if (elapsedSec < minCompletionSec) {
+            nextStatus = 'In Progress';
+            aiFeedback = `Completed in ${elapsedSec}s — please read each clue carefully (${minCompletionSec}s verification threshold).`;
+          } else {
+            nextStatus = 'Approved';
+            submittedAnswer = `${rounds.length}/${rounds.length} knowledge matches verified (${elapsedSec}s)`;
+            aiFeedback = `All ${rounds.length} World Knowledge cards matched!`;
+          }
+        } else {
+          db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
+          const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
+          nextStatus = rem > 0 ? 'In Progress' : 'Rejected';
+          aiFeedback =
+            rem > 0
+              ? `"${opt.title}" does not match the clue (${rem} attempt${rem === 1 ? '' : 's'} remaining).`
+              : 'Attempt limit reached. Tap Reset Challenge to try a new round.';
+        }
       } else if (coreType === 'referral_challenge') {
         const reqCnt = Math.max(1, Number(task.config.requiredQualifiedReferrals || 1));
         const progress = getReferralProgressForSession({
@@ -2455,8 +3181,12 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
       if (nextStatus === 'Approved') {
         db.prepare(
-          `UPDATE session_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
-        ).run(Number(inst.id));
+          `UPDATE session_challenge_instances
+           SET completed_at = COALESCE(completed_at, datetime('now')),
+               completion_duration_sec = COALESCE(completion_duration_sec, ?),
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(elapsedSec, Number(inst.id));
       }
 
       db.prepare(
@@ -2494,6 +3224,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
       res.json({
         submissionStatus: nextStatus,
+        roundAdvanced,
         feedback: aiFeedback,
         session,
       });

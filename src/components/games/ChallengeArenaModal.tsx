@@ -33,10 +33,8 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function formatDifficultyLabel(diff: string): string {
-  if (diff === 'standard') return 'Standard';
-  if (diff === 'expert') return 'Expert';
-  return 'Advanced';
+function formatDifficultyLabel(_diff: string): string {
+  return 'Medium';
 }
 
 export function ChallengeArenaModal({
@@ -174,7 +172,10 @@ export function ChallengeArenaModal({
         <div className="px-4 sm:px-6 py-4 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              ZENZE STYLE CHALLENGE
+              ZENZE STYLE CHALLENGE · MEDIUM
+              {task.publicConfig?.totalSteps && task.publicConfig.totalSteps > 1
+                ? ` · STEP ${task.publicConfig.currentStep || 1} OF ${task.publicConfig.totalSteps}`
+                : ''}
             </div>
             <h3 className="font-display text-xl sm:text-2xl font-semibold truncate text-[#141413] dark:text-[#F5F3EE]">
               {task.title}

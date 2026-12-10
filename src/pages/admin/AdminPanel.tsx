@@ -8,10 +8,12 @@ import {
   Moon,
   Package,
   Plus,
+  Scissors,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
   Sun,
+  Users,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
@@ -23,12 +25,16 @@ import type { Category, Product, UserProfile } from '../../shared/types';
 import { AdminAiAssistant } from './AdminAiAssistant';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
+import { AdminStaffManagement } from './AdminStaffManagement';
+import { AdminStitchRequests } from './AdminStitchRequests';
 import { AdminTasksGames } from './AdminTasksGames';
 
 type AdminNavId =
   | 'ai_assistant'
   | 'products'
   | 'add_product'
+  | 'stitch_requests'
+  | 'staff_tailors'
   | 'tasks_games'
   | 'orders';
 
@@ -39,8 +45,10 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'ai_assistant', label: 'AI Admin Assistant', icon: Bot },
   { id: 'products', label: 'Products', icon: ShoppingBag },
-  { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
+  { id: 'stitch_requests', label: 'Stitch My Dress Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
+  { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
+  { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
 ];
 
 interface AdminOverviewData {
@@ -540,6 +548,14 @@ export function AdminPanel() {
                   setActiveNav('products');
                 }}
               />
+            )}
+
+            {activeNav === 'stitch_requests' && (
+              <AdminStitchRequests token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'staff_tailors' && (
+              <AdminStaffManagement adminToken={adminToken} />
             )}
 
             {activeNav === 'tasks_games' && (

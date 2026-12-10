@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#F5EFE2"/>
+  <rect x="24" y="24" width="552" height="552" fill="none" stroke="#8B6F47" stroke-width="4"/>
+  <rect x="34" y="34" width="532" height="532" fill="none" stroke="#8B6F47" stroke-width="1.5"/>
+  <!-- Compass Grid -->
+  <circle cx="300" cy="300" r="215" fill="#DCEEF8" stroke="#2B4C7E" stroke-width="4"/>
+  <circle cx="300" cy="300" r="175" fill="none" stroke="#2B4C7E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <!-- Stylized Continents -->
+  <path d="M165 230 Q215 185 260 225 Q245 275 215 305 Q175 280 165 230 Z" fill="#6A994E"/>
+  <path d="M225 320 Q262 328 272 385 Q245 430 220 398 Q210 355 225 320 Z" fill="#588157"/>
+  <path d="M312 195 Q390 175 442 225 Q460 278 402 315 Q350 305 325 260 Z" fill="#6A994E"/>
+  <path d="M335 325 Q372 325 375 385 Q348 418 328 378 Z" fill="#84A98C"/>
+  <ellipse cx="425" cy="388" rx="34" ry="22" fill="#A7C957"/>
+  <!-- Compass Rose Center -->
+  <polygon points="300,118 326,274 300,300 274,274" fill="#8C1D2F"/>
+  <polygon points="300,482 326,326 300,300 274,326" fill="#2B4C7E"/>
+  <polygon points="118,300 274,274 300,300 274,326" fill="#D4A373"/>
+  <polygon points="482,300 326,274 300,300 326,326" fill="#B89B5E"/>
+  <circle cx="300" cy="300" r="22" fill="#FAF9F7" stroke="#141413" stroke-width="3"/>
+  <text x="300" y="75" text-anchor="middle" font-family="Georgia,serif" font-size="34" font-weight="bold" fill="#8C1D2F">N</text>
+  <text x="300" y="548" text-anchor="middle" font-family="Georgia,serif" font-size="34" font-weight="bold" fill="#2B4C7E">S</text>
+  <text x="530" y="312" text-anchor="middle" font-family="Georgia,serif" font-size="34" font-weight="bold" fill="#2B4C7E">E</text>
+  <text x="70" y="312" text-anchor="middle" font-family="Georgia,serif" font-size="34" font-weight="bold" fill="#2B4C7E">W</text>
+</svg>

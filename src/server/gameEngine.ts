@@ -25,20 +25,33 @@ export const ALL_CORE_CHALLENGE_TYPES: CoreChallengeType[] = [
   'referral_challenge',
 ];
 
-export const APPROVED_FASHION_IMAGES: string[] = [
-  '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
-  '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg',
-  '/src/assets/images/dress_obsidian_midi_1796290088558.jpg',
-  '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg',
-  '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg',
-  '/src/assets/images/hero_mens_editorial_1796642621215.jpg',
-  '/src/assets/images/style_boy_mens_editorial_1796642620556.jpg',
-  '/src/assets/images/style_girl_womens_editorial_1796642619911.jpg',
-  '/src/assets/images/womens_instant_order_1796642621650.jpg',
-  '/src/assets/images/womens_stitch_atelier_1796642623268.jpg',
-  '/src/assets/images/stitch_service_couture_1796642622465.jpg',
-  '/src/assets/images/hero_zenkart_atelier_1796290087456.jpg',
+export const APPROVED_CHALLENGE_ART: string[] = [
+  '/challenge-art/taj-mahal.svg',
+  '/challenge-art/solar-system.svg',
+  '/challenge-art/world-compass.svg',
+  '/challenge-art/himalaya-peaks.svg',
+  '/challenge-art/eiffel-paris.svg',
+  '/challenge-art/wildlife-tiger.svg',
+  '/challenge-art/science-atom.svg',
+  '/challenge-art/olympic-torch.svg',
+  '/challenge-art/world-flags.svg',
+  '/challenge-art/culinary-spices.svg',
+  '/challenge-art/cinema-reel.svg',
+  '/challenge-art/currency-vault.svg',
 ];
+
+export const APPROVED_PUZZLE_FRAMES: string[] = APPROVED_CHALLENGE_ART.slice(0, 8);
+
+const FORBIDDEN_FASHION_REGEX =
+  /\b(tailor|tailoring|stitch|stitching|dress|dresses|clothing|clothes|fabric|fabrics|fashion|silk|cotton|wool|linen|satin|velvet|chiffon|organza|zari|lehenga|anarkali|saree|bandhgala|kurti|blouse|garment|garments|couture|atelier|selvedge|warp|weft|bias-cut|pleat|pleats|hem|collar|lapel|embroidery|sew|sewing)\b/i;
+
+export function containsForbiddenFashionTopic(text: string): boolean {
+  return FORBIDDEN_FASHION_REGEX.test(String(text || ''));
+}
+
+export function normalizeDifficulty(_raw?: string | null): ChallengeDifficulty {
+  return 'medium';
+}
 
 export function normalizeCoreChallengeType(taskType: TaskGameType | string): CoreChallengeType {
   switch (taskType) {
@@ -86,226 +99,397 @@ export function fisherYatesShuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
-function scrambleDistinctWord(word: string): string[] {
+export function scrambleDistinctWord(word: string): string[] {
   const clean = word.toUpperCase().replace(/[^A-Z]/g, '');
   const letters = clean.split('');
   if (letters.length <= 1) return letters;
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const shuffled = fisherYatesShuffle(letters);
     if (shuffled.join('') !== clean) return shuffled;
   }
   return [...letters.slice(1), letters[0]];
 }
 
-// ==================== CURATED HIGH-CRAFT FALLBACK POOLS ====================
+// ==================== MEDIUM GENERAL KNOWLEDGE BANKS ====================
 
-interface WordEntry {
+export interface WordEntry {
   word: string;
   hint: string;
   categoryClue: string;
-  difficulty: ChallengeDifficulty;
 }
 
-const WORD_BANK: WordEntry[] = [
-  { word: 'SILHOUETTE', hint: 'The architectural contour or outline of a garment on the body.', categoryClue: 'Couture Structure', difficulty: 'standard' },
-  { word: 'HERRINGBONE', hint: 'A distinctive broken twill weave forming crisp V-shaped columns.', categoryClue: 'Suiting Weave', difficulty: 'expert' },
-  { word: 'HABERDASHER', hint: 'Traditional purveyor of bespoke buttons, linings, and tailoring trim.', categoryClue: 'Atelier Craft', difficulty: 'expert' },
-  { word: 'CHARMEUSE', hint: 'Silk weave lustrous on the face and subtly matte on the reverse.', categoryClue: 'Luxury Textile', difficulty: 'advanced' },
-  { word: 'EMBROIDERY', hint: 'Decorative needlework applied directly onto woven textiles.', categoryClue: 'Surface Ornament', difficulty: 'standard' },
-  { word: 'GABARDINE', hint: 'Tightly woven worsted twill prized for trench coats and crisp trousers.', categoryClue: 'Tailoring Cloth', difficulty: 'advanced' },
-  { word: 'MONOCHROME', hint: 'Dressing across tonal values of a single unified hue.', categoryClue: 'Editorial Palette', difficulty: 'standard' },
-  { word: 'COUTURIER', hint: 'Master designer overseeing made-to-measure atelier garments.', categoryClue: 'Bespoke Leadership', difficulty: 'advanced' },
-  { word: 'INTERLINING', hint: 'Hidden structural layer fused or basted beneath lapels and collars.', categoryClue: 'Internal Tailoring', difficulty: 'expert' },
-  { word: 'PROPORTION', hint: 'Balanced spatial relationship between bodice, waist, and hemline.', categoryClue: 'Design Theory', difficulty: 'advanced' },
-  { word: 'SEERSUCKER', hint: 'Puckered cotton textile woven with alternating slack and taut warp threads.', categoryClue: 'Summer Weave', difficulty: 'advanced' },
-  { word: 'JACQUARDED', hint: 'Loom-woven motif integrated directly into the fabric architecture.', categoryClue: 'Loom Technique', difficulty: 'expert' },
+export const WORD_BANK: WordEntry[] = [
+  { word: 'CANBERRA', hint: 'Planned inland city that serves as the capital of Australia.', categoryClue: 'World Capitals' },
+  { word: 'OTTAWA', hint: 'Capital city of Canada, located in Ontario along a river.', categoryClue: 'World Capitals' },
+  { word: 'PORTUGAL', hint: 'European country on the Iberian Peninsula known for Lisbon and pastel de nata.', categoryClue: 'Countries' },
+  { word: 'SINGAPORE', hint: 'Island city-state in Southeast Asia famous for Marina Bay and strict cleanliness.', categoryClue: 'Countries' },
+  { word: 'HIMALAYA', hint: 'Asian mountain range home to Mount Everest and Kanchenjunga.', categoryClue: 'Geography' },
+  { word: 'GODAVARI', hint: 'Second-longest river flowing through India, often called Dakshin Ganga.', categoryClue: 'Indian Geography' },
+  { word: 'KERALA', hint: 'Southern Indian state famous for serene backwaters and spice plantations.', categoryClue: 'Indian States' },
+  { word: 'SIKKIM', hint: 'Northeastern Indian state bordering Bhutan, Tibet, and Nepal.', categoryClue: 'Indian States' },
+  { word: 'RAJASTHAN', hint: 'India’s largest state by land area, home to Jaipur and the Thar Desert.', categoryClue: 'Indian States' },
+  { word: 'COLOSSEUM', hint: 'Iconic ancient oval amphitheatre standing in the heart of Rome.', categoryClue: 'Monuments' },
+  { word: 'PARTHENON', hint: 'Ancient Greek marble temple atop the Acropolis in Athens.', categoryClue: 'Monuments' },
+  { word: 'PYRAMIDS', hint: 'Ancient Egyptian stone tombs standing at Giza near Cairo.', categoryClue: 'Monuments' },
+  { word: 'NEPTUNE', hint: 'Eighth and farthest known major planet from the Sun in our solar system.', categoryClue: 'Space' },
+  { word: 'TELESCOPE', hint: 'Optical or space instrument used by astronomers to observe distant stars and galaxies.', categoryClue: 'Space & Science' },
+  { word: 'GRAVITY', hint: 'Fundamental force of attraction that keeps planets orbiting the Sun.', categoryClue: 'Science' },
+  { word: 'NITROGEN', hint: 'Most abundant gas in Earth’s atmosphere, making up about 78 percent.', categoryClue: 'Science' },
+  { word: 'SAMSUNG', hint: 'Major South Korean electronics brand known for Galaxy smartphones and displays.', categoryClue: 'International Brands' },
+  { word: 'TOYOTA', hint: 'Global Japanese automotive brand celebrated for hybrid vehicles and reliability.', categoryClue: 'International Brands' },
+  { word: 'BADMINTON', hint: 'Racket sport played with a feathered shuttlecock across a raised net.', categoryClue: 'Sports' },
+  { word: 'OLYMPICS', hint: 'Quadrennial global multi-sport championship represented by five interlocking rings.', categoryClue: 'Sports' },
+  { word: 'KANGAROO', hint: 'Australian marsupial famous for strong hind legs and carrying young in a pouch.', categoryClue: 'Wildlife' },
+  { word: 'PENGUIN', hint: 'Flightless Southern Hemisphere bird adapted for swift underwater swimming.', categoryClue: 'Wildlife' },
+  { word: 'SAFFRON', hint: 'World’s most precious spice harvested from crimson crocus stigmas.', categoryClue: 'Food & Culture' },
+  { word: 'ESPRESSO', hint: 'Concentrated Italian coffee brewed by forcing hot water through fine grounds.', categoryClue: 'Food & Culture' },
+  { word: 'INCEPTION', hint: 'Acclaimed 2010 sci-fi film directed by Christopher Nolan about shared dreams.', categoryClue: 'Movies' },
+  { word: 'ALGORITHM', hint: 'Step-by-step logical procedure used by computers to solve problems.', categoryClue: 'Technology' },
+  { word: 'SWISSFRANC', hint: 'Official currency used in Switzerland and Liechtenstein.', categoryClue: 'Currencies' },
+  { word: 'BRAZIL', hint: 'South America’s largest nation, home to most of the Amazon rainforest.', categoryClue: 'Countries' },
 ];
 
-interface FashionQuizEntry {
+export interface GkQuizEntry {
   question: string;
   options: string[];
   correctIndex: number;
   categoryLabel: string;
   hint: string;
-  difficulty: ChallengeDifficulty;
 }
 
-const FASHION_QUIZ_BANK: FashionQuizEntry[] = [
+export const GK_QUIZ_BANK: GkQuizEntry[] = [
   {
-    question: 'Why does a bias-cut silk satin gown contour along the body without rigid darting?',
-    options: [
-      'Cutting at 45° to warp and weft unlocks natural diagonal elasticity',
-      'Heat-bonded elastane tape is sewn inside every vertical seam',
-      'Warp threads inherently stretch 40% more than crosswise threads',
-      'Steaming silk locks the fibres into a rigid sculptural shell',
-    ],
+    question: 'Which city serves as the national capital of Australia?',
+    options: ['Canberra', 'Sydney', 'Melbourne', 'Brisbane'],
     correctIndex: 0,
-    categoryLabel: 'Drape Engineering',
-    hint: 'Think of the geometry between warp and weft on the loom.',
-    difficulty: 'advanced',
+    categoryLabel: 'Countries & Capitals',
+    hint: 'It was purpose-built inland as a compromise between Sydney and Melbourne.',
   },
   {
-    question: 'What defines a true "Selvedge" edge on heritage shuttle-loom suiting or denim?',
-    options: [
-      'A self-finished woven edge where the weft thread loops back cleanly without unravelling',
-      'A laser-cut synthetic hem coated in silicone',
-      'Overlocked zig-zag stitching applied after garment assembly',
-      'Doubled canvas binding sewn around trousers cuffs',
-    ],
+    question: 'Which national flag prominently displays a red 11-pointed maple leaf at its centre?',
+    options: ['Canada', 'Switzerland', 'Austria', 'Denmark'],
     correctIndex: 0,
-    categoryLabel: 'Loom Craft',
-    hint: 'Derived from "self-edge" produced continuously by a shuttle loom.',
-    difficulty: 'standard',
+    categoryLabel: 'World Flags',
+    hint: 'This North American country’s flag features red vertical bands flanking a white square.',
   },
   {
-    question: 'In a bespoke Bandhgala or blazer, what purpose does floating horsehair canvas serve?',
-    options: [
-      'Moulds to the wearer’s chest over time while maintaining crisp lapel roll',
-      'Replaces the outer silk fabric along the sleeve head',
-      'Makes the garment completely waterproof without lining',
-      'Prevents colour transfer during dry cleaning',
-    ],
+    question: 'Which planet in our solar system is easily recognized for its prominent icy ring system?',
+    options: ['Saturn', 'Venus', 'Mars', 'Mercury'],
     correctIndex: 0,
-    categoryLabel: 'Bespoke Tailoring',
-    hint: 'Compare fused glue interlining against traditional hand-basted chest structure.',
-    difficulty: 'expert',
+    categoryLabel: 'Space',
+    hint: 'It is the sixth planet from the Sun and second largest overall.',
   },
   {
-    question: 'How does pure Mulberry Silk differ visually from matte Tussar Raw Silk?',
-    options: [
-      'Mulberry produces smooth luminous uniformity; Tussar shows organic slub texture',
-      'Tussar is always transparent sheer mesh; Mulberry is opaque canvas',
-      'Mulberry cannot absorb natural dyes cleanly',
-      'Tussar fibres are spun synthetically from viscose pulp',
-    ],
+    question: 'Which Indian state is home to Kaziranga National Park, famous for the one-horned rhinoceros?',
+    options: ['Assam', 'Gujarat', 'Rajasthan', 'Himachal Pradesh'],
     correctIndex: 0,
-    categoryLabel: 'Silk Grading',
-    hint: 'Cultivated silk vs wild heirloom silk fibres.',
-    difficulty: 'advanced',
+    categoryLabel: 'Indian States & Wildlife',
+    hint: 'It lies in Northeast India along the Brahmaputra valley.',
   },
   {
-    question: 'What is "French seam" construction typically chosen for in sheer chiffon or organza couture?',
-    options: [
-      'Encloses raw fabric edges cleanly inside a neat double-stitched ridge',
-      'Leaves exposed raw edges for distressed styling',
-      'Uses metallic staples beneath embroidered borders',
-      'Joins panels solely with fusible web tape',
-    ],
+    question: 'What is the official currency used across Japan?',
+    options: ['Yen', 'Won', 'Yuan', 'Baht'],
     correctIndex: 0,
-    categoryLabel: 'Couture Finishing',
-    hint: 'Designed so no raw threads are visible even from the inside.',
-    difficulty: 'advanced',
+    categoryLabel: 'Currencies',
+    hint: 'Its symbol is ¥ and its three-letter code is JPY.',
   },
   {
-    question: 'Which weave geometry gives Satin its unmistakable liquid surface lustre?',
+    question: 'The global furniture and home brand IKEA was founded in which European country?',
+    options: ['Sweden', 'Germany', 'Netherlands', 'Norway'],
+    correctIndex: 0,
+    categoryLabel: 'International Brands',
+    hint: 'Its signature blue-and-yellow store palette matches this Nordic nation’s flag.',
+  },
+  {
+    question: 'In which country does the ancient mountaintop Inca citadel of Machu Picchu stand?',
+    options: ['Peru', 'Mexico', 'Chile', 'Colombia'],
+    correctIndex: 0,
+    categoryLabel: 'Monuments & History',
+    hint: 'High in the Andes mountains above the Sacred Valley.',
+  },
+  {
+    question: 'Which gas do green plants primarily absorb from the air during photosynthesis?',
+    options: ['Carbon dioxide', 'Nitrogen', 'Helium', 'Argon'],
+    correctIndex: 0,
+    categoryLabel: 'Science',
+    hint: 'Plants convert this gas and water into glucose using sunlight.',
+  },
+  {
+    question: 'The prestigious Thomas Cup trophy is awarded to the world champions in which sport?',
+    options: ['Men’s Badminton', 'Table Tennis', 'Field Hockey', 'Archery'],
+    correctIndex: 0,
+    categoryLabel: 'Sports',
+    hint: 'It is played with rackets and a shuttlecock; the women’s counterpart is the Uber Cup.',
+  },
+  {
+    question: 'Which Indian city is known as the "Pink City" and serves as the capital of Rajasthan?',
+    options: ['Jaipur', 'Udaipur', 'Jodhpur', 'Bikaner'],
+    correctIndex: 0,
+    categoryLabel: 'Indian States & Heritage',
+    hint: 'Home to Hawa Mahal and Amber Fort.',
+  },
+  {
+    question: 'Which two natural continents are connected overland by the narrow Isthmus of Suez?',
+    options: ['Africa and Asia', 'Europe and Africa', 'North and South America', 'Asia and Australia'],
+    correctIndex: 0,
+    categoryLabel: 'Geography',
+    hint: 'Egypt’s Sinai Peninsula forms the land bridge here.',
+  },
+  {
+    question: 'Which major Indian river flows westward into the Arabian Sea rather than eastward into the Bay of Bengal?',
+    options: ['Narmada', 'Godavari', 'Kaveri', 'Mahanadi'],
+    correctIndex: 0,
+    categoryLabel: 'Indian Geography',
+    hint: 'It runs through a rift valley in central India near Jabalpur and Bharuch.',
+  },
+  {
+    question: 'In computing and mobile technology, what does the acronym "CPU" stand for?',
+    options: ['Central Processing Unit', 'Core Power Utility', 'Connected Program User', 'Computer Protocol Unit'],
+    correctIndex: 0,
+    categoryLabel: 'Technology',
+    hint: 'Often called the main brain of a computer that executes instructions.',
+  },
+  {
+    question: 'Which South Korean film became the first non-English language movie to win Best Picture at the Academy Awards?',
+    options: ['Parasite', 'Minari', 'Oldboy', 'Train to Busan'],
+    correctIndex: 0,
+    categoryLabel: 'Movies & Culture',
+    hint: 'Directed by Bong Joon-ho in 2019.',
+  },
+  {
+    question: 'Which world-famous Italian dish originated in Naples with tomato, mozzarella, and fresh basil?',
+    options: ['Pizza Margherita', 'Risotto Milanese', 'Focaccia Genovese', 'Lasagna Bolognese'],
+    correctIndex: 0,
+    categoryLabel: 'Food & Culture',
+    hint: 'Its red, white, and green toppings mirror the Italian flag.',
+  },
+  {
+    question: 'Which continent contains the Sahara, the world’s largest hot desert?',
+    options: ['Africa', 'Asia', 'Australia', 'South America'],
+    correctIndex: 0,
+    categoryLabel: 'Geography',
+    hint: 'It stretches across northern countries such as Morocco, Algeria, and Egypt.',
+  },
+  {
+    question: 'Which spice is famously obtained from the dried flower buds of an evergreen tree native to Indonesia?',
+    options: ['Cloves', 'Turmeric', 'Cardamom', 'Fennel'],
+    correctIndex: 0,
+    categoryLabel: 'Food & Culture',
+    hint: 'Shaped like tiny dark aromatic nails used in biryani and masala chai.',
+  },
+  {
+    question: 'Who became the first human to step onto the surface of the Moon during the Apollo 11 mission in 1969?',
+    options: ['Neil Armstrong', 'Buzz Aldrin', 'Yuri Gagarin', 'Michael Collins'],
+    correctIndex: 0,
+    categoryLabel: 'Space & History',
+    hint: 'He spoke the words "That’s one small step for man..."',
+  },
+  {
+    question: 'Which animal holds the title as the fastest diving bird—and fastest living creature—on Earth?',
+    options: ['Peregrine Falcon', 'Golden Eagle', 'Cheetah', 'Sailfish'],
+    correctIndex: 0,
+    categoryLabel: 'Wildlife',
+    hint: 'During high-altitude hunting stoops it reaches over 300 km/h.',
+  },
+  {
+    question: 'What is the capital city of Brazil?',
+    options: ['Brasília', 'Rio de Janeiro', 'São Paulo', 'Salvador'],
+    correctIndex: 0,
+    categoryLabel: 'Countries & Capitals',
+    hint: 'Designed inland by Oscar Niemeyer and Lúcio Costa, inaugurated in 1960.',
+  },
+  {
+    question: 'Which European tech and toy brand originally started in Billund, Denmark, in 1932 with interlocking bricks?',
+    options: ['LEGO', 'Bosch', 'Philips', 'Nokia'],
+    correctIndex: 0,
+    categoryLabel: 'International Brands',
+    hint: 'Its name comes from Danish "leg godt", meaning "play well".',
+  },
+  {
+    question: 'The ancient rose-red rock-carved city of Petra is a UNESCO landmark in which country?',
+    options: ['Jordan', 'Egypt', 'Greece', 'Morocco'],
+    correctIndex: 0,
+    categoryLabel: 'Monuments',
+    hint: 'Located in the Middle East between the Red Sea and the Dead Sea.',
+  },
+  {
+    question: 'At standard sea-level atmospheric pressure, at what temperature does pure water boil?',
+    options: ['100°C', '80°C', '112°C', '150°C'],
+    correctIndex: 0,
+    categoryLabel: 'Science',
+    hint: 'Equal to 212 degrees on the Fahrenheit scale.',
+  },
+  {
+    question: 'How many minutes make up a standard regulation football (soccer) match excluding stoppage and extra time?',
+    options: ['90 minutes', '80 minutes', '100 minutes', '60 minutes'],
+    correctIndex: 0,
+    categoryLabel: 'Sports',
+    hint: 'Played across two equal halves of 45 minutes each.',
+  },
+  {
+    question: 'Which Indian state’s coastline borders the Konkan region along with Maharashtra and houses Panaji as its capital?',
+    options: ['Goa', 'Karnataka', 'Kerala', 'Odisha'],
+    correctIndex: 0,
+    categoryLabel: 'Indian States',
+    hint: 'India’s smallest state by area, famed for coastal heritage.',
+  },
+  {
+    question: 'If all roses in a garden are flowers, and some flowers fade quickly, which conclusion MUST be logically true?',
     options: [
-      'Long floating warp threads crossing over multiple weft yarns before interlacing',
-      'Equal 1-over-1 plain basket interlacing across heavy yarns',
-      'Knitted jersey loops locked diagonally',
-      'Compressed non-woven felted wool fibres',
+      'All roses are flowers',
+      'All roses fade quickly',
+      'No flowers are roses',
+      'Some roses are not flowers',
     ],
     correctIndex: 0,
-    categoryLabel: 'Textile Architecture',
-    hint: 'Long uninterrupted floats reflect light smoothly.',
-    difficulty: 'expert',
+    categoryLabel: 'Logical Reasoning',
+    hint: 'Avoid assuming properties of "some flowers" necessarily apply to roses.',
+  },
+  {
+    question: 'Which planet appears reddish in the night sky because of iron oxide dust covering its surface?',
+    options: ['Mars', 'Jupiter', 'Uranus', 'Mercury'],
+    correctIndex: 0,
+    categoryLabel: 'Space',
+    hint: 'Often nicknamed the Red Planet.',
+  },
+  {
+    question: 'What is the currency of Switzerland?',
+    options: ['Swiss Franc', 'Euro', 'Pound Sterling', 'Krona'],
+    correctIndex: 0,
+    categoryLabel: 'Currencies',
+    hint: 'Abbreviated CHF.',
   },
 ];
 
-interface NumberPuzzleEntry {
+export interface NumberPuzzleEntry {
   prompt: string;
   sequence: Array<number | string>;
   answer: number;
   hint: string;
   unitLabel: string;
-  difficulty: ChallengeDifficulty;
 }
 
-const NUMBER_PUZZLE_BANK: NumberPuzzleEntry[] = [
+export const NUMBER_PUZZLE_BANK: NumberPuzzleEntry[] = [
   {
-    prompt: 'Identify the next atelier edition index in this geometric-offset progression:',
-    sequence: [3, 8, 18, 38, 78, '?'],
-    answer: 158,
-    hint: 'Each number doubles the prior term and adds 2.',
-    unitLabel: 'Next Index',
-    difficulty: 'standard',
-  },
-  {
-    prompt: 'Decode the bespoke pleat-spacing sequence (millimetres):',
-    sequence: [5, 9, 17, 33, 65, '?'],
-    answer: 129,
-    hint: 'Observe how consecutive differences double: +4, +8, +16, +32...',
-    unitLabel: 'Millimetres',
-    difficulty: 'standard',
-  },
-  {
-    prompt: 'Complete the alternating showroom trunk-allocation sequence:',
-    sequence: [12, 36, 18, 54, 27, '?'],
-    answer: 81,
-    hint: 'Alternates between ×3 and ÷2 across consecutive steps.',
-    unitLabel: 'Next Value',
-    difficulty: 'advanced',
-  },
-  {
-    prompt: 'Solve the couture kali-panel progression:',
+    prompt: 'A train leaves Station A at 2, 6, 14, 30, 62 km markers. What is the next marker in this pattern?',
     sequence: [2, 6, 14, 30, 62, '?'],
     answer: 126,
-    hint: 'Double the previous term and add 2 (or 2^n - 2 shifted).',
-    unitLabel: 'Panels',
-    difficulty: 'standard',
+    hint: 'Each consecutive gap doubles: +4, +8, +16, +32, ...',
+    unitLabel: 'Next Marker',
   },
   {
-    prompt: 'Determine the missing second-order archive weight index:',
+    prompt: 'Analyze the stadium attendance logic across 5 matches and find the 6th match value:',
+    sequence: [3, 8, 18, 38, 78, '?'],
+    answer: 158,
+    hint: 'Double the previous number and add 2 at every step.',
+    unitLabel: 'Next Number',
+  },
+  {
+    prompt: 'Complete this planetary orbit calibration series:',
+    sequence: [5, 9, 17, 33, 65, '?'],
+    answer: 129,
+    hint: 'Multiply by 2 and subtract 1 at each step (or gaps +4, +8, +16, +32).',
+    unitLabel: 'Next Value',
+  },
+  {
+    prompt: 'Find the missing value in this alternating airport gate numbering sequence:',
+    sequence: [12, 36, 18, 54, 27, '?'],
+    answer: 81,
+    hint: 'The rule alternates between ×3 and ÷2.',
+    unitLabel: 'Next Gate',
+  },
+  {
+    prompt: 'A quiz tournament awards rising bonus points per round. Find the 6th round score:',
+    sequence: [6, 11, 21, 36, 56, '?'],
+    answer: 81,
+    hint: 'The differences grow by +5 each step: +5, +10, +15, +20, +25.',
+    unitLabel: 'Points',
+  },
+  {
+    prompt: 'Decode this alternating museum gallery visitor sequence:',
+    sequence: [16, 24, 20, 30, 26, 39, '?'],
+    answer: 35,
+    hint: 'Alternates ×1.5 followed by −4 across every pair of steps.',
+    unitLabel: 'Next Count',
+  },
+  {
+    prompt: 'Solve the missing number in this square-growth logic sequence:',
     sequence: [4, 7, 13, 25, 49, '?'],
     answer: 97,
-    hint: 'Multiply each term by 2 and subtract 1.',
-    unitLabel: 'Archive Index',
-    difficulty: 'advanced',
+    hint: 'Double each term and subtract 1.',
+    unitLabel: 'Next Value',
   },
   {
-    prompt: 'Deduce the missing term in this interlaced dual-sequence:',
-    sequence: [10, 15, 22, 33, 46, 65, '?'],
-    answer: 86,
-    hint: 'Inspect odd positions (+12, +24, +40) or differences (+5, +7, +11, +13, +19, ...). Actually try step primes: +5, +7, +11, +13, +19 -> +21? Wait — prefer clear pattern!',
-    unitLabel: 'Next Term',
-    difficulty: 'expert',
+    prompt: 'Determine the missing number in this prime-offset milestone series:',
+    sequence: [10, 12, 15, 20, 27, 38, '?'],
+    answer: 51,
+    hint: 'Add consecutive prime numbers starting from 2: +2, +3, +5, +7, +11, +13.',
+    unitLabel: 'Next Milestone',
+  },
+  {
+    prompt: 'Logical Ratio: If 4 identical water pumps fill a tank in 18 minutes, how many minutes will 6 pumps take?',
+    sequence: ['4 pumps -> 18 min', '6 pumps -> ? min'],
+    answer: 12,
+    hint: 'Total work equals 4 × 18 = 72 pump-minutes. Divide by 6 pumps.',
+    unitLabel: 'Minutes',
+  },
+  {
+    prompt: 'Clock Reasoning: If a flight lasts 145 minutes and departs at 10:25 AM, how many minutes past noon does it land?',
+    sequence: ['Depart 10:25', '+145 min', 'Minutes past 12:00 = ?'],
+    answer: 50,
+    hint: '145 minutes equals 2 hours and 25 minutes.',
+    unitLabel: 'Minutes past 12:00',
+  },
+  {
+    prompt: 'Currency Logic: A café sells 3 espressos and 2 croissants for 540. If 1 croissant costs 90, what is 1 espresso?',
+    sequence: ['3E + 2C = 540', 'C = 90', 'E = ?'],
+    answer: 120,
+    hint: 'Subtract 2 × 90 from 540, then divide evenly by 3.',
+    unitLabel: 'Price',
+  },
+  {
+    prompt: 'Distance Reasoning: A cyclist rides at 18 km/h for 2 hours 30 minutes. How many kilometres are covered?',
+    sequence: ['18 km/h', '2.5 hrs', 'Distance (km) = ?'],
+    answer: 45,
+    hint: 'Multiply speed by 2.5 hours.',
+    unitLabel: 'km',
+  },
+  {
+    prompt: 'Calendar Logic: Today is Wednesday. What number day of a 7-day cycle (Sun=1..Sat=7) will it be 10 days from now?',
+    sequence: ['Wed = 4', '+10 days', 'Day Index (1–7) = ?'],
+    answer: 7,
+    hint: '10 days after Wednesday is Saturday (7).',
+    unitLabel: 'Day (1–7)',
+  },
+  {
+    prompt: 'Complete this alternating Fibonacci-style climate index series:',
+    sequence: [2, 3, 5, 8, 13, 21, '?'],
+    answer: 34,
+    hint: 'Each term equals the sum of the two numbers before it.',
+    unitLabel: 'Next Index',
   },
 ];
-// Replace ambiguous last item with crisp alternating + second-order verified entries:
-NUMBER_PUZZLE_BANK[5] = {
-  prompt: 'Complete this alternating tailoring ratio series:',
-  sequence: [16, 24, 20, 30, 26, 39, '?'],
-  answer: 35,
-  hint: 'Alternates ×1.5 then −4 cleanly across each pair of steps.',
-  unitLabel: 'Next Value',
-  difficulty: 'expert',
-};
-NUMBER_PUZZLE_BANK.push({
-  prompt: 'Solve this quadratic drape-ratio progression:',
-  sequence: [6, 11, 21, 36, 56, '?'],
-  answer: 81,
-  hint: 'Differences increase consistently by +5 (+5, +10, +15, +20, +25).',
-  unitLabel: 'Next Ratio',
-  difficulty: 'advanced',
-});
 
-// ==================== COLOUR PRECISION ENGINE ====================
+// ==================== WORLD & FLAG COLOUR PRECISION ENGINE ====================
 
-interface LuxuryToneBase {
+interface PaletteToneBase {
   name: string;
   h: number;
   s: number;
   l: number;
 }
 
-const LUXURY_TONES: LuxuryToneBase[] = [
-  { name: 'Obsidian Charcoal', h: 240, s: 8, l: 16 },
-  { name: 'Bordeaux Wine', h: 348, s: 58, l: 33 },
-  { name: 'Raw Tussar Ivory', h: 38, s: 36, l: 84 },
-  { name: 'Emerald Zari', h: 152, s: 62, l: 24 },
-  { name: 'Midnight Cobalt', h: 222, s: 64, l: 34 },
-  { name: 'Warm Espresso Taupe', h: 28, s: 22, l: 32 },
-  { name: 'Slate Mist', h: 215, s: 18, l: 56 },
-  { name: 'Antique Ochre Gold', h: 42, s: 50, l: 50 },
+const WORLD_PALETTE_TONES: PaletteToneBase[] = [
+  { name: 'Mediterranean Azure', h: 210, s: 72, l: 44 },
+  { name: 'Indian Saffron', h: 28, s: 88, l: 54 },
+  { name: 'Amazon Emerald', h: 148, s: 64, l: 32 },
+  { name: 'Canadian Maple Red', h: 355, s: 76, l: 46 },
+  { name: 'Sahara Ochre', h: 40, s: 64, l: 52 },
+  { name: 'Pacific Teal', h: 184, s: 60, l: 36 },
+  { name: 'Nordic Cobalt', h: 224, s: 68, l: 38 },
+  { name: 'Alpine Slate', h: 215, s: 22, l: 48 },
+  { name: 'Canyon Terracotta', h: 14, s: 62, l: 46 },
+  { name: 'Polar Mint', h: 162, s: 45, l: 64 },
 ];
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -349,29 +533,25 @@ interface ColourRoundInternal {
   swatches: ColourSwatchOption[];
 }
 
-function buildColourPrecisionRounds(totalRounds = 4, difficulty: ChallengeDifficulty = 'advanced'): ColourRoundInternal[] {
-  const chosenBases = fisherYatesShuffle(LUXURY_TONES).slice(0, totalRounds);
-  const deltaByRound =
-    difficulty === 'expert'
-      ? [11, 7, 5, 3.2]
-      : difficulty === 'standard'
-        ? [18, 13, 9, 6]
-        : [15, 10, 6.5, 4.2];
+function buildColourPrecisionRounds(totalRounds = 6): ColourRoundInternal[] {
+  const chosenBases = fisherYatesShuffle(WORLD_PALETTE_TONES).slice(0, totalRounds);
+  // Fair Medium contrast steps across 6 rounds
+  const deltaByRound = [18, 15, 12.5, 10.5, 8.5, 7];
 
   return chosenBases.map((base, idx) => {
     const hJitter = crypto.randomInt(-4, 5);
     const lJitter = crypto.randomInt(-3, 4);
     const tH = base.h + hJitter;
-    const tS = Math.max(6, Math.min(82, base.s + crypto.randomInt(-3, 4)));
-    const tL = Math.max(12, Math.min(88, base.l + lJitter));
+    const tS = Math.max(10, Math.min(86, base.s + crypto.randomInt(-3, 4)));
+    const tL = Math.max(16, Math.min(82, base.l + lJitter));
     const targetHex = hslToHex(tH, tS, tL);
 
     const step = deltaByRound[Math.min(idx, deltaByRound.length - 1)];
     const candidateSpecs = [
-      { hex: targetHex, descriptor: `${base.name} · Calibrated Match`, isTarget: true },
-      { hex: hslToHex(tH + step * 1.6, Math.max(6, tS - step * 0.5), Math.min(92, tL + step * 0.7)), descriptor: `Slightly warmer / lighter shift`, isTarget: false },
-      { hex: hslToHex(tH - step * 1.7, Math.min(88, tS + step * 0.5), Math.max(10, tL - step * 0.65)), descriptor: `Slightly cooler / deeper shift`, isTarget: false },
-      { hex: hslToHex(tH + step * 0.9, Math.min(88, tS + step * 0.9), Math.max(10, tL - step * 0.45)), descriptor: `Higher saturation undertone`, isTarget: false },
+      { hex: targetHex, descriptor: `${base.name} · Exact Match`, isTarget: true },
+      { hex: hslToHex(tH + step * 1.6, Math.max(8, tS - step * 0.45), Math.min(90, tL + step * 0.7)), descriptor: 'Shifted lighter tone', isTarget: false },
+      { hex: hslToHex(tH - step * 1.7, Math.min(88, tS + step * 0.45), Math.max(12, tL - step * 0.65)), descriptor: 'Shifted deeper tone', isTarget: false },
+      { hex: hslToHex(tH + step * 0.95, Math.min(88, tS + step * 0.85), Math.max(12, tL - step * 0.45)), descriptor: 'Altered hue tint', isTarget: false },
     ];
     const shuffled = fisherYatesShuffle(candidateSpecs);
     const correctIndex = shuffled.findIndex((c) => c.isTarget);
@@ -389,7 +569,7 @@ function buildColourPrecisionRounds(totalRounds = 4, difficulty: ChallengeDiffic
   });
 }
 
-// ==================== 6x6 MEMORY DECK BUILDER (18 PAIRS) ====================
+// ==================== 4x5 MEMORY DECK BUILDER (10 PAIRS = 20 CARDS) ====================
 
 interface MemoryDeckCard {
   index: number;
@@ -407,29 +587,24 @@ const MEMORY_PAIR_CONCEPTS: Array<{
   imageUrl: string;
   toneHex: string;
 }> = [
-  { pairId: 'crimson-anarkali', label: 'Crimson Anarkali', subtitle: 'Zari Mulberry Silk', imageUrl: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg', toneHex: '#8C1D2F' },
-  { pairId: 'emerald-lehenga', label: 'Emerald Lehenga', subtitle: 'Handloom Matka Silk', imageUrl: '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg', toneHex: '#0F5132' },
-  { pairId: 'obsidian-midi', label: 'Obsidian Midi', subtitle: 'Triacetate Crepe', imageUrl: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg', toneHex: '#141413' },
-  { pairId: 'ivory-bandhgala', label: 'Ivory Bandhgala', subtitle: 'Tussar Raw Silk', imageUrl: '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg', toneHex: '#EAE4D7' },
-  { pairId: 'cobalt-gown', label: 'Cobalt Saree Gown', subtitle: 'Crepe-Back Satin', imageUrl: '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg', toneHex: '#1E3A8A' },
-  { pairId: 'mens-editorial', label: 'Savile Silhouette', subtitle: 'Tailored Menswear', imageUrl: '/src/assets/images/hero_mens_editorial_1796642621215.jpg', toneHex: '#2C2E33' },
-  { pairId: 'boy-atelier', label: 'Structured Lapel', subtitle: 'Architectural Cut', imageUrl: '/src/assets/images/style_boy_mens_editorial_1796642620556.jpg', toneHex: '#3B3A36' },
-  { pairId: 'girl-couture', label: 'Noir Drapery', subtitle: 'Womens Editorial', imageUrl: '/src/assets/images/style_girl_womens_editorial_1796642619911.jpg', toneHex: '#1F1D20' },
-  { pairId: 'instant-edit', label: 'Ready Couture', subtitle: 'Signature Capsule', imageUrl: '/src/assets/images/womens_instant_order_1796642621650.jpg', toneHex: '#5C4033' },
-  { pairId: 'stitch-atelier', label: 'Bespoke Pattern', subtitle: 'Master Draping', imageUrl: '/src/assets/images/womens_stitch_atelier_1796642623268.jpg', toneHex: '#6E1423' },
-  { pairId: 'couture-craft', label: 'Hand Zardozi', subtitle: 'Atelier Detail', imageUrl: '/src/assets/images/stitch_service_couture_1796642622465.jpg', toneHex: '#9A7B3E' },
-  { pairId: 'house-archive', label: 'House Archive', subtitle: 'Heritage Lookbook', imageUrl: '/src/assets/images/hero_zenkart_atelier_1796290087456.jpg', toneHex: '#262523' },
-  { pairId: 'motif-selvedge', label: 'Shuttle Selvedge', subtitle: 'Weave Mark I', imageUrl: '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg', toneHex: '#D8CEBE' },
-  { pairId: 'motif-bias', label: '45° Bias Cut', subtitle: 'Fluid Seam II', imageUrl: '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg', toneHex: '#2B4C7E' },
-  { pairId: 'motif-pleat', label: 'Sunray Knife Pleat', subtitle: 'Form Study III', imageUrl: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg', toneHex: '#34363C' },
-  { pairId: 'motif-zari', label: 'Antique Metallic', subtitle: 'Border Motif IV', imageUrl: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg', toneHex: '#7A1C2A' },
-  { pairId: 'motif-kalis', label: 'Sixteen Kalis', subtitle: 'Flare Ratio V', imageUrl: '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg', toneHex: '#184A35' },
-  { pairId: 'motif-collar', label: 'Mandarin Stand', subtitle: 'Collar Block VI', imageUrl: '/src/assets/images/hero_mens_editorial_1796642621215.jpg', toneHex: '#464440' },
+  { pairId: 'taj-mahal', label: 'Taj Mahal', subtitle: 'Agra, India', imageUrl: '/challenge-art/taj-mahal.svg', toneHex: '#9A5B25' },
+  { pairId: 'solar-system', label: 'Solar System', subtitle: 'Space & Planets', imageUrl: '/challenge-art/solar-system.svg', toneHex: '#1D264D' },
+  { pairId: 'world-compass', label: 'World Compass', subtitle: 'Global Geography', imageUrl: '/challenge-art/world-compass.svg', toneHex: '#2B4C7E' },
+  { pairId: 'himalaya-peaks', label: 'Himalayas', subtitle: 'Mountain Range', imageUrl: '/challenge-art/himalaya-peaks.svg', toneHex: '#023E8A' },
+  { pairId: 'eiffel-paris', label: 'Eiffel Tower', subtitle: 'Paris, France', imageUrl: '/challenge-art/eiffel-paris.svg', toneHex: '#5A189A' },
+  { pairId: 'wildlife-tiger', label: 'Bengal Tiger', subtitle: 'Indian Wildlife', imageUrl: '/challenge-art/wildlife-tiger.svg', toneHex: '#B45309' },
+  { pairId: 'science-atom', label: 'Atomic Model', subtitle: 'Physics & Science', imageUrl: '/challenge-art/science-atom.svg', toneHex: '#0F766E' },
+  { pairId: 'olympic-torch', label: 'Olympic Torch', subtitle: 'World Sports', imageUrl: '/challenge-art/olympic-torch.svg', toneHex: '#1E293B' },
+  { pairId: 'world-flags', label: 'World Flags', subtitle: 'Nations & Emblems', imageUrl: '/challenge-art/world-flags.svg', toneHex: '#1E3A8A' },
+  { pairId: 'culinary-spices', label: 'Spice Heritage', subtitle: 'Food & Culture', imageUrl: '/challenge-art/culinary-spices.svg', toneHex: '#78350F' },
+  { pairId: 'cinema-reel', label: 'World Cinema', subtitle: 'Movies & Arts', imageUrl: '/challenge-art/cinema-reel.svg', toneHex: '#27272A' },
+  { pairId: 'currency-vault', label: 'Global Currencies', subtitle: 'Finance & Trade', imageUrl: '/challenge-art/currency-vault.svg', toneHex: '#064E3B' },
 ];
 
-function buildMemoryDeck6x6(): MemoryDeckCard[] {
+function buildMemoryDeck4x5(): MemoryDeckCard[] {
+  const chosen = fisherYatesShuffle(MEMORY_PAIR_CONCEPTS).slice(0, 10);
   const paired: Array<Omit<MemoryDeckCard, 'index'>> = [];
-  for (const item of MEMORY_PAIR_CONCEPTS.slice(0, 18)) {
+  for (const item of chosen) {
     paired.push({ ...item });
     paired.push({ ...item });
   }
@@ -440,9 +615,110 @@ function buildMemoryDeck6x6(): MemoryDeckCard[] {
   }));
 }
 
-// ==================== 5x5 SOLVABLE SLIDING PUZZLE GENERATOR ====================
+// ==================== WORLD KNOWLEDGE MATCH ROUNDS (coreType: style_opinion) ====================
 
-export function isSlidingBoardSolved(board: number[], gridSize = 5): boolean {
+interface KnowledgeMatchRound {
+  roundId: string;
+  scenarioPrompt: string;
+  followUpQuestion: string;
+  correctOptionId: string;
+  options: StylePairingOption[];
+}
+
+const KNOWLEDGE_MATCH_BANK: KnowledgeMatchRound[] = [
+  {
+    roundId: 'monument-agra',
+    scenarioPrompt: 'Round: Identify the UNESCO white-marble monument located on the southern bank of the Yamuna River in Agra, India.',
+    followUpQuestion: 'Which region/fact connects with this monument?',
+    correctOptionId: 'taj-mahal',
+    options: [
+      { id: 'taj-mahal', title: 'Taj Mahal', subtitle: 'Commissioned in 1632, Agra', fabricNote: 'Monument · India', imageUrl: '/challenge-art/taj-mahal.svg' },
+      { id: 'eiffel-paris', title: 'Eiffel Tower', subtitle: 'Champ de Mars, Paris', fabricNote: 'Monument · France', imageUrl: '/challenge-art/eiffel-paris.svg' },
+      { id: 'himalaya-peaks', title: 'Himalayan Range', subtitle: 'Northern Mountain Barrier', fabricNote: 'Geography · Asia', imageUrl: '/challenge-art/himalaya-peaks.svg' },
+    ],
+  },
+  {
+    roundId: 'space-rings',
+    scenarioPrompt: 'Round: Select the visual illustrating the planetary system containing Saturn, Mars, Jupiter, and Earth orbiting the Sun.',
+    followUpQuestion: 'Verify the Astronomy card above.',
+    correctOptionId: 'solar-system',
+    options: [
+      { id: 'solar-system', title: 'The Solar System', subtitle: 'Eight planets orbiting the Sun', fabricNote: 'Space & Astronomy', imageUrl: '/challenge-art/solar-system.svg' },
+      { id: 'science-atom', title: 'Atomic Structure', subtitle: 'Protons, neutrons & electron orbits', fabricNote: 'Physics & Chemistry', imageUrl: '/challenge-art/science-atom.svg' },
+      { id: 'world-compass', title: 'Global Navigation', subtitle: 'Cardinal points N, S, E, W', fabricNote: 'Geography & Maps', imageUrl: '/challenge-art/world-compass.svg' },
+    ],
+  },
+  {
+    roundId: 'india-national-animal',
+    scenarioPrompt: 'Round: Match India’s National Animal, protected under Project Tiger across reserves like Jim Corbett and Ranthambore.',
+    followUpQuestion: 'Select the matching Wildlife card.',
+    correctOptionId: 'wildlife-tiger',
+    options: [
+      { id: 'wildlife-tiger', title: 'Royal Bengal Tiger', subtitle: 'Panthera tigris tigris', fabricNote: 'Wildlife Conservation', imageUrl: '/challenge-art/wildlife-tiger.svg' },
+      { id: 'culinary-spices', title: 'Aromatic Spices', subtitle: 'Saffron, star anise & cardamom', fabricNote: 'Food & Culture', imageUrl: '/challenge-art/culinary-spices.svg' },
+      { id: 'olympic-torch', title: 'Olympic Flame', subtitle: 'Five-ring international games', fabricNote: 'Global Sports', imageUrl: '/challenge-art/olympic-torch.svg' },
+    ],
+  },
+  {
+    roundId: 'currency-japan-euro',
+    scenarioPrompt: 'Round: Identify the card representing official global currencies including the Indian Rupee (₹), Euro (€), Dollar ($), and Japanese Yen (¥).',
+    followUpQuestion: 'Select the matching Finance & Trade card.',
+    correctOptionId: 'currency-vault',
+    options: [
+      { id: 'currency-vault', title: 'World Currencies', subtitle: 'INR, EUR, USD, JPY crests', fabricNote: 'Currencies & Trade', imageUrl: '/challenge-art/currency-vault.svg' },
+      { id: 'world-flags', title: 'National Flags', subtitle: 'Japan, India, France & Brazil', fabricNote: 'Countries & Flags', imageUrl: '/challenge-art/world-flags.svg' },
+      { id: 'cinema-reel', title: 'Motion Pictures', subtitle: 'Classic 35mm cinema archive', fabricNote: 'Movies & Arts', imageUrl: '/challenge-art/cinema-reel.svg' },
+    ],
+  },
+  {
+    roundId: 'france-landmark',
+    scenarioPrompt: 'Round: Pick the landmark engineered by Gustave Eiffel in 1889 overlooking the Seine River in Paris.',
+    followUpQuestion: 'Select the matching World Monument card.',
+    correctOptionId: 'eiffel-paris',
+    options: [
+      { id: 'eiffel-paris', title: 'Eiffel Tower', subtitle: '330m wrought-iron lattice tower', fabricNote: 'Paris · France', imageUrl: '/challenge-art/eiffel-paris.svg' },
+      { id: 'taj-mahal', title: 'Taj Mahal', subtitle: 'Ivory-white marble mausoleum', fabricNote: 'Agra · India', imageUrl: '/challenge-art/taj-mahal.svg' },
+      { id: 'world-compass', title: 'Cartography Compass', subtitle: 'Meridians and latitudes', fabricNote: 'World Geography', imageUrl: '/challenge-art/world-compass.svg' },
+    ],
+  },
+  {
+    roundId: 'sports-five-rings',
+    scenarioPrompt: 'Round: Match the international athletic symbol featuring five interlocking rings representing the inhabited continents.',
+    followUpQuestion: 'Select the matching Sports card.',
+    correctOptionId: 'olympic-torch',
+    options: [
+      { id: 'olympic-torch', title: 'Olympic Games', subtitle: 'Summer & Winter Championships', fabricNote: 'Sports & Athletics', imageUrl: '/challenge-art/olympic-torch.svg' },
+      { id: 'cinema-reel', title: 'Academy Cinema', subtitle: 'Global filmmaking heritage', fabricNote: 'Movies & Culture', imageUrl: '/challenge-art/cinema-reel.svg' },
+      { id: 'science-atom', title: 'Particle Physics', subtitle: 'Subatomic orbital motion', fabricNote: 'Science & Tech', imageUrl: '/challenge-art/science-atom.svg' },
+    ],
+  },
+  {
+    roundId: 'flags-tricolor-sun',
+    scenarioPrompt: 'Round: Select the graphic featuring the flags of Japan, India, France, Brazil, and Switzerland.',
+    followUpQuestion: 'Select the matching World Flags card.',
+    correctOptionId: 'world-flags',
+    options: [
+      { id: 'world-flags', title: 'Flags of Nations', subtitle: 'Emblems of sovereign countries', fabricNote: 'Flags & Capitals', imageUrl: '/challenge-art/world-flags.svg' },
+      { id: 'currency-vault', title: 'Exchange Reserve', subtitle: 'Global currency symbols', fabricNote: 'Economics', imageUrl: '/challenge-art/currency-vault.svg' },
+      { id: 'culinary-spices', title: 'Spice Route', subtitle: 'Traditional herbs & spices', fabricNote: 'Culinary Heritage', imageUrl: '/challenge-art/culinary-spices.svg' },
+    ],
+  },
+  {
+    roundId: 'cinema-movies',
+    scenarioPrompt: 'Round: Match the card depicting classic film projection reels used in world cinema.',
+    followUpQuestion: 'Select the matching Movies card.',
+    correctOptionId: 'cinema-reel',
+    options: [
+      { id: 'cinema-reel', title: 'World Cinema', subtitle: 'Film reels & theater spotlight', fabricNote: 'Movies & Culture', imageUrl: '/challenge-art/cinema-reel.svg' },
+      { id: 'himalaya-peaks', title: 'Alpine Peaks', subtitle: 'Highest mountains on Earth', fabricNote: 'Geography', imageUrl: '/challenge-art/himalaya-peaks.svg' },
+      { id: 'wildlife-tiger', title: 'Tiger Reserve', subtitle: 'Protected forest habitat', fabricNote: 'Wildlife', imageUrl: '/challenge-art/wildlife-tiger.svg' },
+    ],
+  },
+];
+
+// ==================== 4x4 SOLVABLE SLIDING PUZZLE GENERATOR ====================
+
+export function isSlidingBoardSolved(board: number[], gridSize = 4): boolean {
   const total = gridSize * gridSize;
   if (!Array.isArray(board) || board.length !== total) return false;
   for (let i = 0; i < total; i++) {
@@ -451,7 +727,7 @@ export function isSlidingBoardSolved(board: number[], gridSize = 5): boolean {
   return true;
 }
 
-export function isSlidingBoardSolvable(board: number[], gridSize = 5): boolean {
+export function isSlidingBoardSolvable(board: number[], gridSize = 4): boolean {
   const total = gridSize * gridSize;
   const blankVal = total - 1;
   let inversions = 0;
@@ -462,22 +738,23 @@ export function isSlidingBoardSolvable(board: number[], gridSize = 5): boolean {
       if (board[i] > board[j]) inversions++;
     }
   }
-  // For odd grid sizes (e.g. 5x5), a state is solvable iff inversion count is even
   if (gridSize % 2 === 1) {
     return inversions % 2 === 0;
   }
   const blankIdx = board.indexOf(blankVal);
   const blankRowFromBottom = gridSize - Math.floor(blankIdx / gridSize);
+  // For even grid sizes (e.g. 4x4): solvable iff (inversions + blankRowFromBottom) is odd
   return (inversions + blankRowFromBottom) % 2 === 1;
 }
 
-function generateSolvable5x5Board(difficulty: ChallengeDifficulty = 'expert'): number[] {
-  const gridSize = 5;
+function generateSolvable4x4Board(): number[] {
+  const gridSize = 4;
   const total = gridSize * gridSize;
   const board = Array.from({ length: total }, (_, i) => i);
   let blankIdx = total - 1;
   let prevBlankIdx = -1;
-  const scrambleSteps = difficulty === 'standard' ? 42 : difficulty === 'advanced' ? 70 : 105;
+  // 34 genuine random non-backtracking moves => fair Medium ~60–75s solve time
+  const scrambleSteps = 34;
 
   for (let step = 0; step < scrambleSteps; step++) {
     const r = Math.floor(blankIdx / gridSize);
@@ -496,16 +773,18 @@ function generateSolvable5x5Board(difficulty: ChallengeDifficulty = 'expert'): n
     blankIdx = chosen;
   }
 
-  // Ensure nontrivial displacement and strict solvability
-  if (isSlidingBoardSolved(board, gridSize) || !isSlidingBoardSolvable(board, gridSize)) {
-    return generateSolvable5x5Board(difficulty);
+  // Ensure non-trivial displacement (at least 6 tiles displaced) and strict solvability
+  const displaced = board.filter((v, idx) => v !== idx).length;
+  if (displaced < 6 || isSlidingBoardSolved(board, gridSize) || !isSlidingBoardSolvable(board, gridSize)) {
+    return generateSolvable4x4Board();
   }
   return board;
 }
 
-export function replaySlidingPuzzleMoves(initialBoard: number[], moves: number[], gridSize = 5): {
+export function replaySlidingPuzzleMoves(initialBoard: number[], moves: number[], gridSize = 4): {
   valid: boolean;
   solved: boolean;
+  finalBoard?: number[];
   reason?: string;
 } {
   const total = gridSize * gridSize;
@@ -515,7 +794,7 @@ export function replaySlidingPuzzleMoves(initialBoard: number[], moves: number[]
   }
   const board = [...initialBoard];
   let blankIdx = board.indexOf(blankVal);
-  if (blankIdx < 0) return { valid: false, solved: false, reason: 'Missing blank tile slot.' };
+  if (blankIdx < 0) return { valid: false, solved: false, reason: 'Missing open puzzle slot.' };
 
   for (let i = 0; i < moves.length; i++) {
     const tilePos = Number(moves[i]);
@@ -535,7 +814,7 @@ export function replaySlidingPuzzleMoves(initialBoard: number[], moves: number[]
   }
 
   const solved = isSlidingBoardSolved(board, gridSize);
-  return { valid: true, solved };
+  return { valid: true, solved, finalBoard: board };
 }
 
 // ==================== REFERRAL HELPERS ====================
@@ -593,7 +872,8 @@ export interface ChallengeInstanceRow {
   id: number;
   instance_id: string;
   session_key: string;
-  product_id: number;
+  product_id?: number;
+  tailor_design_id?: number;
   task_id: number;
   core_type: CoreChallengeType;
   difficulty: ChallengeDifficulty;
@@ -603,6 +883,8 @@ export interface ChallengeInstanceRow {
   attempts_used: number;
   max_attempts: number;
   time_limit_sec: number;
+  min_completion_sec: number;
+  completion_duration_sec: number | null;
   started_at: string | null;
   completed_at: string | null;
   ai_generated: number;
@@ -611,26 +893,28 @@ export interface ChallengeInstanceRow {
 export function getDefaultDifficultyAndTiming(coreType: CoreChallengeType, cfg: TaskGameConfig): {
   difficulty: ChallengeDifficulty;
   estimatedTimeSec: number;
+  minCompletionSec: number;
   timeLimitSec: number;
   maxAttempts: number;
 } {
-  const difficulty: ChallengeDifficulty =
-    cfg.difficulty === 'standard' || cfg.difficulty === 'expert' ? cfg.difficulty : 'advanced';
-  const defaults: Record<CoreChallengeType, { est: number; limit: number; attempts: number }> = {
-    word_intelligence: { est: 60, limit: 120, attempts: 4 },
-    memory_intelligence: { est: 140, limit: 240, attempts: 1 },
-    image_reconstruction: { est: 150, limit: 300, attempts: 1 },
-    fashion_intelligence: { est: 45, limit: 90, attempts: 2 },
-    number_intelligence: { est: 60, limit: 120, attempts: 3 },
-    colour_precision: { est: 55, limit: 120, attempts: 3 },
-    social_share: { est: 90, limit: 0, attempts: 3 },
-    style_opinion: { est: 50, limit: 0, attempts: 3 },
-    referral_challenge: { est: 120, limit: 0, attempts: 10 },
+  // Enforce Medium difficulty across all challenges
+  const difficulty: ChallengeDifficulty = 'medium';
+  const defaults: Record<CoreChallengeType, { est: number; minSec: number; limit: number; attempts: number }> = {
+    word_intelligence: { est: 65, minSec: 14, limit: 240, attempts: 6 },
+    memory_intelligence: { est: 70, minSec: 18, limit: 240, attempts: 1 },
+    image_reconstruction: { est: 70, minSec: 15, limit: 270, attempts: 1 },
+    fashion_intelligence: { est: 65, minSec: 15, limit: 240, attempts: 5 },
+    number_intelligence: { est: 65, minSec: 15, limit: 240, attempts: 5 },
+    colour_precision: { est: 65, minSec: 12, limit: 210, attempts: 4 },
+    social_share: { est: 70, minSec: 8, limit: 0, attempts: 3 },
+    style_opinion: { est: 65, minSec: 12, limit: 240, attempts: 5 },
+    referral_challenge: { est: 70, minSec: 5, limit: 0, attempts: 10 },
   };
   const d = defaults[coreType];
   return {
     difficulty,
-    estimatedTimeSec: cfg.estimatedTimeSec && cfg.estimatedTimeSec > 0 ? Number(cfg.estimatedTimeSec) : d.est,
+    estimatedTimeSec: cfg.estimatedTimeSec && cfg.estimatedTimeSec >= 55 && cfg.estimatedTimeSec <= 85 ? Number(cfg.estimatedTimeSec) : d.est,
+    minCompletionSec: cfg.minCompletionSec && cfg.minCompletionSec >= 5 ? Number(cfg.minCompletionSec) : d.minSec,
     timeLimitSec: cfg.timeLimitSec !== undefined && cfg.timeLimitSec >= 0 ? Number(cfg.timeLimitSec) : d.limit,
     maxAttempts: cfg.maxAttempts && cfg.maxAttempts > 0 ? Number(cfg.maxAttempts) : d.attempts,
   };
@@ -641,11 +925,18 @@ export function getOrCreateChallengeInstance(params: {
   sessionKey: string;
   productRow: Record<string, unknown>;
   primaryImageUrl: string;
+  targetType?: 'product' | 'tailor_design';
 }): ChallengeInstanceRow {
-  const productId = Number(params.productRow.id);
+  const targetType = params.targetType === 'tailor_design' ? 'tailor_design' : 'product';
+  const entityId = Number(params.productRow.id);
+  const instanceTable =
+    targetType === 'tailor_design' ? 'tailor_design_challenge_instances' : 'session_challenge_instances';
+  const idColumn = targetType === 'tailor_design' ? 'tailor_design_id' : 'product_id';
+  const referralScopeId = targetType === 'tailor_design' ? -entityId : entityId;
+
   const existing = db
-    .prepare(`SELECT * FROM session_challenge_instances WHERE session_key = ? AND product_id = ? AND task_id = ?`)
-    .get(params.sessionKey, productId, params.task.id) as ChallengeInstanceRow | undefined;
+    .prepare(`SELECT * FROM ${instanceTable} WHERE session_key = ? AND ${idColumn} = ? AND task_id = ?`)
+    .get(params.sessionKey, entityId, params.task.id) as ChallengeInstanceRow | undefined;
 
   if (existing) {
     return existing;
@@ -662,43 +953,65 @@ export function getOrCreateChallengeInstance(params: {
 
   if (coreType === 'word_intelligence') {
     const rawAdminAnswer = String(cfg.answer || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
-    // Pick session-unique word from curated bank if admin wants varied words, or use admin-specified word when customized
-    const picked =
-      rawAdminAnswer.length >= 7 && rawAdminAnswer.length <= 12 && !WORD_BANK.some((w) => w.word === rawAdminAnswer)
-        ? {
-            word: rawAdminAnswer,
-            hint: cfg.hint || 'Decode this curated ZENZE fashion term.',
-            categoryClue: cfg.categoryClue || 'Atelier Vocabulary',
-          }
-        : WORD_BANK[crypto.randomInt(0, WORD_BANK.length)];
+    const customAllowed =
+      rawAdminAnswer.length >= 6 &&
+      rawAdminAnswer.length <= 12 &&
+      !containsForbiddenFashionTopic(rawAdminAnswer) &&
+      !containsForbiddenFashionTopic(cfg.hint || '') &&
+      !WORD_BANK.some((w) => w.word === rawAdminAnswer);
 
-    const scrambledLetters = scrambleDistinctWord(picked.word);
+    const bankPool = fisherYatesShuffle(WORD_BANK);
+    const selectedEntries: WordEntry[] = customAllowed
+      ? [
+          {
+            word: rawAdminAnswer,
+            hint: cfg.hint || 'Unscramble this general knowledge term.',
+            categoryClue: cfg.categoryClue || 'General Knowledge',
+          },
+          ...bankPool.filter((w) => w.word !== rawAdminAnswer).slice(0, 3),
+        ]
+      : bankPool.slice(0, 4);
+
+    const rounds = selectedEntries.map((entry, idx) => {
+      const scrambledLetters = scrambleDistinctWord(entry.word);
+      return {
+        roundNumber: idx + 1,
+        answer: entry.word,
+        scrambledLetters,
+        scrambledWord: scrambledLetters.join(''),
+        wordLength: entry.word.length,
+        categoryLabel: entry.categoryClue,
+        hint: entry.hint,
+        firstLastHint: `Starts with "${entry.word[0]}" and ends with "${entry.word[entry.word.length - 1]}" (${entry.word.length} letters).`,
+      };
+    });
+
+    const first = rounds[0];
     publicConfig = {
-      scrambledLetters,
-      scrambledWord: scrambledLetters.join(''),
-      wordLength: picked.word.length,
-      categoryLabel: picked.categoryClue,
-      hint: picked.hint,
+      currentStep: 1,
+      totalSteps: rounds.length,
+      scrambledLetters: first.scrambledLetters,
+      scrambledWord: first.scrambledWord,
+      wordLength: first.wordLength,
+      categoryLabel: first.categoryLabel,
+      hint: first.hint,
       hintsRevealed: [],
     };
-    solution = {
-      answer: picked.word,
-      hint: picked.hint,
-      firstLastHint: `Starts with "${picked.word[0]}" and ends with "${picked.word[picked.word.length - 1]}" (${picked.word.length} letters).`,
-    };
+    solution = { rounds };
+    runtimeState = { currentRound: 1, solvedWords: [], hintsByRound: {} };
   } else if (coreType === 'memory_intelligence') {
-    const maxMoves = Math.max(36, Number(cfg.maxMoves || 56));
-    const deck = buildMemoryDeck6x6();
+    const maxMoves = Math.max(24, Number(cfg.maxMoves || 30));
+    const deck = buildMemoryDeck4x5();
     publicConfig = {
-      gridSize: 6,
-      totalCards: 36,
-      totalPairs: 18,
+      gridSize: 5,
+      totalCards: 20,
+      totalPairs: 10,
       maxMoves,
       movesUsed: 0,
       matchedPairs: 0,
       matchedCards: [],
     };
-    solution = { deck, maxMoves };
+    solution = { deck, maxMoves, totalPairs: 10 };
     runtimeState = {
       movesUsed: 0,
       matchedPairIds: [],
@@ -706,81 +1019,119 @@ export function getOrCreateChallengeInstance(params: {
       openIndices: [],
     };
   } else if (coreType === 'image_reconstruction') {
-    const maxMoves = Math.max(80, Number(cfg.maxMoves || 220));
-    const pool = [
-      cfg.imageUrl,
-      params.primaryImageUrl,
-      ...APPROVED_FASHION_IMAGES,
-    ].filter((u): u is string => Boolean(u && (u.startsWith('/src/assets/') || u.startsWith('/uploads/'))));
-    const chosenImg = pool.length > 0 ? pool[crypto.randomInt(0, Math.min(pool.length, 6))] : APPROVED_FASHION_IMAGES[0];
-    const initialBoard = generateSolvable5x5Board(timing.difficulty);
+    const maxMoves = Math.max(80, Number(cfg.maxMoves || 140));
+    const safeCfgImg =
+      typeof cfg.imageUrl === 'string' && cfg.imageUrl.startsWith('/challenge-art/') ? cfg.imageUrl : null;
+    const chosenImg = safeCfgImg || APPROVED_PUZZLE_FRAMES[crypto.randomInt(0, APPROVED_PUZZLE_FRAMES.length)];
+    const initialBoard = generateSolvable4x4Board();
     publicConfig = {
-      gridSize: 5,
+      gridSize: 4,
       initialBoard,
+      currentBoard: initialBoard,
+      movesHistory: [],
       imageUrl: chosenImg,
       maxMoves,
     };
     solution = {
-      gridSize: 5,
+      gridSize: 4,
       initialBoard,
       maxMoves,
+    };
+    runtimeState = {
+      currentBoard: initialBoard,
+      movesHistory: [],
     };
   } else if (coreType === 'fashion_intelligence') {
     const hasCustomQuestion =
       Boolean(cfg.question && Array.isArray(cfg.options) && cfg.options.length >= 2) &&
-      !FASHION_QUIZ_BANK.some((q) => q.question === cfg.question);
-    const chosen = hasCustomQuestion
-      ? {
-          question: String(cfg.question),
-          options: cfg.options!.map(String),
-          correctIndex: Number(cfg.correctOptionIndex ?? 0),
-          categoryLabel: cfg.categoryLabel || 'Maison Craft',
-          hint: cfg.hint || 'Consider textile behaviour and atelier structure.',
-        }
-      : FASHION_QUIZ_BANK[crypto.randomInt(0, FASHION_QUIZ_BANK.length)];
+      !containsForbiddenFashionTopic(cfg.question || '') &&
+      !cfg.options!.some((o) => containsForbiddenFashionTopic(o));
 
-    const indexed = chosen.options.map((text, idx) => ({
-      text,
-      isCorrect: idx === Math.max(0, Math.min(chosen.options.length - 1, chosen.correctIndex)),
-    }));
-    const shuffledOptions = fisherYatesShuffle(indexed);
-    const shuffledCorrectIdx = shuffledOptions.findIndex((o) => o.isCorrect);
+    const bankPool = fisherYatesShuffle(GK_QUIZ_BANK);
+    const rawSelection: GkQuizEntry[] = hasCustomQuestion
+      ? [
+          {
+            question: String(cfg.question),
+            options: cfg.options!.map(String),
+            correctIndex: Number(cfg.correctOptionIndex ?? 0),
+            categoryLabel: cfg.categoryLabel || 'General Knowledge',
+            hint: cfg.hint || 'Think logically using everyday general knowledge.',
+          },
+          ...bankPool.filter((q) => q.question !== cfg.question).slice(0, 4),
+        ]
+      : bankPool.slice(0, 5);
 
+    const rounds = rawSelection.map((chosen, qIdx) => {
+      const indexed = chosen.options.map((text, idx) => ({
+        text,
+        isCorrect: idx === Math.max(0, Math.min(chosen.options.length - 1, chosen.correctIndex)),
+      }));
+      const shuffledOptions = fisherYatesShuffle(indexed);
+      return {
+        roundNumber: qIdx + 1,
+        question: chosen.question,
+        options: shuffledOptions.map((o) => o.text),
+        correctOptionIndex: shuffledOptions.findIndex((o) => o.isCorrect),
+        categoryLabel: chosen.categoryLabel,
+        hint: chosen.hint,
+      };
+    });
+
+    const first = rounds[0];
     publicConfig = {
-      question: chosen.question,
-      options: shuffledOptions.map((o) => o.text),
-      categoryLabel: chosen.categoryLabel,
-      hint: chosen.hint,
+      currentStep: 1,
+      totalSteps: rounds.length,
+      question: first.question,
+      options: first.options,
+      categoryLabel: first.categoryLabel,
+      hint: first.hint,
+      hintsRevealed: [],
     };
-    solution = {
-      correctOptionIndex: shuffledCorrectIdx,
-    };
+    solution = { rounds };
+    runtimeState = { currentRound: 1, solvedRounds: [], hintsByRound: {} };
   } else if (coreType === 'number_intelligence') {
     const hasCustomNumeric =
-      Boolean(cfg.puzzlePrompt && cfg.answer && Array.isArray(cfg.sequence) && cfg.sequence.length >= 3) &&
-      !NUMBER_PUZZLE_BANK.some((n) => n.prompt === cfg.puzzlePrompt && String(n.answer) === String(cfg.answer));
-    const chosen = hasCustomNumeric
-      ? {
-          prompt: String(cfg.puzzlePrompt),
-          sequence: cfg.sequence!,
-          answer: Number(cfg.answer),
-          hint: cfg.hint || 'Analyse ratio and difference jumps across consecutive terms.',
-          unitLabel: cfg.unitLabel || 'Exact Value',
-        }
-      : NUMBER_PUZZLE_BANK[crypto.randomInt(0, NUMBER_PUZZLE_BANK.length)];
+      Boolean(cfg.puzzlePrompt && cfg.answer && Array.isArray(cfg.sequence) && cfg.sequence.length >= 2) &&
+      !containsForbiddenFashionTopic(cfg.puzzlePrompt || '');
 
+    const bankPool = fisherYatesShuffle(NUMBER_PUZZLE_BANK);
+    const selectedEntries: NumberPuzzleEntry[] = hasCustomNumeric
+      ? [
+          {
+            prompt: String(cfg.puzzlePrompt),
+            sequence: cfg.sequence!,
+            answer: Number(cfg.answer),
+            hint: cfg.hint || 'Check consecutive differences or ratios carefully.',
+            unitLabel: cfg.unitLabel || 'Exact Value',
+          },
+          ...bankPool.slice(0, 2),
+        ]
+      : bankPool.slice(0, 3);
+
+    const rounds = selectedEntries.map((entry, idx) => ({
+      roundNumber: idx + 1,
+      puzzlePrompt: entry.prompt,
+      sequence: entry.sequence,
+      answer: entry.answer,
+      hint: entry.hint,
+      unitLabel: entry.unitLabel,
+    }));
+
+    const first = rounds[0];
     publicConfig = {
-      puzzlePrompt: chosen.prompt,
-      sequence: chosen.sequence,
-      hint: chosen.hint,
-      unitLabel: chosen.unitLabel,
+      currentStep: 1,
+      totalSteps: rounds.length,
+      puzzlePrompt: first.puzzlePrompt,
+      sequence: first.sequence,
+      hint: first.hint,
+      unitLabel: first.unitLabel,
+      hintsRevealed: [],
     };
-    solution = {
-      answer: chosen.answer,
-    };
+    solution = { rounds };
+    runtimeState = { currentRound: 1, solvedAnswers: [], hintsByRound: {} };
   } else if (coreType === 'colour_precision') {
-    const totalRounds = Math.max(3, Math.min(6, Number(cfg.colourRounds || 4)));
-    const rounds = buildColourPrecisionRounds(totalRounds, timing.difficulty);
+    const totalRounds = Math.max(5, Math.min(8, Number(cfg.colourRounds || 6)));
+    const rounds = buildColourPrecisionRounds(totalRounds);
     const first = rounds[0];
     publicConfig = {
       currentRound: 1,
@@ -789,90 +1140,75 @@ export function getOrCreateChallengeInstance(params: {
       targetDescriptor: first.targetDescriptor,
       roundSwatches: first.swatches,
     };
-    solution = {
-      rounds,
-    };
-    runtimeState = {
-      currentRound: 1,
-      completedRounds: [],
-    };
+    solution = { rounds };
+    runtimeState = { currentRound: 1, completedRounds: [] };
   } else if (coreType === 'social_share') {
     const slug = String(params.productRow.slug || '');
-    const name = String(params.productRow.name || 'ZENZE Couture');
+    const name = String(params.productRow.name || params.productRow.title || 'ZENZE Collection');
+    const targetUrlPath = targetType === 'tailor_design' ? '/stitch-my-dress' : `/product/${encodeURIComponent(slug)}`;
     publicConfig = {
       productTitle: name,
-      productUrl: `/product/${encodeURIComponent(slug)}`,
-      productImageUrl: params.primaryImageUrl || APPROVED_FASHION_IMAGES[0],
+      productUrl: targetUrlPath,
+      productImageUrl: params.primaryImageUrl || APPROVED_CHALLENGE_ART[0],
       accountHandle: cfg.accountHandle || '@zenze.fashion',
       targetUrl: cfg.targetUrl || 'https://instagram.com/zenze.fashion',
       shareCaption:
         cfg.shareCaption ||
-        `Exploring "${name}" from ZENZE Atelier — minimal silhouettes crafted with intention. @zenze.fashion`,
+        `Check out "${name}" on ZENZE — ${cfg.accountHandle || '@zenze.fashion'}`,
       proofInstructions:
         cfg.proofInstructions ||
-        'Share this garment using the share actions above, then upload a clear screenshot for verification.',
+        'Share this product using the controls above, then upload a clear screenshot for verification.',
     };
   } else if (coreType === 'style_opinion') {
-    const defaultOptions: StylePairingOption[] = [
-      {
-        id: 'monochrome-silk',
-        title: 'Tone-on-Tone Charcoal Silk & Satin Edge',
-        subtitle: 'Architectural minimalism balancing matte crepe with deep sheen',
-        fabricNote: 'Matte suiting crepe paired with mulberry silk trim',
-        imageUrl: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg',
-      },
-      {
-        id: 'ivory-contrast',
-        title: 'Warm Ivory Tussar Layering & Horn Detail',
-        subtitle: 'Crisp high-contrast tailoring rooted in bandhgala geometry',
-        fabricNote: 'Handloom tussar raw silk with clean mandarin collar',
-        imageUrl: '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg',
-      },
-      {
-        id: 'crimson-accent',
-        title: 'Deep Wine Zari Border & Sculpted Cuff',
-        subtitle: 'Disciplined dark ground anchored by delicate metallic craft',
-        fabricNote: 'Fine zari threadwork framed along collar and hem',
-        imageUrl: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
-      },
-    ];
+    const pickedRounds = fisherYatesShuffle(KNOWLEDGE_MATCH_BANK).slice(0, 4).map((r, idx) => ({
+      roundNumber: idx + 1,
+      roundId: r.roundId,
+      scenarioPrompt: r.scenarioPrompt,
+      followUpQuestion: r.followUpQuestion,
+      correctOptionId: r.correctOptionId,
+      options: fisherYatesShuffle(r.options),
+    }));
+    const first = pickedRounds[0];
     publicConfig = {
-      scenarioPrompt:
-        cfg.scenarioPrompt ||
-        `When styling "${String(params.productRow.name || 'this ZENZE piece')}" for an evening gallery preview, which direction preserves refined balance?`,
-      pairingOptions:
-        Array.isArray(cfg.pairingOptions) && cfg.pairingOptions.length >= 2 ? cfg.pairingOptions : defaultOptions,
-      followUpQuestion: cfg.followUpQuestion || 'Briefly share what detail draws you to this pairing (optional).',
+      currentStep: 1,
+      totalSteps: pickedRounds.length,
+      scenarioPrompt: first.scenarioPrompt,
+      pairingOptions: first.options,
+      followUpQuestion: first.followUpQuestion,
     };
+    solution = { rounds: pickedRounds };
+    runtimeState = { currentRound: 1, matchedRoundIds: [] };
   } else if (coreType === 'referral_challenge') {
     const requiredQualifiedCount = Math.max(1, Number(cfg.requiredQualifiedReferrals || 1));
     const stats = getReferralProgressForSession({
       sessionKey: params.sessionKey,
-      productId,
+      productId: referralScopeId,
       taskId: params.task.id,
       requiredCount: requiredQualifiedCount,
     });
     const slug = String(params.productRow.slug || '');
+    const targetUrlBase =
+      targetType === 'tailor_design' ? '/stitch-my-dress' : `/product/${encodeURIComponent(slug)}`;
     publicConfig = {
       referralCode: stats.referralCode,
-      referralUrl: `/product/${encodeURIComponent(slug)}?ref=${encodeURIComponent(stats.referralCode)}`,
+      referralUrl: `${targetUrlBase}?ref=${encodeURIComponent(stats.referralCode)}`,
       requiredQualifiedCount,
       qualifiedCount: stats.qualifiedCount,
       visitCount: stats.visitCount,
       ruleDescription:
-        'Share your private invitation link with a friend. Completion unlocks automatically once a genuinely distinct guest visits via your link and signs up or engages on ZENZE.',
+        'Share your private invitation link with a friend. Completion unlocks automatically once a genuinely distinct guest visits via your link and signs up or engages.',
     };
   }
 
   db.prepare(
-    `INSERT OR IGNORE INTO session_challenge_instances (
-      instance_id, session_key, product_id, task_id, core_type, difficulty,
-      public_config_json, solution_json, runtime_state_json, attempts_used, max_attempts, time_limit_sec, ai_generated
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`
+    `INSERT OR IGNORE INTO ${instanceTable} (
+      instance_id, session_key, ${idColumn}, task_id, core_type, difficulty,
+      public_config_json, solution_json, runtime_state_json, attempts_used, max_attempts, time_limit_sec, min_completion_sec, ai_generated
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)`
   ).run(
     instanceId,
     params.sessionKey,
-    productId,
+    entityId,
     params.task.id,
     coreType,
     timing.difficulty,
@@ -880,12 +1216,13 @@ export function getOrCreateChallengeInstance(params: {
     JSON.stringify(solution),
     JSON.stringify(runtimeState),
     timing.maxAttempts,
-    timing.timeLimitSec
+    timing.timeLimitSec,
+    timing.minCompletionSec
   );
 
   return db
-    .prepare(`SELECT * FROM session_challenge_instances WHERE session_key = ? AND product_id = ? AND task_id = ?`)
-    .get(params.sessionKey, productId, params.task.id) as unknown as ChallengeInstanceRow;
+    .prepare(`SELECT * FROM ${instanceTable} WHERE session_key = ? AND ${idColumn} = ? AND task_id = ?`)
+    .get(params.sessionKey, entityId, params.task.id) as unknown as ChallengeInstanceRow;
 }
 
 export function refreshPublicConfigForInstance(params: {
@@ -913,10 +1250,105 @@ export function refreshPublicConfigForInstance(params: {
     sol = {};
   }
 
-  if (params.instance.core_type === 'memory_intelligence') {
+  if (params.instance.core_type === 'word_intelligence') {
+    const rounds = Array.isArray(sol.rounds)
+      ? (sol.rounds as Array<{
+          roundNumber: number;
+          scrambledLetters: string[];
+          scrambledWord: string;
+          wordLength: number;
+          categoryLabel: string;
+          hint: string;
+        }>)
+      : [];
+    if (rounds.length > 0) {
+      const curr = Math.max(1, Math.min(rounds.length, Number(runtime.currentRound || 1)));
+      const active = rounds[curr - 1];
+      const hintsByRound = (runtime.hintsByRound || {}) as Record<string, string[]>;
+      pub.currentStep = curr;
+      pub.totalSteps = rounds.length;
+      pub.scrambledLetters = active.scrambledLetters;
+      pub.scrambledWord = active.scrambledWord;
+      pub.wordLength = active.wordLength;
+      pub.categoryLabel = active.categoryLabel;
+      pub.hint = active.hint;
+      pub.hintsRevealed = Array.isArray(hintsByRound[String(curr)]) ? hintsByRound[String(curr)] : [];
+    }
+  } else if (params.instance.core_type === 'fashion_intelligence') {
+    const rounds = Array.isArray(sol.rounds)
+      ? (sol.rounds as Array<{
+          roundNumber: number;
+          question: string;
+          options: string[];
+          categoryLabel: string;
+          hint: string;
+        }>)
+      : [];
+    if (rounds.length > 0) {
+      const curr = Math.max(1, Math.min(rounds.length, Number(runtime.currentRound || 1)));
+      const active = rounds[curr - 1];
+      const hintsByRound = (runtime.hintsByRound || {}) as Record<string, string[]>;
+      pub.currentStep = curr;
+      pub.totalSteps = rounds.length;
+      pub.question = active.question;
+      pub.options = active.options;
+      pub.categoryLabel = active.categoryLabel;
+      pub.hint = active.hint;
+      pub.hintsRevealed = Array.isArray(hintsByRound[String(curr)]) ? hintsByRound[String(curr)] : [];
+    }
+  } else if (params.instance.core_type === 'number_intelligence') {
+    const rounds = Array.isArray(sol.rounds)
+      ? (sol.rounds as Array<{
+          roundNumber: number;
+          puzzlePrompt: string;
+          sequence: Array<number | string>;
+          hint: string;
+          unitLabel: string;
+        }>)
+      : [];
+    if (rounds.length > 0) {
+      const curr = Math.max(1, Math.min(rounds.length, Number(runtime.currentRound || 1)));
+      const active = rounds[curr - 1];
+      const hintsByRound = (runtime.hintsByRound || {}) as Record<string, string[]>;
+      pub.currentStep = curr;
+      pub.totalSteps = rounds.length;
+      pub.puzzlePrompt = active.puzzlePrompt;
+      pub.sequence = active.sequence;
+      pub.hint = active.hint;
+      pub.unitLabel = active.unitLabel;
+      pub.hintsRevealed = Array.isArray(hintsByRound[String(curr)]) ? hintsByRound[String(curr)] : [];
+    }
+  } else if (params.instance.core_type === 'image_reconstruction') {
+    if (Array.isArray(runtime.currentBoard) && runtime.currentBoard.length === 16) {
+      pub.currentBoard = runtime.currentBoard as number[];
+    }
+    if (Array.isArray(runtime.movesHistory)) {
+      pub.movesHistory = runtime.movesHistory as number[];
+    }
+  } else if (params.instance.core_type === 'style_opinion') {
+    const rounds = Array.isArray(sol.rounds)
+      ? (sol.rounds as Array<{
+          roundNumber: number;
+          scenarioPrompt: string;
+          followUpQuestion: string;
+          options: StylePairingOption[];
+        }>)
+      : [];
+    if (rounds.length > 0) {
+      const curr = Math.max(1, Math.min(rounds.length, Number(runtime.currentRound || 1)));
+      const active = rounds[curr - 1];
+      pub.currentStep = curr;
+      pub.totalSteps = rounds.length;
+      pub.scenarioPrompt = active.scenarioPrompt;
+      pub.pairingOptions = active.options;
+      pub.followUpQuestion = active.followUpQuestion;
+    }
+  } else if (params.instance.core_type === 'memory_intelligence') {
     const deck = Array.isArray(sol.deck) ? (sol.deck as MemoryDeckCard[]) : [];
     const matchedIndices = Array.isArray(runtime.matchedIndices) ? (runtime.matchedIndices as number[]) : [];
     const matchedSet = new Set(matchedIndices);
+    pub.totalCards = deck.length || 20;
+    pub.totalPairs = Number(sol.totalPairs || 10);
     pub.movesUsed = Number(runtime.movesUsed || 0);
     pub.matchedPairs = Array.isArray(runtime.matchedPairIds) ? (runtime.matchedPairIds as string[]).length : 0;
     pub.matchedCards = deck
@@ -942,9 +1374,13 @@ export function refreshPublicConfigForInstance(params: {
     }
   } else if (params.instance.core_type === 'referral_challenge') {
     const reqCnt = Math.max(1, Number(params.task.config.requiredQualifiedReferrals || pub.requiredQualifiedCount || 1));
+    const scopeId =
+      params.instance.tailor_design_id !== undefined && params.instance.tailor_design_id !== null
+        ? -Number(params.instance.tailor_design_id)
+        : Number(params.instance.product_id || 0);
     const stats = getReferralProgressForSession({
       sessionKey: params.instance.session_key,
-      productId: params.instance.product_id,
+      productId: scopeId,
       taskId: params.instance.task_id,
       requiredCount: reqCnt,
     });
@@ -969,7 +1405,6 @@ export function selectSixFromNineTasks(params: {
 }): number[] {
   if (params.activeTasks.length === 0) return [];
 
-  // Group active tasks by coreType
   const byCoreType = new Map<CoreChallengeType, TaskGameRecord[]>();
   for (const t of params.activeTasks) {
     const core = normalizeCoreChallengeType(t.taskType);
@@ -978,7 +1413,6 @@ export function selectSixFromNineTasks(params: {
     byCoreType.set(core, list);
   }
 
-  // Find types already seen recently by this session or user across other products so variety stays crisp
   const recentCoreTypes = new Set<string>();
   const recentRows = db
     .prepare(
@@ -1039,14 +1473,8 @@ export function computeGameAbandonmentAnalytics(): {
 
   for (const t of tasks) {
     const taskId = Number(t.id);
-    let cfg: TaskGameConfig = {};
-    try {
-      cfg = JSON.parse(String(t.config_json || '{}')) as TaskGameConfig;
-    } catch {
-      cfg = {};
-    }
     const coreType = normalizeCoreChallengeType(String(t.task_type) as TaskGameType);
-    const difficulty = cfg.difficulty === 'standard' || cfg.difficulty === 'expert' ? cfg.difficulty : 'advanced';
+    const difficulty: ChallengeDifficulty = 'medium';
 
     const subRows = db
       .prepare(`SELECT status, COUNT(*) AS cnt FROM customer_task_submissions WHERE task_id = ? GROUP BY status`)
@@ -1119,27 +1547,38 @@ export interface GeneratedChallengeCandidate {
   config: TaskGameConfig;
 }
 
-export function validateAndSanitizeChallengeCandidate(raw: Record<string, unknown>, targetType: CoreChallengeType, difficulty: ChallengeDifficulty): GeneratedChallengeCandidate | null {
+export function validateAndSanitizeChallengeCandidate(
+  raw: Record<string, unknown>,
+  targetType: CoreChallengeType,
+  _difficulty: ChallengeDifficulty = 'medium'
+): GeneratedChallengeCandidate | null {
+  const difficulty: ChallengeDifficulty = 'medium';
+  const combinedRawText = JSON.stringify(raw || {});
+  if (containsForbiddenFashionTopic(combinedRawText)) {
+    return null;
+  }
+
   if (targetType === 'word_intelligence') {
     const cleanWord = String(raw.answer || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
-    if (cleanWord.length < 7 || cleanWord.length > 12) return null;
+    if (cleanWord.length < 6 || cleanWord.length > 12) return null;
     const scrambled = scrambleDistinctWord(cleanWord).join('');
     return {
       title: String(raw.title || `Word Intelligence: ${cleanWord.slice(0, 3)}···`).trim(),
       kind: 'game',
       taskType: 'word_intelligence',
-      description: String(raw.description || 'Decode curated haute-couture textile vocabulary.'),
-      instructions: 'Tap letter tiles in sequence to reconstruct the original 7–12 letter fashion term.',
+      description: String(raw.description || 'Unscramble 4 general knowledge terms across geography, science, and culture.'),
+      instructions: 'Tap letter tiles in sequence to reconstruct all 4 general knowledge words (~60–75s).',
       verificationMode: 'deterministic',
       config: {
         difficulty,
-        estimatedTimeSec: 60,
-        timeLimitSec: difficulty === 'expert' ? 90 : 120,
-        maxAttempts: difficulty === 'expert' ? 3 : 4,
+        estimatedTimeSec: 65,
+        minCompletionSec: 14,
+        timeLimitSec: 240,
+        maxAttempts: 6,
         answer: cleanWord,
         scrambledWord: scrambled,
-        hint: String(raw.hint || 'Atelier tailoring and luxury garment terminology.'),
-        categoryClue: String(raw.categoryClue || 'Fashion Craft'),
+        hint: String(raw.hint || 'General knowledge vocabulary clue.'),
+        categoryClue: String(raw.categoryClue || 'General Knowledge'),
       },
     };
   }
@@ -1151,22 +1590,23 @@ export function validateAndSanitizeChallengeCandidate(raw: Record<string, unknow
     if (question.length < 15 || options.length !== 4 || new Set(options).size !== 4) return null;
     if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx > 3) return null;
     return {
-      title: String(raw.title || 'Fashion Intelligence').trim(),
+      title: String(raw.title || 'General Knowledge Quiz').trim(),
       kind: 'game',
       taskType: 'fashion_intelligence',
-      description: String(raw.description || 'Evaluate textile physics, drape, and couture construction.'),
-      instructions: 'Select the single accurate answer before attempts run out.',
+      description: String(raw.description || 'Answer 5 medium general knowledge trivia questions.'),
+      instructions: 'Read carefully and answer all 5 multi-topic questions (~60–75s).',
       verificationMode: 'deterministic',
       config: {
         difficulty,
-        estimatedTimeSec: 45,
-        timeLimitSec: difficulty === 'expert' ? 60 : 90,
-        maxAttempts: difficulty === 'expert' ? 1 : 2,
+        estimatedTimeSec: 65,
+        minCompletionSec: 15,
+        timeLimitSec: 240,
+        maxAttempts: 5,
         question,
         options,
         correctOptionIndex: correctIdx,
-        categoryLabel: String(raw.categoryLabel || 'Atelier Craft'),
-        hint: String(raw.hint || 'Analyse thread geometry and tailoring structure.'),
+        categoryLabel: String(raw.categoryLabel || 'General Knowledge'),
+        hint: String(raw.hint || 'Consider everyday geography, science, or history.'),
       },
     };
   }
@@ -1174,44 +1614,46 @@ export function validateAndSanitizeChallengeCandidate(raw: Record<string, unknow
   if (targetType === 'number_intelligence') {
     const seq = Array.isArray(raw.sequence) ? raw.sequence : [];
     const ans = Number(raw.answer);
-    if (seq.length < 4 || !Number.isFinite(ans)) return null;
+    if (seq.length < 2 || !Number.isFinite(ans)) return null;
     return {
-      title: String(raw.title || 'Number Intelligence').trim(),
+      title: String(raw.title || 'Logical & Number Reasoning').trim(),
       kind: 'game',
       taskType: 'number_intelligence',
-      description: String(raw.description || 'Solve a multi-step logical tailoring & archive series.'),
-      instructions: 'Identify the rule governing the sequence and enter the exact missing value.',
+      description: String(raw.description || 'Solve 3 progressive medium logical & number reasoning puzzles.'),
+      instructions: 'Deduce the pattern or ratio and solve all 3 reasoning steps (~60–75s).',
       verificationMode: 'deterministic',
       config: {
         difficulty,
-        estimatedTimeSec: 60,
-        timeLimitSec: 120,
-        maxAttempts: 3,
-        puzzlePrompt: String(raw.puzzlePrompt || 'Find the next exact number in the ZENZE sequence:'),
-        sequence: seq.map((v) => (String(v) === '?' ? '?' : Number(v))),
+        estimatedTimeSec: 65,
+        minCompletionSec: 15,
+        timeLimitSec: 240,
+        maxAttempts: 5,
+        puzzlePrompt: String(raw.puzzlePrompt || 'Find the exact missing value in this series:'),
+        sequence: seq.map((v) => (String(v) === '?' ? '?' : Number.isFinite(Number(v)) ? Number(v) : String(v))),
         answer: String(Math.round(ans)),
-        hint: String(raw.hint || 'Compare ratios and step differences between consecutive terms.'),
+        hint: String(raw.hint || 'Compare differences or ratios step by step.'),
         unitLabel: String(raw.unitLabel || 'Next Value'),
       },
     };
   }
 
   if (targetType === 'image_reconstruction') {
-    const pickedImg = APPROVED_FASHION_IMAGES[crypto.randomInt(0, APPROVED_FASHION_IMAGES.length)];
+    const pickedImg = APPROVED_PUZZLE_FRAMES[crypto.randomInt(0, APPROVED_PUZZLE_FRAMES.length)];
     return {
-      title: String(raw.title || 'The Image Reconstruction').trim(),
+      title: String(raw.title || 'Picture Puzzle Reconstruction').trim(),
       kind: 'game',
       taskType: 'image_reconstruction',
-      description: String(raw.description || 'Restore a scrambled 5×5 ZENZE fashion portrait.'),
-      instructions: 'Slide tiles into the open space to reconstruct the original portrait.',
+      description: String(raw.description || 'Restore a scrambled 4×4 landmark, space, or wildlife picture.'),
+      instructions: 'Slide tiles into the open slot to restore the 4×4 image (~60–75s).',
       verificationMode: 'deterministic',
       config: {
         difficulty,
-        estimatedTimeSec: 150,
-        timeLimitSec: 300,
-        maxMoves: difficulty === 'expert' ? 180 : 220,
-        gridSize: 5,
-        imageUrl: typeof raw.imageUrl === 'string' && APPROVED_FASHION_IMAGES.includes(raw.imageUrl) ? raw.imageUrl : pickedImg,
+        estimatedTimeSec: 70,
+        minCompletionSec: 15,
+        timeLimitSec: 270,
+        maxMoves: 140,
+        gridSize: 4,
+        imageUrl: typeof raw.imageUrl === 'string' && APPROVED_PUZZLE_FRAMES.includes(raw.imageUrl) ? raw.imageUrl : pickedImg,
       },
     };
   }
@@ -1222,7 +1664,7 @@ export function validateAndSanitizeChallengeCandidate(raw: Record<string, unknow
 export function buildBatchFallbackChallenges(params: {
   count: number;
   coreType: CoreChallengeType;
-  difficulty: ChallengeDifficulty;
+  difficulty?: ChallengeDifficulty;
 }): GeneratedChallengeCandidate[] {
   const out: GeneratedChallengeCandidate[] = [];
   const targetCount = Math.max(1, Math.min(25, params.count));
@@ -1238,14 +1680,14 @@ export function buildBatchFallbackChallenges(params: {
           categoryClue: entry.categoryClue,
         },
         'word_intelligence',
-        params.difficulty
+        'medium'
       );
       if (cand) out.push(cand);
     } else if (params.coreType === 'fashion_intelligence') {
-      const entry = FASHION_QUIZ_BANK[i % FASHION_QUIZ_BANK.length];
+      const entry = GK_QUIZ_BANK[i % GK_QUIZ_BANK.length];
       const cand = validateAndSanitizeChallengeCandidate(
         {
-          title: `Fashion Intelligence · ${entry.categoryLabel}`,
+          title: `General Knowledge · ${entry.categoryLabel}`,
           question: entry.question,
           options: entry.options,
           correctOptionIndex: entry.correctIndex,
@@ -1253,14 +1695,14 @@ export function buildBatchFallbackChallenges(params: {
           hint: entry.hint,
         },
         'fashion_intelligence',
-        params.difficulty
+        'medium'
       );
       if (cand) out.push(cand);
     } else if (params.coreType === 'number_intelligence') {
       const entry = NUMBER_PUZZLE_BANK[i % NUMBER_PUZZLE_BANK.length];
       const cand = validateAndSanitizeChallengeCandidate(
         {
-          title: `Number Intelligence #${i + 1}`,
+          title: `Logical & Number Reasoning #${i + 1}`,
           puzzlePrompt: entry.prompt,
           sequence: entry.sequence,
           answer: entry.answer,
@@ -1268,18 +1710,18 @@ export function buildBatchFallbackChallenges(params: {
           unitLabel: entry.unitLabel,
         },
         'number_intelligence',
-        params.difficulty
+        'medium'
       );
       if (cand) out.push(cand);
     } else if (params.coreType === 'image_reconstruction') {
-      const img = APPROVED_FASHION_IMAGES[i % APPROVED_FASHION_IMAGES.length];
+      const img = APPROVED_PUZZLE_FRAMES[i % APPROVED_PUZZLE_FRAMES.length];
       const cand = validateAndSanitizeChallengeCandidate(
         {
-          title: `Editorial Frame Reconstruction #${i + 1}`,
+          title: `Picture Puzzle Reconstruction #${i + 1}`,
           imageUrl: img,
         },
         'image_reconstruction',
-        params.difficulty
+        'medium'
       );
       if (cand) out.push(cand);
     }

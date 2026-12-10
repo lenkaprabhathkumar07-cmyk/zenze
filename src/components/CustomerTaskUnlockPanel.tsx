@@ -22,25 +22,28 @@ const SESSION_STORAGE_KEY = 'zenze_task_session_id';
 
 function getOrCreateTaskSessionKey(): string {
   try {
-    const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (existing && existing.trim().length >= 8) {
-      return existing.trim();
+    const existingLocal = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (existingLocal && existingLocal.trim().length >= 8) {
+      return existingLocal.trim();
+    }
+    const existingSession = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (existingSession && existingSession.trim().length >= 8) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, existingSession.trim());
+      return existingSession.trim();
     }
     const randomPart = Array.from(window.crypto.getRandomValues(new Uint8Array(8)))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
     const nextKey = `zk_ts_${randomPart}`;
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextKey);
+    window.localStorage.setItem(SESSION_STORAGE_KEY, nextKey);
     return nextKey;
   } catch {
     return `zk_ts_${Math.random().toString(36).slice(2, 12)}`;
   }
 }
 
-function formatDifficulty(diff: ChallengeDifficulty): string {
-  if (diff === 'standard') return 'Standard';
-  if (diff === 'expert') return 'Expert';
-  return 'Advanced';
+function formatDifficulty(_diff: ChallengeDifficulty): string {
+  return 'Medium';
 }
 
 function statusTextTone(status: TaskSubmissionStatus): string {
@@ -61,7 +64,7 @@ function statusTextTone(status: TaskSubmissionStatus): string {
 }
 
 export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlockStateChange }: Props) {
-  const [sessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
+  const [sessionKey, setSessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
   const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
@@ -73,6 +76,14 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
 
   const syncSession = useCallback(
     (nextSession: CustomerProductTaskSession) => {
+      if (nextSession.sessionKey && nextSession.sessionKey !== sessionKey) {
+        try {
+          window.localStorage.setItem(SESSION_STORAGE_KEY, nextSession.sessionKey);
+        } catch {
+          // ignore
+        }
+        setSessionKey(nextSession.sessionKey);
+      }
       setSession((prev) => {
         if (prev && !prev.unlockedSpecialPrice && nextSession.unlockedSpecialPrice) {
           playSuccessSound();
@@ -85,7 +96,7 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
         nextSession.specialPrice
       );
     },
-    [onUnlockStateChange]
+    [onUnlockStateChange, sessionKey]
   );
 
   const loadTasks = useCallback(async () => {
@@ -217,7 +228,7 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 text-[11px] uppercase tracking-[0.16em]">
           <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular">
-            {session.approvedCount} / {session.totalRequired} CHALLENGES COMPLETED
+            {session.approvedCount} / {session.totalRequired} CHALLENGES COMPLETED · MEDIUM · ~6–7 MIN TOTAL
           </span>
           <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
             {progressPct}%

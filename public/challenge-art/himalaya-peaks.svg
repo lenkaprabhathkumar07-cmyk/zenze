@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <defs>
+    <linearGradient id="mtnSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#023E8A"/>
+      <stop offset="65%" stop-color="#48CAE4"/>
+      <stop offset="100%" stop-color="#CAF0F8"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="400" fill="url(#mtnSky)"/>
+  <circle cx="145" cy="120" r="46" fill="#FFD166"/>
+  <!-- Far Peaks -->
+  <polygon points="0,380 120,175 245,380" fill="#4A5759"/>
+  <polygon points="180,380 330,115 485,380" fill="#3D405B"/>
+  <polygon points="365,380 495,160 600,360 600,380" fill="#4A5759"/>
+  <!-- Snow Caps -->
+  <polygon points="330,115 276,210 310,198 332,222 356,198 384,210" fill="#FFFFFF"/>
+  <polygon points="120,175 82,240 112,230 128,248 158,240" fill="#F8F9FA"/>
+  <polygon points="495,160 454,230 484,218 505,238 534,226" fill="#F8F9FA"/>
+  <!-- Forest Band -->
+  <rect y="365" width="600" height="55" fill="#1B4332"/>
+  <g fill="#2D6A4F">
+    <polygon points="35,385 55,335 75,385"/><polygon points="85,390 110,330 135,390"/>
+    <polygon points="465,385 490,328 515,385"/><polygon points="525,388 550,338 575,388"/>
+  </g>
+  <!-- Alpine Lake -->
+  <rect y="420" width="600" height="180" fill="#0077B6"/>
+  <polygon points="270,420 390,420 330,575" fill="#CAF0F8" opacity="0.32"/>
+  <rect x="60" y="455" width="140" height="8" rx="4" fill="#90E0EF" opacity="0.5"/>
+  <rect x="370" y="510" width="160" height="8" rx="4" fill="#90E0EF" opacity="0.45"/>
+</svg>

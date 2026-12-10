@@ -40,30 +40,30 @@ const CHALLENGE_TYPE_OPTIONS: Array<{
   defaultLimit: number;
   defaultAttempts: number;
 }> = [
-  { value: 'word_intelligence', label: '01 · Word Intelligence (7–12 Letters)', kind: 'game', verMode: 'deterministic', defaultEst: 60, defaultLimit: 120, defaultAttempts: 4 },
-  { value: 'memory_intelligence', label: '02 · Memory Intelligence (6×6 Matrix)', kind: 'game', verMode: 'deterministic', defaultEst: 140, defaultLimit: 240, defaultAttempts: 1 },
-  { value: 'image_reconstruction', label: '03 · Image Reconstruction (5×5 Sliding)', kind: 'game', verMode: 'deterministic', defaultEst: 150, defaultLimit: 300, defaultAttempts: 1 },
-  { value: 'fashion_intelligence', label: '04 · Fashion Intelligence (Editorial MCQ)', kind: 'game', verMode: 'deterministic', defaultEst: 45, defaultLimit: 90, defaultAttempts: 2 },
-  { value: 'number_intelligence', label: '05 · Number Intelligence (Sequence)', kind: 'game', verMode: 'deterministic', defaultEst: 60, defaultLimit: 120, defaultAttempts: 3 },
-  { value: 'colour_precision', label: '06 · Colour Precision (Shade Matching)', kind: 'game', verMode: 'deterministic', defaultEst: 55, defaultLimit: 120, defaultAttempts: 3 },
-  { value: 'social_share', label: '07 · Social Share Verification', kind: 'task', verMode: 'ai_vision', defaultEst: 90, defaultLimit: 0, defaultAttempts: 3 },
-  { value: 'style_opinion', label: '08 · Style Opinion Studio', kind: 'task', verMode: 'deterministic', defaultEst: 50, defaultLimit: 0, defaultAttempts: 3 },
-  { value: 'referral_challenge', label: '09 · Exclusive Client Referral', kind: 'task', verMode: 'deterministic', defaultEst: 120, defaultLimit: 0, defaultAttempts: 10 },
+  { value: 'word_intelligence', label: '01 · Word Intelligence (4 Words)', kind: 'game', verMode: 'deterministic', defaultEst: 65, defaultLimit: 240, defaultAttempts: 6 },
+  { value: 'memory_intelligence', label: '02 · Memory Intelligence (4×5 Matrix)', kind: 'game', verMode: 'deterministic', defaultEst: 70, defaultLimit: 240, defaultAttempts: 2 },
+  { value: 'image_reconstruction', label: '03 · Image Reconstruction (4×4 Sliding)', kind: 'game', verMode: 'deterministic', defaultEst: 70, defaultLimit: 300, defaultAttempts: 2 },
+  { value: 'fashion_intelligence', label: '04 · General Knowledge Quiz (5 Questions)', kind: 'game', verMode: 'deterministic', defaultEst: 65, defaultLimit: 240, defaultAttempts: 5 },
+  { value: 'number_intelligence', label: '05 · Logical & Number Reasoning (3 Puzzles)', kind: 'game', verMode: 'deterministic', defaultEst: 65, defaultLimit: 240, defaultAttempts: 5 },
+  { value: 'colour_precision', label: '06 · Colour Precision (6 Rounds)', kind: 'game', verMode: 'deterministic', defaultEst: 65, defaultLimit: 240, defaultAttempts: 4 },
+  { value: 'social_share', label: '07 · Social Share Verification', kind: 'task', verMode: 'ai_vision', defaultEst: 70, defaultLimit: 0, defaultAttempts: 3 },
+  { value: 'style_opinion', label: '08 · World Knowledge Match (4 Rounds)', kind: 'task', verMode: 'deterministic', defaultEst: 65, defaultLimit: 240, defaultAttempts: 5 },
+  { value: 'referral_challenge', label: '09 · Exclusive Client Referral', kind: 'task', verMode: 'deterministic', defaultEst: 70, defaultLimit: 0, defaultAttempts: 10 },
 ];
 
-const APPROVED_FASHION_IMAGES = [
-  { label: 'Crimson Anarkali', url: '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg' },
-  { label: 'Emerald Lehenga', url: '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg' },
-  { label: 'Obsidian Midi', url: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg' },
-  { label: 'Ivory Bandhgala', url: '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg' },
-  { label: 'Cobalt Draped Gown', url: '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg' },
-  { label: 'Mens Editorial', url: '/src/assets/images/hero_mens_editorial_1796642621215.jpg' },
-  { label: 'Boy Collection', url: '/src/assets/images/style_boy_mens_editorial_1796642620556.jpg' },
-  { label: 'Girl Collection', url: '/src/assets/images/style_girl_womens_editorial_1796642619911.jpg' },
-  { label: 'Instant Order Couture', url: '/src/assets/images/womens_instant_order_1796642621650.jpg' },
-  { label: 'Stitch Atelier', url: '/src/assets/images/womens_stitch_atelier_1796642623268.jpg' },
-  { label: 'Couture Craft', url: '/src/assets/images/stitch_service_couture_1796642622465.jpg' },
-  { label: 'House Archive', url: '/src/assets/images/hero_zenkart_atelier_1796290087456.jpg' },
+const APPROVED_CHALLENGE_ART = [
+  { label: 'Taj Mahal Monument', url: '/challenge-art/taj-mahal.svg' },
+  { label: 'Solar System & Planets', url: '/challenge-art/solar-system.svg' },
+  { label: 'World Geography Compass', url: '/challenge-art/world-compass.svg' },
+  { label: 'Himalayan Peaks', url: '/challenge-art/himalaya-peaks.svg' },
+  { label: 'Eiffel Tower Paris', url: '/challenge-art/eiffel-paris.svg' },
+  { label: 'Indian Wildlife Tiger', url: '/challenge-art/wildlife-tiger.svg' },
+  { label: 'Science & Atom Lab', url: '/challenge-art/science-atom.svg' },
+  { label: 'Olympic Flame & Sports', url: '/challenge-art/olympic-torch.svg' },
+  { label: 'World Flags Atlas', url: '/challenge-art/world-flags.svg' },
+  { label: 'Culinary Spices Heritage', url: '/challenge-art/culinary-spices.svg' },
+  { label: 'World Cinema Reel', url: '/challenge-art/cinema-reel.svg' },
+  { label: 'Global Currencies Vault', url: '/challenge-art/currency-vault.svg' },
 ];
 
 function mapTypeToCore(taskType: TaskGameType): CoreChallengeType {
@@ -126,11 +126,11 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [taskType, setTaskType] = useState<CoreChallengeType>('word_intelligence');
-  const [difficulty, setDifficulty] = useState<ChallengeDifficulty>('advanced');
-  const [estimatedTimeSec, setEstimatedTimeSec] = useState<number>(60);
-  const [timeLimitSec, setTimeLimitSec] = useState<number>(120);
-  const [maxAttempts, setMaxAttempts] = useState<number>(3);
-  const [maxMoves, setMaxMoves] = useState<number>(56);
+  const [difficulty, setDifficulty] = useState<ChallengeDifficulty>('medium');
+  const [estimatedTimeSec, setEstimatedTimeSec] = useState<number>(65);
+  const [timeLimitSec, setTimeLimitSec] = useState<number>(240);
+  const [maxAttempts, setMaxAttempts] = useState<number>(6);
+  const [maxMoves, setMaxMoves] = useState<number>(30);
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -138,16 +138,16 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
 
   // Type-specific config fields
   const [question, setQuestion] = useState('');
-  const [optionsText, setOptionsText] = useState('Mulberry Silk, Polyester Twill, Acrylic Knit, Raw Nylon');
+  const [optionsText, setOptionsText] = useState('Paris, Tokyo, Canberra, Ottawa');
   const [correctIdx, setCorrectIdx] = useState(0);
   const [categoryLabel, setCategoryLabel] = useState('');
   const [answer, setAnswer] = useState('');
   const [hint, setHint] = useState('');
   const [puzzlePrompt, setPuzzlePrompt] = useState('');
-  const [sequenceText, setSequenceText] = useState('42, 49, 58, 69, ?');
+  const [sequenceText, setSequenceText] = useState('6, 12, 20, 30, ?');
   const [unitLabel, setUnitLabel] = useState('');
-  const [imageUrl, setImageUrl] = useState(APPROVED_FASHION_IMAGES[0].url);
-  const [colourRounds, setColourRounds] = useState(4);
+  const [imageUrl, setImageUrl] = useState(APPROVED_CHALLENGE_ART[0].url);
+  const [colourRounds, setColourRounds] = useState(6);
   const [accountHandle, setAccountHandle] = useState('@zenze.fashion');
   const [targetUrl, setTargetUrl] = useState('https://instagram.com/zenze.fashion');
   const [shareCaption, setShareCaption] = useState('');
@@ -159,7 +159,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
   // AI Batch Generator Panel
   const [showAiBatch, setShowAiBatch] = useState(false);
   const [aiCoreType, setAiCoreType] = useState<CoreChallengeType>('word_intelligence');
-  const [aiDifficulty, setAiDifficulty] = useState<ChallengeDifficulty>('advanced');
+  const [aiDifficulty, setAiDifficulty] = useState<ChallengeDifficulty>('medium');
   const [aiCount, setAiCount] = useState<number>(5);
   const [aiTheme, setAiTheme] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
@@ -207,7 +207,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       setEstimatedTimeSec(meta.defaultEst);
       setTimeLimitSec(meta.defaultLimit);
       setMaxAttempts(meta.defaultAttempts);
-      setMaxMoves(nextType === 'image_reconstruction' ? 220 : 56);
+      setMaxMoves(nextType === 'image_reconstruction' ? 140 : 30);
     }
   };
 
@@ -216,7 +216,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     setShowAiBatch(false);
     setTitle('');
     applyDefaultsForType('word_intelligence');
-    setDifficulty('advanced');
+    setDifficulty('medium');
     setDescription('');
     setInstructions('');
     setIsActive(true);
@@ -228,10 +228,10 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     setAnswer('');
     setHint('');
     setPuzzlePrompt('');
-    setSequenceText('42, 49, 58, 69, ?');
+    setSequenceText('6, 12, 20, 30, ?');
     setUnitLabel('');
-    setImageUrl(APPROVED_FASHION_IMAGES[0].url);
-    setColourRounds(4);
+    setImageUrl(APPROVED_CHALLENGE_ART[0].url);
+    setColourRounds(6);
     setAccountHandle('@zenze.fashion');
     setTargetUrl('https://instagram.com/zenze.fashion');
     setShareCaption('');
@@ -247,11 +247,11 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     const mappedCore = mapTypeToCore(t.taskType);
     setTitle(t.title);
     setTaskType(mappedCore);
-    setDifficulty(t.config.difficulty || 'advanced');
-    setEstimatedTimeSec(Number(t.config.estimatedTimeSec || 60));
-    setTimeLimitSec(Number(t.config.timeLimitSec ?? 120));
-    setMaxAttempts(Number(t.config.maxAttempts || 3));
-    setMaxMoves(Number(t.config.maxMoves || (mappedCore === 'image_reconstruction' ? 220 : 56)));
+    setDifficulty('medium');
+    setEstimatedTimeSec(Number(t.config.estimatedTimeSec || 65));
+    setTimeLimitSec(Number(t.config.timeLimitSec ?? 240));
+    setMaxAttempts(Number(t.config.maxAttempts || 5));
+    setMaxMoves(Number(t.config.maxMoves || (mappedCore === 'image_reconstruction' ? 140 : 30)));
     setDescription(t.description);
     setInstructions(t.instructions);
     setIsActive(t.isActive);
@@ -263,10 +263,14 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     setAnswer(t.config.answer || '');
     setHint(t.config.hint || '');
     setPuzzlePrompt(t.config.puzzlePrompt || '');
-    setSequenceText(Array.isArray(t.config.sequence) ? t.config.sequence.join(', ') : '42, 49, 58, 69, ?');
+    setSequenceText(Array.isArray(t.config.sequence) ? t.config.sequence.join(', ') : '6, 12, 20, 30, ?');
     setUnitLabel(t.config.unitLabel || '');
-    setImageUrl(t.config.imageUrl || APPROVED_FASHION_IMAGES[0].url);
-    setColourRounds(Number(t.config.colourRounds || 4));
+    setImageUrl(
+      t.config.imageUrl && t.config.imageUrl.startsWith('/challenge-art/')
+        ? t.config.imageUrl
+        : APPROVED_CHALLENGE_ART[0].url
+    );
+    setColourRounds(Number(t.config.colourRounds || 6));
     setAccountHandle(t.config.accountHandle || '@zenze.fashion');
     setTargetUrl(t.config.targetUrl || '');
     setShareCaption(t.config.shareCaption || '');
@@ -289,11 +293,11 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
 
     const config: TaskGameConfig = {
       ...(editingTask?.config || {}),
-      difficulty,
+      difficulty: 'medium',
       estimatedTimeSec: Number(estimatedTimeSec) || meta.defaultEst,
       timeLimitSec: Math.max(0, Number(timeLimitSec) || 0),
       maxAttempts: Math.max(1, Number(maxAttempts) || 1),
-      maxMoves: Math.max(10, Number(maxMoves) || 56),
+      maxMoves: Math.max(10, Number(maxMoves) || 30),
       categoryLabel: categoryLabel.trim() || undefined,
       question: question.trim() || undefined,
       options: optionsText
@@ -307,8 +311,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       sequence: taskType === 'number_intelligence' ? parsedSequence : undefined,
       unitLabel: unitLabel.trim() || undefined,
       imageUrl: taskType === 'image_reconstruction' ? imageUrl : undefined,
-      gridSize: taskType === 'image_reconstruction' ? 5 : taskType === 'memory_intelligence' ? 6 : undefined,
-      colourRounds: taskType === 'colour_precision' ? Math.max(2, Math.min(8, Number(colourRounds) || 4)) : undefined,
+      gridSize: taskType === 'image_reconstruction' ? 4 : taskType === 'memory_intelligence' ? 5 : undefined,
+      colourRounds: taskType === 'colour_precision' ? Math.max(4, Math.min(8, Number(colourRounds) || 6)) : undefined,
       accountHandle: accountHandle.trim() || undefined,
       targetUrl: targetUrl.trim() || undefined,
       shareCaption: shareCaption.trim() || undefined,
@@ -521,7 +525,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
             </button>
           </div>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Generate verified word, fashion MCQ, number pattern, or image reconstruction challenges automatically linked to special-price garments.
+            Generate verified general knowledge word, quiz, logical number pattern, or picture puzzle challenges automatically linked to unlocked products.
           </p>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
             <div>
@@ -532,9 +536,9 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                 className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               >
                 <option value="word_intelligence">Word Intelligence</option>
-                <option value="fashion_intelligence">Fashion Intelligence</option>
-                <option value="number_intelligence">Number Intelligence</option>
-                <option value="image_reconstruction">Image Reconstruction</option>
+                <option value="fashion_intelligence">General Knowledge Quiz</option>
+                <option value="number_intelligence">Logical &amp; Number Reasoning</option>
+                <option value="image_reconstruction">Picture Puzzle</option>
               </select>
             </div>
             <div>
@@ -544,9 +548,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                 onChange={(e) => setAiDifficulty(e.target.value as ChallengeDifficulty)}
                 className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               >
-                <option value="standard">Standard</option>
-                <option value="advanced">Advanced</option>
-                <option value="expert">Expert</option>
+                <option value="medium">Medium</option>
               </select>
             </div>
             <div>
@@ -561,12 +563,12 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
               />
             </div>
             <div>
-              <label className="block font-medium mb-1">Atelier Theme (optional)</label>
+              <label className="block font-medium mb-1">GK Topic (optional)</label>
               <input
                 type="text"
                 value={aiTheme}
                 onChange={(e) => setAiTheme(e.target.value)}
-                placeholder="e.g. Evening Silk Couture"
+                placeholder="e.g. World Capitals, Space Exploration, Indian States"
                 className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
@@ -631,9 +633,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                 onChange={(e) => setDifficulty(e.target.value as ChallengeDifficulty)}
                 className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               >
-                <option value="standard">Standard</option>
-                <option value="advanced">Advanced</option>
-                <option value="expert">Expert</option>
+                <option value="medium">Medium</option>
               </select>
             </div>
           </div>
@@ -716,12 +716,12 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
           {taskType === 'fashion_intelligence' && (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
               <div className="md:col-span-3">
-                <label className="block font-medium mb-1">Fashion Question</label>
+                <label className="block font-medium mb-1">General Knowledge Question</label>
                 <input
                   type="text"
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
-                  placeholder="Leave blank to draw dynamically from curated fashion knowledge bank"
+                  placeholder="Leave blank to draw 5 medium questions from the GK bank"
                   className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
                 />
               </div>
@@ -731,7 +731,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   type="text"
                   value={categoryLabel}
                   onChange={(e) => setCategoryLabel(e.target.value)}
-                  placeholder="e.g. Tailoring Architecture"
+                  placeholder="e.g. Geography, Science, History"
                   className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
                 />
               </div>
@@ -761,21 +761,22 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
           {taskType === 'word_intelligence' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
               <div>
-                <label className="block font-medium mb-1">Target Word (7–12 letters, optional)</label>
+                <label className="block font-medium mb-1">Target GK Word (optional)</label>
                 <input
                   type="text"
                   value={answer}
                   onChange={(e) => setAnswer(e.target.value)}
-                  placeholder="Leave blank to sample from bank"
+                  placeholder="Leave blank to draw 4 words from GK bank"
                   className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
                 />
               </div>
               <div className="md:col-span-2">
-                <label className="block font-medium mb-1">Editorial Hint</label>
+                <label className="block font-medium mb-1">Knowledge Clue</label>
                 <input
                   type="text"
                   value={hint}
                   onChange={(e) => setHint(e.target.value)}
+                  placeholder="e.g. Largest ocean on Earth"
                   className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
                 />
               </div>
@@ -829,13 +830,13 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
           {taskType === 'image_reconstruction' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
               <div>
-                <label className="block font-medium mb-1">Approved Fashion Photography Frame</label>
+                <label className="block font-medium mb-1">Approved General-Knowledge Artwork</label>
                 <select
                   value={imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}
                   className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
                 >
-                  {APPROVED_FASHION_IMAGES.map((img) => (
+                  {APPROVED_CHALLENGE_ART.map((img) => (
                     <option key={img.url} value={img.url}>
                       {img.label}
                     </option>
@@ -847,7 +848,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   <SmartImage src={imageUrl} alt="Puzzle preview" className="w-full h-full object-cover" />
                 </div>
                 <span className="text-[11px] text-[#6B6862]">
-                  5×5 solvable sliding matrix with cryptographic move-history verification.
+                  4×4 solvable sliding matrix with move-history verification.
                 </span>
               </div>
             </div>
@@ -898,12 +899,12 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
 
           {taskType === 'style_opinion' && (
             <div className="text-xs p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
-              <label className="block font-medium mb-1">Editorial Scenario Prompt</label>
+              <label className="block font-medium mb-1">World Knowledge Match Prompt</label>
               <input
                 type="text"
                 value={scenarioPrompt}
                 onChange={(e) => setScenarioPrompt(e.target.value)}
-                placeholder="Which curated silhouette anchors your signature evening wardrobe?"
+                placeholder="e.g. Which famous monument sits beside the Yamuna River in Agra?"
                 className="w-full px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
               />
             </div>
@@ -1007,7 +1008,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">{t.description || t.instructions}</p>
                   <div className="text-[11px] text-[#6B6862] flex flex-wrap gap-1.5 font-mono-tabular">
                     <span className="uppercase">{core.replace(/_/g, ' ')}</span>
-                    <span>· {t.config.difficulty || 'advanced'}</span>
+                    <span>· {t.config.difficulty || 'medium'}</span>
                     <span>· {t.verificationMode.replace(/_/g, ' ')}</span>
                     <span>· {t.assignedProductIds.length} products</span>
                   </div>

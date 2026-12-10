@@ -155,10 +155,20 @@ export function CustomerPortalPage() {
 
     setAuthBusy(true);
     try {
+      let visitorKey = '';
+      try {
+        visitorKey = (
+          window.localStorage.getItem('zenze_task_session_id') ||
+          window.sessionStorage.getItem('zenze_task_session_id') ||
+          ''
+        ).trim();
+      } catch {
+        // ignore
+      }
       if (authMode === 'login') {
         const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
           method: 'POST',
-          body: { email: email.trim(), password },
+          body: { email: email.trim(), password, visitorKey: visitorKey || undefined },
         });
         setCustomerAuth(res.user, res.token);
         setPassword('');
@@ -167,7 +177,7 @@ export function CustomerPortalPage() {
       } else {
         const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
           method: 'POST',
-          body: { name: name.trim(), email: email.trim(), phone: phone.trim(), password },
+          body: { name: name.trim(), email: email.trim(), phone: phone.trim(), password, visitorKey: visitorKey || undefined },
         });
         setCustomerAuth(res.user, res.token);
         setPassword('');

@@ -6,6 +6,8 @@ import type {
   FashionDepartment,
   FashionExperienceConfig,
   FashionSectionConfig,
+  StitchRequestDeliveryAddress,
+  StitchRequestStatus,
   TailorDesignApprovalStatus,
   TailorDesignBookingRecord,
   TailorDesignRecord,
@@ -227,7 +229,21 @@ export function generateCustomDesignRequestNumber(): string {
   return `ZK-CD-${stamp}-${rand}`;
 }
 
-export function mapTailorDesign(row: Record<string, unknown>): TailorDesignRecord {
+export const STITCH_REQUEST_STATUSES: StitchRequestStatus[] = [
+  'New Request',
+  'Contact Pending',
+  'Contacted',
+  'Discussion in Progress',
+  'Deal Confirmed',
+  'Deal Rejected',
+  'Cancelled',
+];
+
+export function mapTailorDesign(
+  row: Record<string, unknown>,
+  options?: { includeAdminFields?: boolean }
+): TailorDesignRecord {
+  const includeAdminFields = typeof options === 'object' && options !== null && Boolean(options.includeAdminFields);
   let images: string[] = [];
   try {
     const parsed = JSON.parse(String(row.images_json || '[]')) as unknown[];
@@ -237,6 +253,26 @@ export function mapTailorDesign(row: Record<string, unknown>): TailorDesignRecor
   } catch {
     images = [];
   }
+  const fabricPrice = Number(
+    row.fabric_price !== undefined && row.fabric_price !== null
+      ? row.fabric_price
+      : row.starting_price || 0
+  );
+  const stitchingCharges = Number(row.stitching_charges || 0);
+  const computedTotal = Math.max(0, fabricPrice + stitchingCharges);
+  const totalPrice =
+    row.total_price !== undefined && row.total_price !== null && Number(row.total_price) > 0
+      ? Number(row.total_price)
+      : computedTotal;
+  const dressType = String(row.dress_type || row.category_name || 'Bespoke Dress');
+  const categoryName = String(row.category_name || row.dress_type || 'Bespoke Dress');
+  const tasksEnabled = Boolean(row.tasks_enabled);
+  const rawTaskPrice = row.task_completion_price;
+  const parsedTaskPrice =
+    rawTaskPrice !== null && rawTaskPrice !== undefined && Number(rawTaskPrice) > 0
+      ? Number(rawTaskPrice)
+      : null;
+
   return {
     id: Number(row.id),
     designCode: String(row.design_code),
@@ -244,19 +280,28 @@ export function mapTailorDesign(row: Record<string, unknown>): TailorDesignRecor
     tailorStaffId: row.tailor_staff_id ? Number(row.tailor_staff_id) : null,
     tailorName: String(row.tailor_name || ''),
     description: String(row.description || ''),
+    fabricType: String(row.fabric_type || ''),
     fabricInfo: String(row.fabric_info || ''),
+    fabricAvailability: String(row.fabric_availability || 'In Stock'),
+    stitchingDetails: String(row.stitching_details || ''),
     department: (row.department === 'Mens' ? 'Mens' : 'Womens') as FashionDepartment,
-    dressType: String(row.dress_type || ''),
-    startingPrice: Number(row.starting_price || 0),
-    stitchingCharges: Number(row.stitching_charges || 0),
+    dressType,
+    categoryName,
+    fabricPrice,
+    startingPrice: fabricPrice,
+    stitchingCharges,
+    totalPrice,
     estimatedDeliveryDays: Number(row.estimated_delivery_days || 10),
     customizationAvailable: Boolean(row.customization_available),
+    otherDetails: String(row.other_details || ''),
     images,
     approvalStatus: (['pending', 'approved', 'rejected'].includes(String(row.approval_status))
       ? String(row.approval_status)
       : 'pending') as TailorDesignApprovalStatus,
     approvalNotes: String(row.approval_notes || ''),
     isActive: Boolean(row.is_active),
+    tasksEnabled,
+    taskCompletionPrice: includeAdminFields || tasksEnabled ? parsedTaskPrice : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -267,7 +312,11 @@ export function generateTailorDesignCode(): string {
   return `ZKT-${rand}`;
 }
 
-export function mapTailorDesignBooking(row: Record<string, unknown>): TailorDesignBookingRecord {
+export function mapTailorDesignBooking(
+  row: Record<string, unknown>,
+  options: { includeAdminFields?: boolean } = {}
+): TailorDesignBookingRecord {
+  const includeAdminFields = Boolean(options.includeAdminFields);
   let measurements: Record<string, string> = {};
   try {
     const parsedMeas = JSON.parse(String(row.measurements_json || '{}')) as Record<string, unknown>;
@@ -282,27 +331,93 @@ export function mapTailorDesignBooking(row: Record<string, unknown>): TailorDesi
     measurements = {};
   }
 
+  let deliveryAddress: StitchRequestDeliveryAddress = {};
+  try {
+    const parsedAddr = JSON.parse(String(row.delivery_address_json || '{}')) as Record<string, unknown>;
+    if (parsedAddr && typeof parsedAddr === 'object') {
+      deliveryAddress = {
+        fullName: parsedAddr.fullName ? String(parsedAddr.fullName).trim() : '',
+        phone: parsedAddr.phone ? String(parsedAddr.phone).trim() : '',
+        line1: parsedAddr.line1 ? String(parsedAddr.line1).trim() : '',
+        line2: parsedAddr.line2 ? String(parsedAddr.line2).trim() : '',
+        city: parsedAddr.city ? String(parsedAddr.city).trim() : '',
+        state: parsedAddr.state ? String(parsedAddr.state).trim() : '',
+        pincode: parsedAddr.pincode ? String(parsedAddr.pincode).trim() : '',
+      };
+    }
+  } catch {
+    deliveryAddress = {};
+  }
+
+  let designImages: string[] = [];
+  if (row.design_images_json) {
+    try {
+      const parsedImgs = JSON.parse(String(row.design_images_json || '[]')) as unknown[];
+      if (Array.isArray(parsedImgs)) {
+        designImages = parsedImgs.map((x) => String(x)).filter(Boolean);
+      }
+    } catch {
+      designImages = [];
+    }
+  }
+
+  const legacyMappedStatus =
+    row.status === 'Requested'
+      ? 'New Request'
+      : row.status === 'Confirmed' || row.status === 'In Stitching' || row.status === 'Completed'
+        ? 'Deal Confirmed'
+        : String(row.status || 'New Request');
+  const status = (STITCH_REQUEST_STATUSES.includes(legacyMappedStatus as StitchRequestStatus)
+    ? legacyMappedStatus
+    : 'New Request') as StitchRequestStatus;
+
+  const quotedPriceSnapshot = Number(row.quoted_price_snapshot ?? row.total_price ?? 0);
+  const agreedPrice =
+    row.agreed_price === null || row.agreed_price === undefined || row.agreed_price === ''
+      ? null
+      : Number(row.agreed_price);
+
   return {
     id: Number(row.id),
     bookingNumber: String(row.booking_number),
     tailorDesignId: Number(row.tailor_design_id),
-    designTitle: String(row.design_title || 'Tailor Design'),
-    tailorName: String(row.tailor_name || 'Atelier Master Tailor'),
+    tailorStaffId: row.tailor_staff_id ? Number(row.tailor_staff_id) : null,
+    designCode: row.design_code ? String(row.design_code) : undefined,
+    designTitle: String(row.design_title || row.design_title_snapshot || 'Tailor Design'),
+    designDescription: row.design_description ? String(row.design_description) : undefined,
+    dressCategory: row.dress_category ? String(row.dress_category) : undefined,
+    designImages,
+    fabricDetails: row.fabric_details ? String(row.fabric_details) : undefined,
+    stitchingDetails: row.stitching_details ? String(row.stitching_details) : undefined,
+    tailorName: String(row.tailor_name || row.tailor_name_snapshot || 'Atelier Master Tailor'),
     userId: Number(row.user_id),
     customerName: String(row.customer_name || ''),
     customerEmail: String(row.customer_email || ''),
-    customerPhone: String(row.customer_phone || ''),
+    customerPhone: includeAdminFields ? String(row.registered_customer_phone || row.customer_phone || '') : undefined,
     colorPreference: String(row.color_preference || ''),
+    fabricPreference: String(row.fabric_preference || ''),
     measurements,
     specialInstructions: String(row.special_instructions || ''),
-    totalPrice: Number(row.total_price || 0),
+    deliveryAddress,
+    requiredDate: String(row.required_date || ''),
+    fabricPriceSnapshot: Number(row.fabric_price_snapshot || 0),
+    stitchingPriceSnapshot: Number(row.stitching_price_snapshot || 0),
+    quotedPriceSnapshot,
+    totalPrice: Number(row.total_price ?? quotedPriceSnapshot),
+    agreedPrice,
+    tasksEnabledSnapshot: Boolean(row.tasks_enabled_snapshot),
+    pricingMode: row.pricing_mode === 'task_completion' ? 'task_completion' : 'normal',
+    specialPriceSnapshot:
+      row.special_price_snapshot !== null && row.special_price_snapshot !== undefined && Number(row.special_price_snapshot) > 0
+        ? Number(row.special_price_snapshot)
+        : null,
     estimatedDeliveryDays: Number(row.estimated_delivery_days || 10),
-    status: (['Requested', 'Confirmed', 'In Stitching', 'Completed', 'Cancelled'].includes(
-      String(row.status)
-    )
-      ? String(row.status)
-      : 'Requested') as TailorDesignBookingRecord['status'],
-    adminNotes: String(row.admin_notes || ''),
+    status,
+    adminNotes: includeAdminFields ? String(row.admin_notes || '') : '',
+    internalNotes: includeAdminFields ? String(row.internal_notes || row.admin_notes || '') : undefined,
+    confirmedAt: row.confirmed_at ? String(row.confirmed_at) : null,
+    convertedOrderId: row.converted_order_id ? Number(row.converted_order_id) : null,
+    convertedOrderNumber: String(row.converted_order_number || ''),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };

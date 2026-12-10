@@ -80,22 +80,26 @@ export function CustomerAuthModal() {
 
     setLoading(true);
     try {
+      let visitorKey = '';
+      let pendingReferralCode = '';
+      try {
+        visitorKey = (
+          window.localStorage.getItem('zenze_task_session_id') ||
+          window.sessionStorage.getItem('zenze_task_session_id') ||
+          ''
+        ).trim();
+        pendingReferralCode = (window.sessionStorage.getItem('zenze_pending_ref') || '').trim().toUpperCase();
+      } catch {
+        // ignore storage errors
+      }
       if (mode === 'login') {
         const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
           method: 'POST',
-          body: { email: email.trim(), password },
+          body: { email: email.trim(), password, visitorKey: visitorKey || undefined },
         });
         setCustomerAuth(res.user, res.token);
         showToast(`Welcome back, ${res.user.name}.`);
       } else {
-        let pendingReferralCode = '';
-        let visitorKey = '';
-        try {
-          pendingReferralCode = (window.sessionStorage.getItem('zenze_pending_ref') || '').trim().toUpperCase();
-          visitorKey = (window.sessionStorage.getItem('zenze_task_session_id') || '').trim();
-        } catch {
-          // ignore storage errors
-        }
         const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
           method: 'POST',
           body: {

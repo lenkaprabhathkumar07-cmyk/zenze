@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#F8FAFC"/>
+  <!-- Stadium Olympic Flame & Laurel Crest -->
+  <circle cx="300" cy="300" r="250" fill="#1E293B"/>
+  <circle cx="300" cy="300" r="225" fill="none" stroke="#F59E0B" stroke-width="4" stroke-dasharray="10 6"/>
+  <!-- Five Interlocking Sport Rings -->
+  <g fill="none" stroke-width="11">
+    <circle cx="195" cy="390" r="40" stroke="#3B82F6"/>
+    <circle cx="300" cy="390" r="40" stroke="#E2E8F0"/>
+    <circle cx="405" cy="390" r="40" stroke="#EF4444"/>
+    <circle cx="247" cy="430" r="40" stroke="#FACC15"/>
+    <circle cx="352" cy="430" r="40" stroke="#22C55E"/>
+  </g>
+  <!-- Torch & Flame -->
+  <polygon points="272,225 328,225 314,325 286,325" fill="#D97706"/>
+  <rect x="264" y="212" width="72" height="16" rx="4" fill="#FBBF24"/>
+  <path d="M300 92 C336 135 344 176 318 212 L282 212 C256 176 264 135 300 92 Z" fill="#F97316"/>
+  <path d="M300 128 C318 154 322 182 308 208 L292 208 C278 182 282 154 300 128 Z" fill="#FEF08A"/>
+</svg>

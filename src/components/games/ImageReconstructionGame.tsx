@@ -7,8 +7,8 @@ import type { CustomerProductTaskSession, TaskSubmissionStatus } from '../../sha
 import type { GameModuleProps } from './types';
 
 function isBoardSolved(board: number[]): boolean {
-  if (board.length !== 25) return false;
-  for (let i = 0; i < 25; i++) {
+  if (board.length !== 16) return false;
+  for (let i = 0; i < 16; i++) {
     if (board[i] !== i) return false;
   }
   return true;
@@ -23,31 +23,37 @@ export function ImageReconstructionGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
-  const gridSize = 5;
-  const blankValue = 24;
-  const imageUrl =
-    task.publicConfig.imageUrl || '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg';
+  const gridSize = 4;
+  const blankValue = 15;
+  const imageUrl = task.publicConfig.imageUrl || '/challenge-art/taj-mahal.svg';
   const initialBoard =
-    Array.isArray(task.publicConfig.initialBoard) && task.publicConfig.initialBoard.length === 25
+    Array.isArray(task.publicConfig.initialBoard) && task.publicConfig.initialBoard.length === 16
       ? task.publicConfig.initialBoard
-      : Array.from({ length: 25 }, (_, i) => i);
+      : Array.from({ length: 16 }, (_, i) => i);
+  const restoredBoard =
+    Array.isArray(task.publicConfig.currentBoard) && task.publicConfig.currentBoard.length === 16
+      ? task.publicConfig.currentBoard
+      : initialBoard;
+  const restoredMoves = Array.isArray(task.publicConfig.movesHistory)
+    ? task.publicConfig.movesHistory
+    : [];
 
-  const [board, setBoard] = useState<number[]>(initialBoard);
-  const [moves, setMoves] = useState<number[]>([]);
+  const [board, setBoard] = useState<number[]>(restoredBoard);
+  const [moves, setMoves] = useState<number[]>(restoredMoves);
   const [showNumbers, setShowNumbers] = useState(true);
   const [showPreview, setShowPreview] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    setBoard(initialBoard);
-    setMoves([]);
+    setBoard(restoredBoard);
+    setMoves(restoredMoves);
     setFeedback(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.instanceId]);
 
   const isApproved = task.status === 'Approved';
-  const maxMoves = task.publicConfig.maxMoves || 220;
+  const maxMoves = task.publicConfig.maxMoves || 140;
 
   const submitMoves = async (moveHistory: number[]) => {
     setSubmitting(true);
@@ -69,16 +75,27 @@ export function ImageReconstructionGame({
       setFeedback({ ok, text: res.feedback });
     } catch (err) {
       playErrorSound();
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to verify reconstruction.' });
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to verify puzzle.' });
     } finally {
       setSubmitting(false);
     }
   };
 
+  const persistProgress = (moveHistory: number[]) => {
+    apiRequest<{ saved: boolean }>(
+      `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+      {
+        method: 'POST',
+        token: customerToken || undefined,
+        body: { sessionKey, action: 'save_board', moves: moveHistory },
+      }
+    ).catch(() => {});
+  };
+
   const handleTileSlide = (posIndex: number) => {
     if (isApproved || submitting) return;
     if (moves.length >= maxMoves) {
-      setFeedback({ ok: false, text: `Move allowance (${maxMoves}) reached. Reset scramble for a fresh board.` });
+      setFeedback({ ok: false, text: `Move allowance (${maxMoves}) reached. Reset scramble for a fresh puzzle.` });
       return;
     }
 
@@ -101,13 +118,15 @@ export function ImageReconstructionGame({
 
     if (isBoardSolved(nextBoard)) {
       submitMoves(nextMoves);
+    } else {
+      persistProgress(nextMoves);
     }
   };
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E8E4DC] dark:border-[#27272C] text-[11px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-        <span>5×5 Atelier Frame Reconstruction</span>
+        <span>4×4 Picture Puzzle Reconstruction</span>
         <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
           Moves {moves.length} / {maxMoves}
         </span>
@@ -147,29 +166,29 @@ export function ImageReconstructionGame({
       {/* Optional Reference Frame */}
       {showPreview && (
         <div className="max-w-[180px] mx-auto border border-[#B89B5E]/60 p-1 bg-white dark:bg-[#141413]">
-          <SmartImage src={imageUrl} alt="Target garment silhouette" className="w-full aspect-square object-cover" />
+          <SmartImage src={imageUrl} alt="Target reference image" className="w-full aspect-square object-cover" />
           <div className="text-[9px] uppercase tracking-[0.18em] text-center py-1 text-[#6B6862]">
-            Completed Silhouette
+            Completed Picture
           </div>
         </div>
       )}
 
-      {/* 5x5 Sliding Board */}
-      <div className="w-full max-w-[360px] sm:max-w-[400px] aspect-square mx-auto grid grid-cols-5 gap-1 p-1.5 bg-[#141413] border border-[#2D2C2A]">
+      {/* 4x4 Sliding Board */}
+      <div className="w-full max-w-[360px] sm:max-w-[390px] aspect-square mx-auto grid grid-cols-4 gap-1 p-1.5 bg-[#141413] border border-[#2D2C2A]">
         {board.map((tileId, posIdx) => {
           const isBlank = tileId === blankValue;
           const blankIdx = board.indexOf(blankValue);
           const isAdjacent =
             !isBlank &&
             blankIdx >= 0 &&
-            Math.abs(Math.floor(posIdx / 5) - Math.floor(blankIdx / 5)) +
-              Math.abs((posIdx % 5) - (blankIdx % 5)) ===
+            Math.abs(Math.floor(posIdx / gridSize) - Math.floor(blankIdx / gridSize)) +
+              Math.abs((posIdx % gridSize) - (blankIdx % gridSize)) ===
               1;
 
-          const tileRow = Math.floor(tileId / 5);
-          const tileCol = tileId % 5;
-          const bgPosX = `${(tileCol / 4) * 100}%`;
-          const bgPosY = `${(tileRow / 4) * 100}%`;
+          const tileRow = Math.floor(tileId / gridSize);
+          const tileCol = tileId % gridSize;
+          const bgPosX = `${(tileCol / (gridSize - 1)) * 100}%`;
+          const bgPosY = `${(tileRow / (gridSize - 1)) * 100}%`;
           const inCorrectSpot = tileId === posIdx;
 
           if (isBlank && !isApproved) {
@@ -192,7 +211,7 @@ export function ImageReconstructionGame({
               aria-label={`Tile ${tileId + 1}`}
               style={{
                 backgroundImage: `url("${imageUrl}")`,
-                backgroundSize: '500% 500%',
+                backgroundSize: '400% 400%',
                 backgroundPosition: `${bgPosX} ${bgPosY}`,
               }}
               className={`w-full h-full relative transition-transform duration-150 ${

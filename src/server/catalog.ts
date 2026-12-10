@@ -127,11 +127,13 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     generatedViews = [];
   }
 
+  const tasksEnabled = Boolean(productRow.tasks_enabled);
   const rawTaskPrice = productRow.task_completion_price;
-  const taskCompletionPrice =
+  const parsedTaskPrice =
     rawTaskPrice !== null && rawTaskPrice !== undefined && Number(rawTaskPrice) > 0
       ? Number(rawTaskPrice)
       : null;
+  const taskCompletionPrice = tasksEnabled ? parsedTaskPrice : null;
 
   const product: Product = {
     id,
@@ -151,6 +153,7 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     productHighlights,
     productCaption: String(productRow.product_caption || ''),
     generatedViews,
+    tasksEnabled,
     taskCompletionPrice,
     isPublished: Boolean(productRow.is_published),
     isTrending: Boolean(productRow.is_trending),
