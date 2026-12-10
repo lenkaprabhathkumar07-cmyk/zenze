@@ -282,6 +282,18 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
 
   const handlePublishDraft = async () => {
     if (!session || publishing) return;
+    if (session.draft.tasksEnabled) {
+      const normal = Number(session.draft.normalPrice || 0);
+      const special = Number(session.draft.taskCompletionPrice || 0);
+      if (!Number.isFinite(special) || special <= 0) {
+        setErrorMsg('Enter a valid Special Task Price (> ₹0) when Tasks & Games are enabled.');
+        return;
+      }
+      if (normal > 0 && special >= normal) {
+        setErrorMsg('Special Task Price must be lower than Normal Price.');
+        return;
+      }
+    }
     setPublishing(true);
     setErrorMsg(null);
     setStatusBanner(null);
@@ -696,11 +708,52 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
             const directCost = smartPricing.totalInternalCost;
             const allocation = Number(draft.companyProfit ?? smartPricing.companyProfit ?? 50);
             const normalPriceVal = Number(draft.normalPrice ?? smartPricing.calculatedTargetPrice ?? 499);
-            const taskPriceVal = Number(draft.taskCompletionPrice ?? 350);
+            const tasksOn = Boolean(draft.tasksEnabled);
+            const taskPriceVal = Number(draft.taskCompletionPrice ?? 0);
             const normalBalance = Math.round((normalPriceVal - directCost) * 100) / 100;
             const taskBalance = Math.round((taskPriceVal - directCost) * 100) / 100;
             return (
               <>
+                <div className="p-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] space-y-2 text-xs">
+                  <div className="font-semibold">Apply Tasks &amp; Games?</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        syncDraftPatch({
+                          tasksEnabled: false,
+                          taskCompletionPrice: null,
+                          attachTaskIds: [],
+                        })
+                      }
+                      className={`px-2.5 py-1.5 rounded border text-left flex items-center gap-1.5 cursor-pointer text-[11px] ${
+                        !tasksOn
+                          ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                          : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                      }`}
+                    >
+                      <input type="radio" readOnly checked={!tasksOn} className="accent-[#141413]" />
+                      <span>NO – Disable Tasks &amp; Games</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        syncDraftPatch({
+                          tasksEnabled: true,
+                        })
+                      }
+                      className={`px-2.5 py-1.5 rounded border text-left flex items-center gap-1.5 cursor-pointer text-[11px] ${
+                        tasksOn
+                          ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                          : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                      }`}
+                    >
+                      <input type="radio" readOnly checked={tasksOn} className="accent-[#8C1D2F]" />
+                      <span>YES – Enable Tasks &amp; Games</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
                     <div className="text-[10px] text-[#6B6862]">Direct Cost (W+P+D+O)</div>
@@ -718,11 +771,15 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24]">
                     <div className="text-[10px] text-[#6B6862]">Task Balance (Est.)</div>
-                    <div className={`font-mono-tabular font-semibold ${taskBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                      {formatINR(taskBalance)}
-                    </div>
+                    {tasksOn ? (
+                      <div className={`font-mono-tabular font-semibold ${taskBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                        {formatINR(taskBalance)}
+                      </div>
+                    ) : (
+                      <div className="font-mono-tabular text-[#6B6862]">Disabled</div>
+                    )}
                   </div>
-                  <div>
+                  <div className={tasksOn ? '' : 'col-span-2'}>
                     <label className="block text-[10px] text-[#6B6862] mb-1">Normal Price (₹)</label>
                     <input
                       type="number"
@@ -738,22 +795,26 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                       className="w-full px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs font-mono-tabular"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] text-[#6B6862] mb-1">Special Task Price (₹)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={draft.taskCompletionPrice ?? ''}
-                      onChange={(e) =>
-                        syncDraftPatch({
-                          taskCompletionPrice: e.target.value ? Number(e.target.value) : null,
-                          pricingMismatchConfirmed: false,
-                        })
-                      }
-                      placeholder="e.g. 350"
-                      className="w-full px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs font-mono-tabular"
-                    />
-                  </div>
+                  {tasksOn && (
+                    <div>
+                      <label className="block text-[10px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium mb-1">
+                        Special Task Price (₹) *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={draft.taskCompletionPrice ?? ''}
+                        onChange={(e) =>
+                          syncDraftPatch({
+                            taskCompletionPrice: e.target.value ? Number(e.target.value) : null,
+                            pricingMismatchConfirmed: false,
+                          })
+                        }
+                        placeholder="e.g. 350"
+                        className="w-full px-2.5 py-1.5 rounded border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-xs font-mono-tabular"
+                      />
+                    </div>
+                  )}
                 </div>
                 <p className="text-[10px] text-[#6B6862] dark:text-[#A39F97]">
                   Estimated balances before other applicable expenses and taxes (not guaranteed net profit).
@@ -820,7 +881,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
             )}
           </div>
 
-          {tasksList.length > 0 && (
+          {draft.tasksEnabled && tasksList.length > 0 && (
             <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
               <div className="text-[11px] font-medium text-[#6B6862]">
                 Attach Tasks & Games for Special Price Unlock:
@@ -865,7 +926,10 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                 Publish <strong>{draft.name}</strong> to{' '}
                 <strong>{draft.department === 'Mens' ? 'Boys / Men' : 'Girls / Women'}</strong> at{' '}
                 <strong>{formatINR(draft.normalPrice || 0)}</strong>
-                {draft.taskCompletionPrice ? ` (Special: ${formatINR(draft.taskCompletionPrice)})` : ''}?
+                {draft.tasksEnabled && draft.taskCompletionPrice
+                  ? ` (Special: ${formatINR(draft.taskCompletionPrice)})`
+                  : ' (Tasks & Games: Disabled)'}
+                ?
               </p>
               <div className="flex items-center gap-2">
                 <button

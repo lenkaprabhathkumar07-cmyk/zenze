@@ -166,6 +166,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
 
   // Product Assignment State
   const [assignProdId, setAssignProdId] = useState<number>(() => products[0]?.id || 0);
+  const [assignTasksEnabled, setAssignTasksEnabled] = useState<boolean>(false);
   const [assignSpecialPrice, setAssignSpecialPrice] = useState<string>('');
   const [assignTaskIds, setAssignTaskIds] = useState<number[]>([]);
 
@@ -195,6 +196,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     const p = products.find((item) => item.id === assignProdId) || products[0];
     if (!p) return;
     setAssignProdId(p.id);
+    setAssignTasksEnabled(Boolean(p.tasksEnabled));
     setAssignSpecialPrice(p.taskCompletionPrice ? String(p.taskCompletionPrice) : '');
     const assigned = tasks.filter((t) => t.assignedProductIds.includes(p.id)).map((t) => t.id);
     setAssignTaskIds(assigned);
@@ -406,18 +408,36 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
 
   const handleSaveProductAssign = async () => {
     if (!assignProdId) return;
+    const targetProd = products.find((item) => item.id === assignProdId);
+    const specialNum = assignSpecialPrice ? Number(assignSpecialPrice) : 0;
+    if (assignTasksEnabled) {
+      if (!Number.isFinite(specialNum) || specialNum <= 0) {
+        setErrorMsg('Enter a valid Special Challenge Unlock Price (> ₹0) when Tasks & Games are enabled.');
+        return;
+      }
+      if (targetProd && specialNum >= targetProd.priceBreakdown.unitTotal) {
+        setErrorMsg('Special Challenge Unlock Price must be lower than the product normal price.');
+        return;
+      }
+    }
     setSaving(true);
     setErrorMsg(null);
+    setStatusMsg(null);
     try {
       await apiRequest(`/api/admin/products/${assignProdId}/tasks`, {
         method: 'POST',
         token,
         body: {
-          taskCompletionPrice: assignSpecialPrice ? Number(assignSpecialPrice) : null,
-          taskIds: assignTaskIds,
+          tasksEnabled: assignTasksEnabled,
+          taskCompletionPrice: assignTasksEnabled ? specialNum : null,
+          taskIds: assignTasksEnabled ? assignTaskIds : [],
         },
       });
-      setStatusMsg('Updated product special task price and linked challenges.');
+      setStatusMsg(
+        assignTasksEnabled
+          ? 'Enabled Tasks & Games, special challenge price, and linked challenge pool for this product.'
+          : 'Disabled Tasks & Games for this product. Storefront will show normal price only.'
+      );
       await Promise.all([loadData(), onRefresh()]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign tasks.');
@@ -1048,58 +1068,98 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
               >
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} (Normal: {formatINR(p.priceBreakdown.unitTotal)})
+                    {p.name} (Normal: {formatINR(p.priceBreakdown.unitTotal)}) · {p.tasksEnabled ? 'Tasks ON' : 'Tasks OFF'}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block font-medium mb-1">Special Challenge Unlock Price (₹)</label>
-              <input
-                type="number"
-                min={0}
-                value={assignSpecialPrice}
-                onChange={(e) => setAssignSpecialPrice(e.target.value)}
-                placeholder="e.g. 350"
-                className="w-full px-3 py-2.5 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] font-mono-tabular"
-              />
+              <label className="block font-medium mb-1">Apply Tasks &amp; Games?</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAssignTasksEnabled(false)}
+                  className={`px-3 py-2 rounded-md border text-left flex items-center gap-2 cursor-pointer ${
+                    !assignTasksEnabled
+                      ? 'border-[#141413] bg-[#FAF9F7] dark:border-[#F5F3EE] dark:bg-[#0E0E10] font-semibold'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                  }`}
+                >
+                  <input type="radio" readOnly checked={!assignTasksEnabled} className="accent-[#141413]" />
+                  <span>NO – Disable</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssignTasksEnabled(true)}
+                  className={`px-3 py-2 rounded-md border text-left flex items-center gap-2 cursor-pointer ${
+                    assignTasksEnabled
+                      ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                  }`}
+                >
+                  <input type="radio" readOnly checked={assignTasksEnabled} className="accent-[#8C1D2F]" />
+                  <span>YES – Enable</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="space-y-2 text-xs">
-            <div className="font-medium">
-              Eligible Challenge Pool (server draws 6 distinct types per customer session):
+          {assignTasksEnabled ? (
+            <>
+              <div className="max-w-sm text-xs">
+                <label className="block font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
+                  Special Challenge Unlock Price (₹) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={assignSpecialPrice}
+                  onChange={(e) => setAssignSpecialPrice(e.target.value)}
+                  placeholder="e.g. 350"
+                  className="w-full px-3 py-2.5 rounded-md border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] font-mono-tabular"
+                />
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="font-medium">
+                  Eligible Challenge Pool (server draws 6 distinct types per customer session):
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {tasks.map((t) => {
+                    const picked = assignTaskIds.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setAssignTaskIds((prev) =>
+                            picked ? prev.filter((id) => id !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className={`p-3 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer ${
+                          picked
+                            ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]'
+                            : 'border-[#E8E4DC] dark:border-[#27272C]'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-medium">{t.title}</div>
+                          <div className="text-[11px] text-[#6B6862]">
+                            {mapTypeToCore(t.taskType).replace(/_/g, ' ')} {!t.isActive ? '· (Disabled)' : ''}
+                          </div>
+                        </div>
+                        {picked && <Check className="w-4 h-4 text-[#8C1D2F] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs text-[#6B6862] dark:text-[#A39F97]">
+              Tasks &amp; Games are disabled for this product. Customers see only the normal price and order directly with no challenge buttons or discount offers.
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {tasks.map((t) => {
-                const picked = assignTaskIds.includes(t.id);
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() =>
-                      setAssignTaskIds((prev) =>
-                        picked ? prev.filter((id) => id !== t.id) : [...prev, t.id]
-                      )
-                    }
-                    className={`p-3 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer ${
-                      picked
-                        ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C]'
-                    }`}
-                  >
-                    <div>
-                      <div className="font-medium">{t.title}</div>
-                      <div className="text-[11px] text-[#6B6862]">
-                        {mapTypeToCore(t.taskType).replace(/_/g, ' ')} {!t.isActive ? '· (Disabled)' : ''}
-                      </div>
-                    </div>
-                    {picked && <Check className="w-4 h-4 text-[#8C1D2F] shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           <button
             type="button"
@@ -1107,7 +1167,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
             onClick={handleSaveProductAssign}
             className="px-4 py-2.5 rounded-md bg-[#141413] dark:bg-[#8C1D2F] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
           >
-            {saving ? 'Saving...' : 'Save Product Challenge Pool'}
+            {saving ? 'Saving...' : 'Save Product Tasks & Games Setting'}
           </button>
         </div>
       ) : subTab === 'reviews' ? (

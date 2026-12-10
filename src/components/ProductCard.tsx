@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { Heart } from 'lucide-react';
+import { GitCompareArrows, Heart, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
 import { SmartImage } from './SmartImage';
 
 export function ProductCard({ product }: { product: Product }) {
-  const { navigate, wishlistIds, toggleWishlist } = useStore();
+  const { navigate, wishlistIds, toggleWishlist, compareIds, toggleCompare } = useStore();
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
 
   const activeVariant = product.variants[selectedVariantIdx] || product.variants[0];
@@ -37,6 +37,9 @@ export function ProductCard({ product }: { product: Product }) {
   );
 
   const isWishlisted = wishlistIds.includes(product.id);
+  const isCompared = compareIds.includes(product.id);
+  const reviewCount = product.reviewSummary?.reviewCount || 0;
+  const averageRating = product.reviewSummary?.averageRating || 0;
 
   return (
     <article className="group flex flex-col min-w-0 h-full">
@@ -95,6 +98,14 @@ export function ProductCard({ product }: { product: Product }) {
               {product.name}
             </h3>
           </button>
+
+          {reviewCount > 0 && (
+            <div className="inline-flex items-center gap-1 text-[11px] font-medium text-[#141413] dark:text-[#F5F3EE]">
+              <Star className="w-3.5 h-3.5 fill-[#B45309] text-[#B45309]" />
+              <span className="font-mono-tabular">{averageRating.toFixed(1)}</span>
+              <span className="text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">({reviewCount})</span>
+            </div>
+          )}
 
           {/* Interactive real-photo colour swatches */}
           {product.variants.length > 0 && (
@@ -156,13 +167,29 @@ export function ProductCard({ product }: { product: Product }) {
               Offer: {product.priceBreakdown.appliedOfferTitle}
             </p>
           )}
-          <button
-            type="button"
-            onClick={() => navigate(`/product/${product.slug}`)}
-            className="w-full min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer"
-          >
-            View Product
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate(`/product/${product.slug}`)}
+              className="flex-1 min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer"
+            >
+              View Product
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleCompare(product.id)}
+              aria-label={isCompared ? `Remove ${product.name} from compare` : `Add ${product.name} to compare`}
+              title={isCompared ? 'In Compare list' : 'Compare Dress'}
+              className={`min-h-[40px] px-2.5 py-2 rounded-md border text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+                isCompared
+                  ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 text-[#8C1D2F] dark:border-[#C43E52] dark:bg-[#C43E52]/15 dark:text-[#E06D7E]'
+                  : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#57544F] dark:text-[#A39F97] hover:border-[#141413] dark:hover:border-[#F5F3EE]'
+              }`}
+            >
+              <GitCompareArrows className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isCompared ? 'Added' : 'Compare'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </article>

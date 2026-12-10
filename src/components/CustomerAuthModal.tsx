@@ -13,6 +13,13 @@ export function CustomerAuthModal() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [referralCodeInput, setReferralCodeInput] = useState(() => {
+    try {
+      return (window.sessionStorage.getItem('zenze_pending_ref') || '').trim().toUpperCase();
+    } catch {
+      return '';
+    }
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,6 +107,7 @@ export function CustomerAuthModal() {
         setCustomerAuth(res.user, res.token);
         showToast(`Welcome back, ${res.user.name}.`);
       } else {
+        const submittedRef = referralCodeInput.trim().toUpperCase() || pendingReferralCode;
         const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
           method: 'POST',
           body: {
@@ -107,7 +115,7 @@ export function CustomerAuthModal() {
             email: email.trim(),
             phone: phone.trim(),
             password,
-            referralCode: pendingReferralCode || undefined,
+            referralCode: submittedRef || undefined,
             visitorKey: visitorKey || undefined,
           },
         });
@@ -218,6 +226,18 @@ export function CustomerAuthModal() {
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91 98200 11223"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] focus:outline-none focus:border-[#8C1D2F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  Referral Code (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={referralCodeInput}
+                  onChange={(e) => setReferralCodeInput(e.target.value.toUpperCase())}
+                  placeholder="e.g. ZK0001A2B3"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] focus:outline-none focus:border-[#8C1D2F] uppercase font-mono-tabular"
                 />
               </div>
             </>

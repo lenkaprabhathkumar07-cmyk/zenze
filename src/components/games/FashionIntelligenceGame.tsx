@@ -7,6 +7,7 @@ import type { GameModuleProps } from './types';
 
 export function FashionIntelligenceGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -14,6 +15,7 @@ export function FashionIntelligenceGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const options = task.publicConfig.options || [];
   const hintsRevealed = task.publicConfig.hintsRevealed || [];
   const currentStep = task.publicConfig.currentStep || 1;
@@ -40,7 +42,7 @@ export function FashionIntelligenceGame({
     playTapSound();
     try {
       const res = await apiRequest<{ hintsRevealed: string[]; session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,
@@ -64,7 +66,7 @@ export function FashionIntelligenceGame({
         roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: { sessionKey, selectedOptionIndex: selectedIndex },

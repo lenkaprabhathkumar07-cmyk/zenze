@@ -1,24 +1,48 @@
 import React from 'react';
-import { Clock, Mail, MapPin, MessageSquare, Phone } from 'lucide-react';
+import { Clock, Headphones, Mail, MapPin, MessageSquare, Phone, PhoneCall, PhoneOff } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { useStore } from '../context/StoreContext';
 
 export function ContactPage() {
-  const { navigate, settings, brandIdentity, customerUser, setAuthModalOpen } = useStore();
+  const { navigate, settings, supportSettings, brandIdentity, customerUser, setAuthModalOpen } = useStore();
   const brandName = brandIdentity.brandName || settings.brandName || 'ZENZE';
   const supportEmail = brandIdentity.supportEmail || settings.supportEmail || 'concierge@zenze.fashion';
+  const canCallSupport = Boolean(
+    supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone
+  );
 
   return (
     <div className="max-w-5xl 2xl:max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-16 space-y-8 sm:space-y-12">
       <section className="rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141418] p-5 sm:p-12 flex flex-col md:flex-row md:items-center justify-between gap-6 sm:gap-8">
         <div className="space-y-3 max-w-xl min-w-0">
-          <BrandLogo variant="simplified" imgClassName="h-8" />
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+            <Headphones className="w-4 h-4" />
+            <span>Help &amp; Support Center</span>
+          </div>
           <h1 className="font-display text-[clamp(1.75rem,3.6vw,2.5rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            Contact {brandName} Atelier Concierge
+            {brandName} Client Care &amp; Atelier Support
           </h1>
           <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
-            Questions on fabric sourcing, body measurements, bespoke bridal timelines, or active order deliveries? Reach our client concierge desk directly.
+            {supportSettings.supportNote ||
+              'Questions on fabric sourcing, body measurements, bespoke bridal timelines, or active order deliveries? Reach our client support desk directly.'}
           </p>
+
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            {canCallSupport ? (
+              <a
+                href={`tel:${supportSettings.dialablePhone}`}
+                className="inline-flex items-center gap-2 min-h-[44px] px-6 py-3 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white text-xs font-semibold tracking-wider uppercase transition-colors"
+              >
+                <PhoneCall className="w-4 h-4" />
+                <span>Call Support · {supportSettings.supportPhone}</span>
+              </a>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#1B1B20] text-xs text-[#6B6862] dark:text-[#A39F97]">
+                <PhoneOff className="w-4 h-4 shrink-0" />
+                <span>Phone support is currently unavailable. Please use email or support tickets below.</span>
+              </div>
+            )}
+          </div>
         </div>
         <div className="shrink-0">
           <BrandLogo variant="submark" imgClassName="h-16 sm:h-20 opacity-90" />
@@ -40,13 +64,32 @@ export function ContactPage() {
                 </a>
               </div>
             </div>
+
             <div className="flex items-start gap-3">
               <Phone className="w-4 h-4 mt-1 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
-              <div>
-                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Atelier Telephone &amp; WhatsApp Desk</div>
-                <div>{settings.supportPhone || '+91 98201 44500'}</div>
+              <div className="space-y-1">
+                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Customer Support Phone</div>
+                {canCallSupport ? (
+                  <div className="space-y-1.5">
+                    <div className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE] font-medium">
+                      {supportSettings.supportPhone}
+                    </div>
+                    <a
+                      href={`tel:${supportSettings.dialablePhone}`}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline"
+                    >
+                      <PhoneCall className="w-3.5 h-3.5" />
+                      <span>Call Support Now</span>
+                    </a>
+                  </div>
+                ) : (
+                  <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                    Telephone support is currently offline.
+                  </div>
+                )}
               </div>
             </div>
+
             <div className="flex items-start gap-3">
               <MapPin className="w-4 h-4 mt-1 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
               <div>
@@ -54,11 +97,12 @@ export function ContactPage() {
                 <div>{settings.atelierCity || 'Mumbai · Bengaluru · New Delhi'}</div>
               </div>
             </div>
+
             <div className="flex items-start gap-3">
               <Clock className="w-4 h-4 mt-1 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
               <div>
-                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Concierge Hours</div>
-                <div>Monday – Saturday · 10:00 AM to 8:00 PM IST</div>
+                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Support Hours</div>
+                <div>{supportSettings.supportHours || 'Monday – Saturday · 10:00 AM to 7:00 PM IST'}</div>
               </div>
             </div>
           </div>
@@ -79,7 +123,7 @@ export function ContactPage() {
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => (customerUser ? navigate('/customer') : setAuthModalOpen(true))}
+              onClick={() => (customerUser ? navigate('/account?tab=care') : setAuthModalOpen(true))}
               className="min-h-[42px] px-5 py-2.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white text-xs font-semibold tracking-wider uppercase transition-colors cursor-pointer"
             >
               {customerUser ? 'Open Support Desk' : 'Sign In for Support'}

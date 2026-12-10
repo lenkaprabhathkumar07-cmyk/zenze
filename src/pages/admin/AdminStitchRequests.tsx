@@ -122,6 +122,8 @@ export function AdminStitchRequests({
   // Tailor approvals filtering & review notes
   const [approvalFilter, setApprovalFilter] = useState<'all' | TailorDesignApprovalStatus>('all');
   const [reviewNotes, setReviewNotes] = useState<Record<number, string>>({});
+  const [designTasksEnabled, setDesignTasksEnabled] = useState<Record<number, boolean>>({});
+  const [designSpecialPrices, setDesignSpecialPrices] = useState<Record<number, string>>({});
   const [updatingDesignId, setUpdatingDesignId] = useState<number | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -151,6 +153,25 @@ export function AdminStitchRequests({
         const next: Record<number, string> = {};
         for (const d of loadedDesigns) {
           next[d.id] = prev[d.id] !== undefined ? prev[d.id] : d.approvalNotes || '';
+        }
+        return next;
+      });
+      setDesignTasksEnabled((prev) => {
+        const next: Record<number, boolean> = {};
+        for (const d of loadedDesigns) {
+          next[d.id] = prev[d.id] !== undefined ? prev[d.id] : Boolean(d.tasksEnabled);
+        }
+        return next;
+      });
+      setDesignSpecialPrices((prev) => {
+        const next: Record<number, string> = {};
+        for (const d of loadedDesigns) {
+          next[d.id] =
+            prev[d.id] !== undefined
+              ? prev[d.id]
+              : d.taskCompletionPrice != null
+                ? String(d.taskCompletionPrice)
+                : '';
         }
         return next;
       });
@@ -313,6 +334,25 @@ export function AdminStitchRequests({
     approvalStatus: TailorDesignApprovalStatus,
     isActive: boolean
   ) => {
+    const tasksOn = designTasksEnabled[design.id] ?? Boolean(design.tasksEnabled);
+    const specialRaw = (designSpecialPrices[design.id] ?? '').trim();
+    const specialNum = specialRaw === '' ? null : Number(specialRaw);
+    const normalTotal =
+      Number(design.totalPrice || 0) > 0
+        ? Number(design.totalPrice)
+        : Number(design.fabricPrice ?? design.startingPrice ?? 0) + Number(design.stitchingCharges || 0);
+
+    if (tasksOn && approvalStatus !== 'rejected') {
+      if (specialNum === null || !Number.isFinite(specialNum) || specialNum <= 0) {
+        setError(`Enter a valid Special Request Price (> ₹0) for "${design.title}" or disable Tasks & Games.`);
+        return;
+      }
+      if (normalTotal > 0 && specialNum >= normalTotal) {
+        setError(`Special Request Price for "${design.title}" must be lower than ${formatINR(normalTotal)}.`);
+        return;
+      }
+    }
+
     setUpdatingDesignId(design.id);
     setFeedback(null);
     setError(null);
@@ -326,13 +366,20 @@ export function AdminStitchRequests({
             approvalStatus,
             isActive,
             approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
+            tasksEnabled: tasksOn,
+            taskCompletionPrice: tasksOn ? specialNum : null,
           },
         }
       );
       setDesigns((prev) => prev.map((d) => (d.id === design.id ? res.design : d)));
+      setDesignTasksEnabled((prev) => ({ ...prev, [design.id]: Boolean(res.design.tasksEnabled) }));
+      setDesignSpecialPrices((prev) => ({
+        ...prev,
+        [design.id]: res.design.taskCompletionPrice != null ? String(res.design.taskCompletionPrice) : '',
+      }));
       await onRefresh();
       setFeedback(
-        `Design "${design.title}" marked ${approvalStatus}${isActive ? ' (Active)' : ' (Inactive)'}.`
+        `Design "${design.title}" updated (${approvalStatus}${isActive ? ', Active' : ', Inactive'} · Tasks & Games: ${res.design.tasksEnabled ? 'YES' : 'NO'}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update tailor design.');
@@ -522,6 +569,11 @@ export function AdminStitchRequests({
                             >
                               {req.status}
                             </span>
+                            {req.pricingMode === 'task_completion' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E] font-semibold text-[11px]">
+                                Challenge Price Unlocked
+                              </span>
+                            )}
                             {req.convertedOrderNumber && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] font-mono-tabular font-semibold text-[11px]">
                                 <PackageCheck className="w-3 h-3" />
@@ -556,6 +608,15 @@ export function AdminStitchRequests({
                             <strong className="font-mono-tabular">
                               {formatINR(req.quotedPriceSnapshot ?? req.totalPrice)}
                             </strong>
+                            {req.pricingMode === 'task_completion' && req.specialPriceSnapshot != null && (
+                              <>
+                                {' '}
+                                · Special Request Price:{' '}
+                                <strong className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
+                                  {formatINR(req.specialPriceSnapshot)}
+                                </strong>
+                              </>
+                            )}
                             {req.agreedPrice !== null && req.agreedPrice !== undefined && (
                               <>
                                 {' '}
@@ -1067,6 +1128,79 @@ export function AdminStitchRequests({
                         </div>
                       </div>
 
+                      {/* Admin-Only Tasks & Games Setting for Stitch My Dress Design */}
+                      <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            Apply Tasks &amp; Games? (Admin Only)
+                          </span>
+                          <span className="text-[11px] text-[#6B6862]">
+                            Tailors cannot control this setting.
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDesignTasksEnabled((prev) => ({ ...prev, [d.id]: false }))
+                            }
+                            className={`px-2.5 py-1.5 rounded border text-left flex items-center gap-1.5 cursor-pointer ${
+                              !(designTasksEnabled[d.id] ?? Boolean(d.tasksEnabled))
+                                ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                                : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              readOnly
+                              checked={!(designTasksEnabled[d.id] ?? Boolean(d.tasksEnabled))}
+                              className="accent-[#141413]"
+                            />
+                            <span>NO – Disable Tasks &amp; Games</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDesignTasksEnabled((prev) => ({ ...prev, [d.id]: true }))
+                            }
+                            className={`px-2.5 py-1.5 rounded border text-left flex items-center gap-1.5 cursor-pointer ${
+                              designTasksEnabled[d.id] ?? Boolean(d.tasksEnabled)
+                                ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                                : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              readOnly
+                              checked={designTasksEnabled[d.id] ?? Boolean(d.tasksEnabled)}
+                              className="accent-[#8C1D2F]"
+                            />
+                            <span>YES – Enable Tasks &amp; Games</span>
+                          </button>
+                        </div>
+
+                        {(designTasksEnabled[d.id] ?? Boolean(d.tasksEnabled)) && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <label className="font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                              Special Request Price (₹) *:
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={designSpecialPrices[d.id] ?? ''}
+                              onChange={(e) =>
+                                setDesignSpecialPrices((prev) => ({
+                                  ...prev,
+                                  [d.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={`Below ${formatINR(total)}`}
+                              className="w-40 px-2.5 py-1 rounded border border-[#8C1D2F] bg-white dark:bg-[#16161A] font-mono-tabular"
+                            />
+                          </div>
+                        )}
+                      </div>
+
                       <div>
                         <label className="block font-semibold mb-1">Admin Review Note</label>
                         <input
@@ -1090,7 +1224,15 @@ export function AdminStitchRequests({
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#16A34A] text-white font-semibold cursor-pointer disabled:opacity-50"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve & Publish</span>
+                          <span>Approve &amp; Publish</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingDesignId === d.id}
+                          onClick={() => handleReviewDesign(d, d.approvalStatus, d.isActive)}
+                          className="px-3 py-1.5 rounded-lg border border-[#141413] dark:border-[#F5F3EE] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Save Settings
                         </button>
                         <button
                           type="button"

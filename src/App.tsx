@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import { CinematicSplashIntro } from './components/CinematicSplashIntro';
+import { CompareTray } from './components/CompareTray';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { CustomerFooter } from './components/CustomerFooter';
 import { CustomerHeader } from './components/CustomerHeader';
@@ -8,6 +9,7 @@ import { StoreProvider, useStore } from './context/StoreContext';
 import { AdminPanel } from './pages/admin/AdminPanel';
 import { AboutPage } from './pages/AboutPage';
 import { CartCheckoutPage } from './pages/CartCheckoutPage';
+import { ComparePage } from './pages/ComparePage';
 import { ContactPage } from './pages/ContactPage';
 import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
 import { CustomerPortalPage } from './pages/CustomerPortalPage';
@@ -94,8 +96,10 @@ function RouterView() {
     content = <StitchMyDressPage />;
   } else if (path === '/about') {
     content = <AboutPage />;
-  } else if (path === '/contact') {
+  } else if (path === '/contact' || path === '/support') {
     content = <ContactPage />;
+  } else if (path === '/compare') {
+    content = <ComparePage />;
   } else if (path === '/shop') {
     content = <ShopPage mode="shop" />;
   } else if (path === '/explore' || path === '/categories') {
@@ -125,6 +129,7 @@ function RouterView() {
       <CustomerHeader />
       <main className="flex-1 min-w-0">{content}</main>
       <CustomerFooter />
+      <CompareTray />
       <MobileBottomNav />
       <CustomerAuthModal />
       {toast && (

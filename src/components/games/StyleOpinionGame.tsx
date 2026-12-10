@@ -8,6 +8,7 @@ import type { GameModuleProps } from './types';
 
 export function StyleOpinionGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -15,6 +16,7 @@ export function StyleOpinionGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const pairingOptions = task.publicConfig.pairingOptions || [];
   const currentStep = task.publicConfig.currentStep || 1;
   const totalSteps = task.publicConfig.totalSteps || 4;
@@ -43,7 +45,7 @@ export function StyleOpinionGame({
         roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: {

@@ -33,6 +33,7 @@ import { hashSignal } from './gameEngine.ts';
 import {
   bindGuestTaskSessionToUser,
   buildCustomerTaskSessionResponse,
+  buildTailorDesignTaskSessionResponse,
   qualifyReferralVisitOrSignup,
   registerSmartAdminAndTaskRoutes,
 } from './smartRoutes.ts';
@@ -169,6 +170,26 @@ import type {
   SupportTicketCategory,
   SupportTicketStatus,
 } from '../shared/types.ts';
+import {
+  createVerifiedReview,
+  deleteAdminReview,
+  evaluateOrderReferralReward,
+  getCustomerReferralOverview,
+  getPersonalizedRecommendations,
+  getProductReviewsData,
+  getReferralProgramConfig,
+  getSupportCenterSettings,
+  listAdminReferrals,
+  listAdminReviews,
+  listOrderStatusHistory,
+  moderateReview,
+  recordOrderStatusHistory,
+  recordProductView,
+  registerCustomerReferral,
+  saveReferralProgramConfig,
+  saveSupportCenterSettings,
+  setManualOrderStatus,
+} from './featureService.ts';
 
 function generateCustomerReferralCode(userId: number): string {
   const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
@@ -408,6 +429,8 @@ export function registerApiRoutes(app: Express): void {
   // ==================== PUBLIC STOREFRONT ====================
   app.get('/api/storefront/init', optionalAuth, (_req: Request, res: Response) => {
     const settings = getWebsiteSettings();
+    const supportSettings = getSupportCenterSettings();
+    settings.supportPhone = supportSettings.isCallable ? supportSettings.supportPhone : '';
     const categories = db
       .prepare(`SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC, id ASC`)
       .all()
@@ -446,7 +469,7 @@ export function registerApiRoutes(app: Express): void {
         `SELECT * FROM tailor_designs WHERE approval_status = 'approved' AND is_active = 1 ORDER BY id DESC`
       )
       .all() as Array<Record<string, unknown>>;
-    const tailorDesigns = tailorDesignRows.map(mapTailorDesign);
+    const tailorDesigns = tailorDesignRows.map((r) => mapTailorDesign(r));
     const taxConfig = getTaxRegistrationConfig();
     const activeRules = getAllPricingRules().filter((r) => r.isEnabled && r.amount > 0);
     const pricingAddons = {
@@ -456,6 +479,7 @@ export function registerApiRoutes(app: Express): void {
 
     res.json({
       settings,
+      supportSettings,
       brandIdentity,
       categories,
       sizes,
@@ -475,6 +499,10 @@ export function registerApiRoutes(app: Express): void {
         keyId: razorpay.keyId,
       },
     });
+  });
+
+  app.get('/api/support-settings', (_req: Request, res: Response) => {
+    res.json({ supportSettings: getSupportCenterSettings() });
   });
 
   app.get('/api/offers/active', (_req: Request, res: Response) => {
@@ -563,6 +591,153 @@ export function registerApiRoutes(app: Express): void {
     res.json({ products });
   });
 
+  app.get('/api/products/compare', (req: Request, res: Response) => {
+    const rawIds = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      )
+    );
+    if (ids.length > 3) {
+      res.status(400).json({ error: 'You can compare up to 3 dresses at a time.' });
+      return;
+    }
+    if (ids.length === 0) {
+      res.json({ products: [] });
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT * FROM products WHERE id IN (${placeholders}) AND is_published = 1`)
+      .all(...ids) as Array<Record<string, unknown>>;
+    const hydrated = rows.map((r) => hydrateProduct(r, false));
+    const byId = new Map(hydrated.map((p) => [p.id, p]));
+    const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+    res.json({ products: ordered });
+  });
+
+  app.get('/api/recommendations', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const productId = req.query.productId ? Number(req.query.productId) : null;
+    const department = typeof req.query.department === 'string' ? req.query.department.trim() : '';
+    const limit = req.query.limit ? Number(req.query.limit) : 4;
+    const rawViewed = typeof req.query.viewedIds === 'string' ? req.query.viewedIds : '';
+    const viewedIds = rawViewed
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    const visitorKey = String(req.headers['x-zenze-task-session'] || req.query.visitorKey || '').trim();
+
+    const data = getPersonalizedRecommendations({
+      currentProductId: productId,
+      userId: req.user?.id ?? null,
+      visitorKey,
+      viewedIds,
+      department,
+      limit,
+    });
+    res.json(data);
+  });
+
+  app.post('/api/products/:slug/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const slug = String(req.params.slug || '');
+    const row = db
+      .prepare(`SELECT id FROM products WHERE slug = ? AND is_published = 1`)
+      .get(slug) as { id: number } | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const visitorKey = String(
+      (req.body as { visitorKey?: string })?.visitorKey || req.headers['x-zenze-task-session'] || ''
+    ).trim();
+    recordProductView(Number(row.id), req.user?.id ?? null, visitorKey);
+    res.json({ recorded: true });
+  });
+
+  app.get('/api/products/:slug/reviews', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const slug = String(req.params.slug || '');
+    const row = db
+      .prepare(`SELECT id FROM products WHERE slug = ? AND is_published = 1`)
+      .get(slug) as { id: number } | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const data = getProductReviewsData(Number(row.id), req.user?.id ?? null);
+    res.json(data);
+  });
+
+  app.post('/api/products/:slug/reviews', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const slug = String(req.params.slug || '');
+    const row = db
+      .prepare(`SELECT id FROM products WHERE slug = ? AND is_published = 1`)
+      .get(slug) as { id: number } | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      orderItemId?: number;
+      rating?: number;
+      title?: string;
+      comment?: string;
+      photoUrls?: string[];
+    };
+    const result = createVerifiedReview({
+      userId: req.user!.id,
+      productId: Number(row.id),
+      orderItemId: body.orderItemId,
+      rating: Number(body.rating),
+      title: body.title,
+      comment: String(body.comment || ''),
+      photoUrls: body.photoUrls,
+    });
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({
+      review: result.review,
+      summary: result.summary,
+    });
+  });
+
+  app.post('/api/reviews/upload-photo', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP review photos are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'review')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 18) || 'review';
+    const targetName = `rev-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
   app.get('/api/products/:slug', (req: Request, res: Response) => {
     const slug = String(req.params.slug || '');
     const row = db
@@ -630,8 +805,12 @@ export function registerApiRoutes(app: Express): void {
         .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
         .get(item.variantId, item.productId) as Record<string, unknown> | undefined;
 
-      const taskKey = String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim();
+      const prodTasksEnabled = Boolean(prod.tasks_enabled);
+      const taskKey = prodTasksEnabled
+        ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
+        : '';
       const taskUnlocked =
+        prodTasksEnabled &&
         Boolean(taskKey) &&
         Boolean(
           buildCustomerTaskSessionResponse({
@@ -810,16 +989,30 @@ export function registerApiRoutes(app: Express): void {
       bindGuestTaskSessionToUser(incomingTaskKey, userId);
     }
 
-    if (inviteReferralCode && String(inviteReferralCode).trim().toUpperCase().startsWith('ZENZE-')) {
-      qualifyReferralVisitOrSignup({
-        referralCode: String(inviteReferralCode).trim(),
-        visitorKey: incomingTaskKey,
-        visitorUserId: userId,
-        visitorEmail: cleanEmail,
-        ipHash: hashSignal(req.ip || req.socket.remoteAddress || 'unknown'),
-        uaHash: hashSignal(String(req.headers['user-agent'] || 'ua')),
-        isSignup: true,
-      });
+    if (inviteReferralCode && String(inviteReferralCode).trim()) {
+      const cleanInvite = String(inviteReferralCode).trim().toUpperCase();
+      const ipHash = hashSignal(req.ip || req.socket.remoteAddress || 'unknown');
+      const uaHash = hashSignal(String(req.headers['user-agent'] || 'ua'));
+      if (cleanInvite.startsWith('ZENZE-')) {
+        qualifyReferralVisitOrSignup({
+          referralCode: cleanInvite,
+          visitorKey: incomingTaskKey,
+          visitorUserId: userId,
+          visitorEmail: cleanEmail,
+          ipHash,
+          uaHash,
+          isSignup: true,
+        });
+      } else {
+        registerCustomerReferral({
+          referralCode: cleanInvite,
+          newUserId: userId,
+          newUserEmail: cleanEmail,
+          newUserPhone: cleanPhone,
+          ipHash,
+          uaHash,
+        });
+      }
     }
 
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
@@ -1459,6 +1652,12 @@ export function registerApiRoutes(app: Express): void {
           ? 'Style Insider'
           : 'Member';
 
+    const referralSummary = getCustomerReferralOverview(
+      user.id,
+      preferences.referralCode,
+      getAppBaseUrl(req)
+    );
+
     const rewards: CustomerRewardsSummary = {
       completedOrdersCount,
       totalOrdersCount,
@@ -1468,6 +1667,14 @@ export function registerApiRoutes(app: Express): void {
       memberTier,
       unlockedCouponsCount: availableCoupons.filter((c) => c.isEligible).length,
       referralCode: preferences.referralCode,
+      rewardBalance: referralSummary.rewardBalance,
+      totalEarnedRewards: referralSummary.totalEarnedRewards,
+      pendingReferralRewards: referralSummary.pendingReferralRewards,
+      referralLink: referralSummary.referralLink,
+      referralStats: referralSummary.referralStats,
+      eligibilityConfig: referralSummary.eligibilityConfig,
+      referralHistory: referralSummary.referralHistory,
+      rewardTransactions: referralSummary.rewardTransactions,
     };
 
     const notifRows = db
@@ -1639,6 +1846,11 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true });
   });
 
+  app.get('/api/account/referrals', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const prefs = ensureCustomerPreferences(req.user!.id, req.user!.name, req.user!.phone);
+    res.json(getCustomerReferralOverview(req.user!.id, prefs.referralCode, getAppBaseUrl(req)));
+  });
+
   app.get('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const rows = db
       .prepare(
@@ -1648,8 +1860,42 @@ export function registerApiRoutes(app: Express): void {
     res.json({ products: rows.map((r) => hydrateProduct(r, false)) });
   });
 
+  app.post('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number((req.body as { productId?: number }).productId);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(400).json({ error: 'Valid productId is required.' });
+      return;
+    }
+    const prod = db.prepare(`SELECT id FROM products WHERE id = ? AND is_published = 1`).get(productId);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    db.prepare(`INSERT OR IGNORE INTO wishlist (user_id, product_id) VALUES (?, ?)`).run(req.user!.id, productId);
+    res.status(201).json({ saved: true, productId });
+  });
+
+  app.delete('/api/wishlist/:productId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.productId);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(400).json({ error: 'Valid productId is required.' });
+      return;
+    }
+    db.prepare(`DELETE FROM wishlist WHERE user_id = ? AND product_id = ?`).run(req.user!.id, productId);
+    res.json({ saved: false, productId });
+  });
+
   app.post('/api/wishlist/toggle', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const productId = Number((req.body as { productId?: number }).productId);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(400).json({ error: 'Valid productId is required.' });
+      return;
+    }
+    const prod = db.prepare(`SELECT id FROM products WHERE id = ? AND is_published = 1`).get(productId);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
     const exists = db
       .prepare(`SELECT id FROM wishlist WHERE user_id = ? AND product_id = ?`)
       .get(req.user!.id, productId);
@@ -1657,7 +1903,7 @@ export function registerApiRoutes(app: Express): void {
       db.prepare(`DELETE FROM wishlist WHERE user_id = ? AND product_id = ?`).run(req.user!.id, productId);
       res.json({ saved: false });
     } else {
-      db.prepare(`INSERT INTO wishlist (user_id, product_id) VALUES (?, ?)`).run(req.user!.id, productId);
+      db.prepare(`INSERT OR IGNORE INTO wishlist (user_id, product_id) VALUES (?, ?)`).run(req.user!.id, productId);
       res.json({ saved: true });
     }
   });
@@ -1757,8 +2003,21 @@ export function registerApiRoutes(app: Express): void {
           .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
           .get(prod.id) as { image_url: string } | undefined;
 
-        const taskKey = String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim();
+        const prodTasksEnabled = Boolean(prod.tasks_enabled);
+        const requestedPricingMode = (item as { pricingMode?: string }).pricingMode;
+        const requestedSpecial =
+          requestedPricingMode === 'task_completion' || Boolean((item as { useSpecialPrice?: boolean }).useSpecialPrice);
+        if (!prodTasksEnabled && requestedSpecial) {
+          res.status(403).json({
+            error: `Tasks & Games special pricing is disabled for ${String(prod.name)}.`,
+          });
+          return;
+        }
+        const taskKey = prodTasksEnabled
+          ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
+          : '';
         const taskUnlocked =
+          prodTasksEnabled &&
           Boolean(taskKey) &&
           Boolean(
             buildCustomerTaskSessionResponse({
@@ -1767,6 +2026,12 @@ export function registerApiRoutes(app: Express): void {
               userId: req.user!.id,
             }).unlockedSpecialPrice
           );
+        if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
+          res.status(403).json({
+            error: `Complete all 6 assigned challenges before ordering ${String(prod.name)} at the special price.`,
+          });
+          return;
+        }
 
         const normalBreakdown = calculateCustomerPriceBreakdown({
           productId: Number(prod.id),
@@ -1824,6 +2089,7 @@ export function registerApiRoutes(app: Express): void {
           input: { ...item, quantity: qty },
           breakdown,
           pricingMode: taskUnlocked ? ('task_completion' as const) : ('normal' as const),
+          tasksEnabledSnapshot: prodTasksEnabled ? 1 : 0,
           normalUnitPrice: normalBreakdown.unitTotal,
           specialUnitPrice: taskUnlocked ? breakdown.unitTotal : null,
           taskKey,
@@ -1872,6 +2138,7 @@ export function registerApiRoutes(app: Express): void {
         input: CartItemInput;
         breakdown: ReturnType<typeof calculateCustomerPriceBreakdown>;
         pricingMode: 'normal' | 'task_completion';
+        tasksEnabledSnapshot: number;
         normalUnitPrice: number;
         specialUnitPrice: number | null;
         taskKey: string;
@@ -1879,7 +2146,7 @@ export function registerApiRoutes(app: Express): void {
       const anyTaskCompleted = extendedPrepared.some((pi) => pi.pricingMode === 'task_completion');
       const firstTaskKey = extendedPrepared.find((pi) => pi.taskKey)?.taskKey || '';
 
-      const initialOrderStatus = isCodOrder ? 'Order Confirmed' : 'Payment Pending';
+      const initialOrderStatus = 'Order Received';
       const effectiveDueNow = isCodOrder ? 0 : dueNow;
       const effectiveRemainingBalance = isCodOrder ? totalAmount : remainingBalance;
 
@@ -1927,14 +2194,20 @@ export function registerApiRoutes(app: Express): void {
       }
 
       const orderId = Number(orderRes.lastInsertRowid);
+      recordOrderStatusHistory(
+        orderId,
+        initialOrderStatus,
+        isCodOrder ? 'Cash on Delivery order received.' : 'Order received awaiting payment verification.',
+        req.user!.email
+      );
 
       const insertItem = db.prepare(
         `INSERT INTO order_items (
           order_id, product_id, variant_id, product_name, product_type,
           color_name, color_image_url, size_code, fabric_selected, quantity,
           unit_price, advance_percentage, advance_amount, remaining_amount,
-          price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const item of extendedPrepared) {
@@ -1956,6 +2229,7 @@ export function registerApiRoutes(app: Express): void {
           JSON.stringify(item.breakdown),
           item.input.customizationNotes || '',
           item.pricingMode,
+          item.tasksEnabledSnapshot,
           item.normalUnitPrice,
           item.specialUnitPrice
         );
@@ -2004,9 +2278,10 @@ export function registerApiRoutes(app: Express): void {
             fabricSelected: String(customItem.fabric_selected),
             appBaseUrl: getAppBaseUrl(req),
           });
-          db.prepare(`UPDATE orders SET order_status = 'Measurement Pending' WHERE id = ?`).run(orderId);
         }
       }
+
+      evaluateOrderReferralReward(orderId);
 
       const gatewayOrder = isCodOrder
         ? {
@@ -2141,20 +2416,17 @@ export function registerApiRoutes(app: Express): void {
     const isCustom = order.product_type_summary !== 'ready_to_ship';
 
     let newPaymentStatus = 'paid';
-    let newOrderStatus = 'Order Confirmed';
-
     if (paymentStage === 'advance' || newRemaining > 0) {
       newPaymentStatus = 'advance_paid';
-      newOrderStatus = 'Advance Payment Received';
     } else if (paymentStage === 'remaining_balance') {
       newPaymentStatus = 'paid';
-      newOrderStatus =
-        String(order.order_status) === 'Payment Pending' ? 'Order Confirmed' : String(order.order_status);
     }
 
+    // Never automatically advance orders.order_status; Admin controls all order status changes manually
     db.prepare(
-      `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, order_status = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(newPaid, newRemaining, newPaymentStatus, newOrderStatus, Number(order.id));
+      `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(newPaid, newRemaining, newPaymentStatus, Number(order.id));
+    evaluateOrderReferralReward(Number(order.id));
 
     // Deduct Ready-to-Ship inventory after verified payment
     if (paymentStage !== 'remaining_balance') {
@@ -2188,7 +2460,6 @@ export function registerApiRoutes(app: Express): void {
           fabricSelected: String(customItem.fabric_selected),
           appBaseUrl: getAppBaseUrl(req),
         });
-        db.prepare(`UPDATE orders SET order_status = 'Measurement Pending' WHERE id = ?`).run(Number(order.id));
       }
     }
 
@@ -2285,6 +2556,7 @@ export function registerApiRoutes(app: Express): void {
         items,
         measurements,
         payments,
+        statusHistory: listOrderStatusHistory(orderId),
         returnEligibilityByItemId,
         returnRequests,
         notifications: notifications.map((n) => ({
@@ -2309,6 +2581,7 @@ export function registerApiRoutes(app: Express): void {
     const customizations = db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(order.id));
     const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
     const refunds = db.prepare(`SELECT * FROM refunds WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
+    const statusHistory = listOrderStatusHistory(Number(order.id));
     const notifications = db
       .prepare(`SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC`)
       .all(Number(order.id))
@@ -2326,6 +2599,7 @@ export function registerApiRoutes(app: Express): void {
         customizations,
         payments,
         refunds,
+        statusHistory,
         notifications,
       },
     });
@@ -2387,6 +2661,13 @@ export function registerApiRoutes(app: Express): void {
     db.prepare(`UPDATE orders SET order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
       Number(order.id)
     );
+    recordOrderStatusHistory(
+      Number(order.id),
+      'Cancelled',
+      reason ? `Order cancelled by customer. Reason: ${reason}` : 'Order cancelled by customer.',
+      req.user!.email
+    );
+    evaluateOrderReferralReward(Number(order.id));
 
     const emailNotification = await sendAdminOrderEmailNotification({
       orderId: Number(order.id),
@@ -2981,11 +3262,7 @@ export function registerApiRoutes(app: Express): void {
       orderItemId
     );
 
-    db.prepare(
-      `UPDATE orders SET order_status = 'Measurements Received', updated_at = datetime('now') WHERE id = ?`
-    ).run(Number(order.id));
-
-    res.json({ saved: true, orderStatus: 'Measurements Received' });
+    res.json({ saved: true, orderStatus: String(order.order_status || 'Order Received') });
   });
 
   // ==================== ADMIN PROTECTED ROUTES ====================
@@ -3230,19 +3507,35 @@ export function registerApiRoutes(app: Express): void {
         : [];
       const estStitchingDays = Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || (productType === 'custom_stitching' ? 10 : 5))));
 
+      const requestedTasksEnabled = canDirectPublish && Boolean(b.tasksEnabled);
       const rawCreateTaskPrice =
-        b.taskCompletionPrice !== undefined
-          ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
-            ? Math.round(Number(b.taskCompletionPrice))
-            : null
-          : DEFAULT_PRICING_STRUCTURE.taskCompletionPrice;
+        b.taskCompletionPrice !== undefined &&
+        b.taskCompletionPrice !== null &&
+        b.taskCompletionPrice !== '' &&
+        Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : null;
+
+      const pricing = (b.pricing || b.costing || {}) as Record<string, unknown>;
+      const plannedSellingPrice =
+        pricing.sellingPrice !== undefined && pricing.sellingPrice !== null && pricing.sellingPrice !== ''
+          ? Number(pricing.sellingPrice)
+          : DEFAULT_PRICING_STRUCTURE.normalPrice;
+      if (requestedTasksEnabled) {
+        if (rawCreateTaskPrice === null || rawCreateTaskPrice <= 0 || rawCreateTaskPrice >= plannedSellingPrice) {
+          res.status(400).json({
+            error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+          });
+          return;
+        }
+      }
 
       const info = db
         .prepare(
           `INSERT INTO products (
             slug, product_code, supplier_id, supplier_name, supplier_contact,
             name, product_type, category_id, collection_name, description,
-            task_completion_price,
+            tasks_enabled, task_completion_price,
             is_published, is_trending, is_new_arrival, is_best_seller, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
             fabric_name, fabric_composition, fabric_quality, dress_material,
@@ -3250,7 +3543,7 @@ export function registerApiRoutes(app: Express): void {
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -3263,6 +3556,7 @@ export function registerApiRoutes(app: Express): void {
           Number(b.categoryId) || 1,
           String(b.collectionName || 'ZENZE Atelier'),
           String(b.description || ''),
+          requestedTasksEnabled ? 1 : 0,
           rawCreateTaskPrice,
           effectivePublished,
           b.isTrending ? 1 : 0,
@@ -3298,7 +3592,6 @@ export function registerApiRoutes(app: Express): void {
         );
 
       const productId = Number(info.lastInsertRowid);
-      const pricing = (b.pricing || b.costing || {}) as Record<string, unknown>;
       const taxCfg = getTaxRegistrationConfig();
       const defaultGstRate =
         taxCfg.isGstRegistered && taxCfg.enableTaxCalculation ? taxCfg.defaultGstRate : 0;
@@ -3558,6 +3851,14 @@ export function registerApiRoutes(app: Express): void {
         ? Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || 7)))
         : Number(existing.estimated_stitching_days || 7);
 
+    const nextTasksEnabled = canDirectPublish
+      ? b.tasksEnabled !== undefined
+        ? b.tasksEnabled
+          ? 1
+          : 0
+        : Number(existing.tasks_enabled || 0)
+      : Number(existing.tasks_enabled || 0);
+
     const nextTaskCompletionPrice =
       b.taskCompletionPrice !== undefined
         ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
@@ -3567,10 +3868,27 @@ export function registerApiRoutes(app: Express): void {
           ? Number(existing.task_completion_price)
           : null;
 
+    if (nextTasksEnabled === 1) {
+      const existingPricingRow = db.prepare(`SELECT selling_price FROM product_pricing WHERE product_id = ?`).get(productId) as
+        | { selling_price: number }
+        | undefined;
+      const incomingPricing = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
+      const effectiveSelling =
+        incomingPricing?.sellingPrice !== undefined && incomingPricing.sellingPrice !== ''
+          ? Number(incomingPricing.sellingPrice)
+          : Number(existingPricingRow?.selling_price ?? 499);
+      if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSelling) {
+        res.status(400).json({
+          error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+        });
+        return;
+      }
+    }
+
     db.prepare(
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
-        task_completion_price = ?,
+        tasks_enabled = ?, task_completion_price = ?,
         supplier_id = ?, supplier_name = ?, supplier_contact = ?,
         is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, style_tags_json = ?, estimated_stitching_days = ?,
         approval_status = ?,
@@ -3589,6 +3907,7 @@ export function registerApiRoutes(app: Express): void {
       Number(b.categoryId ?? existing.category_id),
       String(b.collectionName ?? existing.collection_name),
       String(b.description ?? existing.description),
+      nextTasksEnabled,
       nextTaskCompletionPrice,
       supplierInfo.supplierId,
       supplierInfo.supplierName,
@@ -3830,6 +4149,16 @@ export function registerApiRoutes(app: Express): void {
       ).total
     );
 
+    const canControlTasks =
+      req.user!.role === 'admin' || Boolean(req.user!.permissions?.includes('products.publish'));
+    const nextTasksEnabled = canControlTasks
+      ? b.tasksEnabled !== undefined
+        ? b.tasksEnabled
+          ? 1
+          : 0
+        : Number(existing.tasks_enabled || 0)
+      : Number(existing.tasks_enabled || 0);
+
     const costingTaskPrice =
       b.taskCompletionPrice !== undefined
         ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
@@ -3839,8 +4168,18 @@ export function registerApiRoutes(app: Express): void {
           ? Number(existing.task_completion_price)
           : null;
 
-    if (b.taskCompletionPrice !== undefined) {
-      db.prepare(`UPDATE products SET task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
+    const effectiveCostingSelling =
+      b.sellingPrice !== undefined ? Number(b.sellingPrice) : Number(prevPricing?.selling_price ?? 499);
+    if (nextTasksEnabled === 1 && (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)) {
+      res.status(400).json({
+        error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+      });
+      return;
+    }
+
+    if (b.taskCompletionPrice !== undefined || (canControlTasks && b.tasksEnabled !== undefined)) {
+      db.prepare(`UPDATE products SET tasks_enabled = ?, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextTasksEnabled,
         costingTaskPrice,
         productId
       );
@@ -4008,12 +4347,42 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    const b = req.body as { decision?: 'approve' | 'reject'; publish?: boolean; notes?: string };
+    const b = req.body as {
+      decision?: 'approve' | 'reject';
+      publish?: boolean;
+      notes?: string;
+      tasksEnabled?: boolean;
+      taskCompletionPrice?: number | null;
+    };
     const decision = b.decision === 'reject' ? 'reject' : 'approve';
     const notes = String(b.notes || '').trim();
     if (decision === 'reject' && notes.length < 3) {
       res.status(400).json({ error: 'Please provide rejection feedback notes (min 3 characters).' });
       return;
+    }
+
+    const nextTasksEnabled =
+      b.tasksEnabled !== undefined ? (b.tasksEnabled ? 1 : 0) : Number(existing.tasks_enabled || 0);
+    const nextTaskPrice =
+      b.taskCompletionPrice !== undefined
+        ? b.taskCompletionPrice !== null && Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : null
+        : existing.task_completion_price !== null && existing.task_completion_price !== undefined
+          ? Number(existing.task_completion_price)
+          : null;
+
+    if (decision === 'approve' && nextTasksEnabled === 1) {
+      const priceRow = db.prepare(`SELECT selling_price FROM product_pricing WHERE product_id = ?`).get(productId) as
+        | { selling_price: number }
+        | undefined;
+      const sellingPrice = Number(priceRow?.selling_price ?? 499);
+      if (nextTaskPrice === null || nextTaskPrice <= 0 || nextTaskPrice >= sellingPrice) {
+        res.status(400).json({
+          error: 'When approving with Tasks & Games enabled, Special Price must be greater than ₹0 and lower than normal selling price.',
+        });
+        return;
+      }
     }
 
     const nextApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
@@ -4023,19 +4392,27 @@ export function registerApiRoutes(app: Express): void {
       `UPDATE products
        SET approval_status = ?,
            is_published = ?,
+           tasks_enabled = ?,
+           task_completion_price = ?,
            approval_notes = ?,
            approved_by = ?,
            approved_at = datetime('now'),
            updated_at = datetime('now')
        WHERE id = ?`
-    ).run(nextApprovalStatus, nextPublished, notes, req.user!.email, productId);
+    ).run(nextApprovalStatus, nextPublished, nextTasksEnabled, nextTaskPrice, notes, req.user!.email, productId);
 
     logBusinessAudit({
       entityType: 'product_approval',
       entityId: String(existing.product_code || productId),
       action: decision,
       summary: `Main Admin ${decision}d product ${String(existing.name)} (${nextPublished ? 'published live' : 'unpublished'}).`,
-      after: { approvalStatus: nextApprovalStatus, isPublished: Boolean(nextPublished), notes },
+      after: {
+        approvalStatus: nextApprovalStatus,
+        isPublished: Boolean(nextPublished),
+        tasksEnabled: Boolean(nextTasksEnabled),
+        taskCompletionPrice: nextTaskPrice,
+        notes,
+      },
       actorEmail: req.user!.email,
     });
 
@@ -4290,6 +4667,7 @@ export function registerApiRoutes(app: Express): void {
         measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
         customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
         payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
+        statusHistory: listOrderStatusHistory(Number(o.id)),
       }));
       res.json({ orders: hydrated });
     }
@@ -4297,7 +4675,7 @@ export function registerApiRoutes(app: Express): void {
 
   app.put(
     '/api/admin/orders/:id/status',
-    requirePermission(['stitching.update_progress', 'parcels.update_status', 'support.cancellations']),
+    requireAdmin,
     async (req: AuthenticatedRequest, res: Response) => {
     const orderId = Number(req.params.id);
     const existingOrder = db.prepare(`SELECT id, order_number, order_status, delivered_at FROM orders WHERE id = ?`).get(orderId) as
@@ -4307,60 +4685,68 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const { orderStatus } = req.body as { orderStatus?: string };
+    const { orderStatus, statusNote } = req.body as { orderStatus?: string; statusNote?: string };
     const cleanStatus = String(orderStatus || '').trim();
     if (!cleanStatus) {
       res.status(400).json({ error: 'Order status is required.' });
       return;
     }
-    if (cleanStatus === 'Delivered') {
-      db.prepare(
-        `UPDATE orders SET order_status = ?, delivered_at = COALESCE(delivered_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
-      ).run(cleanStatus, orderId);
-    } else {
-      db.prepare(`UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        cleanStatus,
-        orderId
-      );
+
+    const result = setManualOrderStatus({
+      orderId,
+      nextOrderStatus: cleanStatus,
+      note: statusNote,
+      updatedBy: req.user!.email,
+    });
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
     }
 
     const linkedParcel = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(orderId) as
       | { id: number }
       | undefined;
-    if (linkedParcel && ALLOWED_PARCEL_STATUSES.includes(cleanStatus as ParcelStatus)) {
-      updateParcelStatus({
-        parcelId: Number(linkedParcel.id),
-        status: cleanStatus as ParcelStatus,
-        note: `Synced from order status update (${cleanStatus}).`,
-        actorEmail: req.user!.email,
-      });
-    } else if (linkedParcel && cleanStatus.toLowerCase() === 'cancelled') {
-      db.prepare(`DELETE FROM salary_parcel_allocations WHERE parcel_id = ?`).run(Number(linkedParcel.id));
+    if (linkedParcel) {
+      const mappedParcel =
+        cleanStatus === 'Order Confirmed'
+          ? 'Order Confirmed'
+          : cleanStatus === 'Preparing'
+            ? 'Preparing'
+            : cleanStatus === 'Packing' || cleanStatus === 'Ready for Dispatch'
+              ? 'Packed'
+              : cleanStatus === 'Shipped'
+                ? 'Dispatched'
+                : cleanStatus === 'Delivered'
+                  ? 'Delivered'
+                  : null;
+      if (mappedParcel) {
+        updateParcelStatus({
+          parcelId: Number(linkedParcel.id),
+          status: mappedParcel,
+          note: String(statusNote || '').trim() || `Manual Admin order update (${cleanStatus}).`,
+          actorEmail: req.user!.email,
+        });
+      } else if (cleanStatus === 'Cancelled') {
+        db.prepare(`DELETE FROM salary_parcel_allocations WHERE parcel_id = ?`).run(Number(linkedParcel.id));
+      }
     }
 
     let emailNotificationStatus: string | undefined;
-    if (cleanStatus.toLowerCase() === 'cancelled' && existingOrder.order_status.toLowerCase() !== 'cancelled') {
+    if (cleanStatus === 'Cancelled' && existingOrder.order_status !== 'Cancelled') {
       const emailResult = await sendAdminOrderEmailNotification({
         orderId,
         eventType: 'order_cancellation',
-        eventContext: `Order marked as Cancelled by ${req.user!.name} (${req.user!.email}).`,
+        eventContext: `Order marked as Cancelled manually by ${req.user!.name} (${req.user!.email}).`,
       });
       emailNotificationStatus = emailResult?.deliveryStatus ?? 'failed';
     }
 
-    if (req.user!.staffId) {
-      logStaffActivity({
-        staffId: req.user!.staffId,
-        userId: req.user!.id,
-        staffCode: req.user!.staffCode,
-        roleKey: req.user!.jobRole,
-        eventType: cleanStatus === 'Delivered' || cleanStatus === 'Stitching Completed' ? 'task_completed' : 'action',
-        summary: `Updated Order ${existingOrder.order_number} status to ${cleanStatus}.`,
-        metadata: { orderId, cleanStatus },
-      });
-    }
-
-    res.json({ updated: true, orderStatus: cleanStatus, emailNotificationStatus });
+    res.json({
+      updated: true,
+      orderStatus: cleanStatus,
+      statusHistory: listOrderStatusHistory(orderId),
+      emailNotificationStatus,
+    });
   });
 
   // Measurements & Customizations
@@ -4773,13 +5159,14 @@ export function registerApiRoutes(app: Express): void {
       | undefined;
 
     if (cleanStatus === 'completed' && ref) {
-      db.prepare(`UPDATE orders SET payment_status = 'refunded', order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
+      db.prepare(`UPDATE orders SET payment_status = 'refunded', updated_at = datetime('now') WHERE id = ?`).run(
         ref.order_id
       );
+      evaluateOrderReferralReward(Number(ref.order_id));
       await sendAdminOrderEmailNotification({
         orderId: Number(ref.order_id),
         eventType: 'order_cancellation',
-        eventContext: `Refund of INR ${Number(ref.amount)} completed; order marked as refunded and cancelled.`,
+        eventContext: `Refund of INR ${Number(ref.amount)} completed; payment marked as refunded.`,
       });
     } else if (cleanStatus === 'processing' && ref) {
       await sendAdminOrderEmailNotification({
@@ -6329,7 +6716,12 @@ export function registerApiRoutes(app: Express): void {
   app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const current = getWebsiteSettings();
     const body = (req.body || {}) as Record<string, unknown>;
-    const merged = { ...current, ...body };
+    const supportCfg = getSupportCenterSettings();
+    const merged = {
+      ...current,
+      ...body,
+      supportPhone: supportCfg.isCallable ? supportCfg.supportPhone : '',
+    };
     db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES ('website_settings', ?, datetime('now'))`).run(
       JSON.stringify(merged)
     );
@@ -8092,7 +8484,7 @@ export function registerApiRoutes(app: Express): void {
       .prepare(`SELECT * FROM tailor_designs WHERE ${conditions.join(' AND ')} ORDER BY ${orderBy}`)
       .all(...params) as Array<Record<string, unknown>>;
 
-    res.json({ designs: rows.map(mapTailorDesign) });
+    res.json({ designs: rows.map((r) => mapTailorDesign(r)) });
   });
 
   // Customer: view ONLY own Stitch My Dress requests (never exposes Admin internalNotes)
@@ -8197,6 +8589,59 @@ export function registerApiRoutes(app: Express): void {
       Number(designRow.total_price || 0) > 0
         ? Number(designRow.total_price)
         : fabricPriceSnap + stitchingPriceSnap;
+
+    const isDesignTasksEnabled = Boolean(designRow.tasks_enabled);
+    const rawDesignSpecial = designRow.task_completion_price;
+    const parsedDesignSpecial =
+      rawDesignSpecial !== null && rawDesignSpecial !== undefined && Number(rawDesignSpecial) > 0
+        ? Number(rawDesignSpecial)
+        : null;
+    const requestedPricingMode =
+      b.pricingMode === 'task_completion' || b.useSpecialPrice === true ? 'task_completion' : 'normal';
+    const taskSessionKeyInput = String(b.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim();
+
+    if (!isDesignTasksEnabled && requestedPricingMode === 'task_completion') {
+      res.status(403).json({
+        error: 'Tasks & Games special request pricing is disabled for this design.',
+      });
+      return;
+    }
+
+    let finalQuotedPrice = quotedTotal;
+    let verifiedPricingMode: 'normal' | 'task_completion' = 'normal';
+    let specialPriceSnapshot: number | null =
+      isDesignTasksEnabled && parsedDesignSpecial !== null ? parsedDesignSpecial : null;
+    let verifiedSessionKey = '';
+
+    if (isDesignTasksEnabled && requestedPricingMode === 'task_completion') {
+      if (!taskSessionKeyInput) {
+        res.status(403).json({
+          error: 'Complete all 6 assigned challenges before requesting this design at the special price.',
+        });
+        return;
+      }
+      const taskSess = buildTailorDesignTaskSessionResponse({
+        designRow,
+        sessionKey: taskSessionKeyInput,
+        userId: req.user!.id,
+      });
+      if (
+        !taskSess.unlockedSpecialPrice ||
+        taskSess.specialPrice === null ||
+        taskSess.specialPrice <= 0 ||
+        taskSess.specialPrice >= quotedTotal
+      ) {
+        res.status(403).json({
+          error: 'Special challenge price has not been unlocked yet. Complete all 6 assigned challenges first.',
+        });
+        return;
+      }
+      finalQuotedPrice = taskSess.specialPrice;
+      verifiedPricingMode = 'task_completion';
+      specialPriceSnapshot = taskSess.specialPrice;
+      verifiedSessionKey = taskSess.sessionKey;
+    }
+
     const estimatedDeliveryDays = Math.max(1, Number(designRow.estimated_delivery_days || 10));
     const bookingNumber = generateTailorBookingNumber();
     const customerName = String(userRow?.name || req.user!.name || '').trim();
@@ -8211,8 +8656,9 @@ export function registerApiRoutes(app: Express): void {
           color_preference, fabric_preference, measurements_json, special_instructions,
           delivery_address_json, required_date,
           fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price,
+          tasks_enabled_snapshot, pricing_mode, special_price_snapshot, task_session_key,
           estimated_delivery_days, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
       )
       .run(
         bookingNumber,
@@ -8232,8 +8678,12 @@ export function registerApiRoutes(app: Express): void {
         String(b.requiredDate || '').trim().slice(0, 40),
         fabricPriceSnap,
         stitchingPriceSnap,
-        quotedTotal,
-        quotedTotal,
+        finalQuotedPrice,
+        finalQuotedPrice,
+        isDesignTasksEnabled ? 1 : 0,
+        verifiedPricingMode,
+        specialPriceSnapshot,
+        verifiedSessionKey,
         estimatedDeliveryDays
       );
 
@@ -8445,13 +8895,13 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/tailor/designs', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
     if (req.user!.role === 'admin') {
       const rows = db.prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`).all() as Array<Record<string, unknown>>;
-      res.json({ designs: rows.map(mapTailorDesign) });
+      res.json({ designs: rows.map((r) => mapTailorDesign(r)) });
       return;
     }
     const rows = db
       .prepare(`SELECT * FROM tailor_designs WHERE tailor_staff_id = ? ORDER BY id DESC`)
       .all(Number(req.user!.staffId)) as Array<Record<string, unknown>>;
-    res.json({ designs: rows.map(mapTailorDesign) });
+    res.json({ designs: rows.map((r) => mapTailorDesign(r)) });
   });
 
   const validateAndNormalizeDesignInput = (b: Record<string, unknown>, existing?: Record<string, unknown>) => {
@@ -8586,6 +9036,10 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     const isAdmin = req.user!.role === 'admin';
+    if (!isAdmin && (b.tasksEnabled !== undefined || b.taskCompletionPrice !== undefined)) {
+      res.status(403).json({ error: 'Only Admin can configure Tasks & Games or special request pricing for tailor designs.' });
+      return;
+    }
     const staffRow = req.user!.staffId
       ? (db.prepare(`SELECT id, full_name FROM staff WHERE id = ?`).get(req.user!.staffId) as
           | { id: number; full_name: string }
@@ -8607,6 +9061,22 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const adminTasksEnabled = isAdmin && Boolean(b.tasksEnabled) ? 1 : 0;
+    const adminTaskCompletionPrice =
+      isAdmin &&
+      b.taskCompletionPrice !== undefined &&
+      b.taskCompletionPrice !== null &&
+      b.taskCompletionPrice !== '' &&
+      Number(b.taskCompletionPrice) > 0
+        ? Math.round(Number(b.taskCompletionPrice))
+        : null;
+    if (adminTasksEnabled === 1 && (adminTaskCompletionPrice === null || adminTaskCompletionPrice <= 0 || adminTaskCompletionPrice >= parsed.totalPrice)) {
+      res.status(400).json({
+        error: 'When Tasks & Games is enabled, Special Request Price must be greater than ₹0 and lower than the normal total price.',
+      });
+      return;
+    }
+
     const approvalStatus =
       isAdmin && ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
         ? String(b.approvalStatus)
@@ -8621,8 +9091,9 @@ export function registerApiRoutes(app: Express): void {
           department, dress_type, category_name,
           fabric_price, starting_price, stitching_charges, total_price,
           estimated_delivery_days, customization_available, other_details,
-          images_json, approval_status, approval_notes, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          images_json, approval_status, approval_notes, is_active,
+          tasks_enabled, task_completion_price
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         designCode,
@@ -8647,7 +9118,9 @@ export function registerApiRoutes(app: Express): void {
         JSON.stringify(parsed.images),
         approvalStatus,
         isAdmin ? String(b.approvalNotes || '') : '',
-        parsed.isActive ? 1 : 0
+        parsed.isActive ? 1 : 0,
+        adminTasksEnabled,
+        adminTaskCompletionPrice
       );
 
     const created = db
@@ -8663,7 +9136,7 @@ export function registerApiRoutes(app: Express): void {
       summary: `Submitted design ${parsed.title} (${designCode}) for Admin approval.`,
     });
 
-    res.status(201).json({ design: mapTailorDesign(created) });
+    res.status(201).json({ design: mapTailorDesign(created, { includeAdminFields: isAdmin }) });
   });
 
   // Tailor: edit ONLY own design (material edits by non-admin reset approval_status to 'pending')
@@ -8684,6 +9157,10 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const b = req.body as Record<string, unknown>;
+    if (!isAdmin && (b.tasksEnabled !== undefined || b.taskCompletionPrice !== undefined)) {
+      res.status(403).json({ error: 'Only Admin can configure Tasks & Games or special request pricing for tailor designs.' });
+      return;
+    }
     const parsed = validateAndNormalizeDesignInput(b, existing);
     if ('error' in parsed) {
       res.status(400).json({ error: parsed.error });
@@ -8796,7 +9273,7 @@ export function registerApiRoutes(app: Express): void {
             .prepare(`SELECT * FROM tailor_designs WHERE approval_status = ? ORDER BY id DESC`)
             .all(approvalStatus) as Array<Record<string, unknown>>)
         : (db.prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`).all() as Array<Record<string, unknown>>);
-    res.json({ designs: rows.map(mapTailorDesign) });
+    res.json({ designs: rows.map((r) => mapTailorDesign(r, { includeAdminFields: true })) });
   });
 
   app.post('/api/admin/tailor-designs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -8819,6 +9296,21 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const tasksEnabled = Boolean(b.tasksEnabled) ? 1 : 0;
+    const taskCompletionPrice =
+      b.taskCompletionPrice !== undefined &&
+      b.taskCompletionPrice !== null &&
+      b.taskCompletionPrice !== '' &&
+      Number(b.taskCompletionPrice) > 0
+        ? Math.round(Number(b.taskCompletionPrice))
+        : null;
+    if (tasksEnabled === 1 && (taskCompletionPrice === null || taskCompletionPrice <= 0 || taskCompletionPrice >= parsed.totalPrice)) {
+      res.status(400).json({
+        error: 'When Tasks & Games is enabled, Special Request Price must be greater than ₹0 and lower than the normal total price.',
+      });
+      return;
+    }
+
     const approvalStatus = ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
       ? String(b.approvalStatus)
       : 'approved';
@@ -8832,8 +9324,9 @@ export function registerApiRoutes(app: Express): void {
           department, dress_type, category_name,
           fabric_price, starting_price, stitching_charges, total_price,
           estimated_delivery_days, customization_available, other_details,
-          images_json, approval_status, approval_notes, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          images_json, approval_status, approval_notes, is_active,
+          tasks_enabled, task_completion_price
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         designCode,
@@ -8858,13 +9351,15 @@ export function registerApiRoutes(app: Express): void {
         JSON.stringify(parsed.images),
         approvalStatus,
         String(b.approvalNotes || ''),
-        parsed.isActive ? 1 : 0
+        parsed.isActive ? 1 : 0,
+        tasksEnabled,
+        taskCompletionPrice
       );
 
     const created = db
       .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
       .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
-    res.status(201).json({ design: mapTailorDesign(created) });
+    res.status(201).json({ design: mapTailorDesign(created, { includeAdminFields: true }) });
   });
 
   app.put('/api/admin/tailor-designs/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -8884,6 +9379,24 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const nextTasksEnabled =
+      b.tasksEnabled !== undefined ? (b.tasksEnabled ? 1 : 0) : Number(existing.tasks_enabled || 0);
+    const nextTaskCompletionPrice =
+      b.taskCompletionPrice !== undefined
+        ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : null
+        : existing.task_completion_price !== null && existing.task_completion_price !== undefined
+          ? Number(existing.task_completion_price)
+          : null;
+
+    if (nextTasksEnabled === 1 && (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= parsed.totalPrice)) {
+      res.status(400).json({
+        error: 'When Tasks & Games is enabled, Special Request Price must be greater than ₹0 and lower than the normal total price.',
+      });
+      return;
+    }
+
     const nextApprovalStatus = ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
       ? String(b.approvalStatus)
       : String(existing.approval_status);
@@ -8898,6 +9411,7 @@ export function registerApiRoutes(app: Express): void {
         fabric_price = ?, starting_price = ?, stitching_charges = ?, total_price = ?,
         estimated_delivery_days = ?, customization_available = ?, other_details = ?,
         images_json = ?, approval_status = ?, approval_notes = ?, is_active = ?,
+        tasks_enabled = ?, task_completion_price = ?,
         updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -8922,6 +9436,8 @@ export function registerApiRoutes(app: Express): void {
       nextApprovalStatus,
       b.approvalNotes !== undefined ? String(b.approvalNotes) : String(existing.approval_notes || ''),
       parsed.isActive ? 1 : 0,
+      nextTasksEnabled,
+      nextTaskCompletionPrice,
       id
     );
 
@@ -8929,12 +9445,12 @@ export function registerApiRoutes(app: Express): void {
       entityType: 'tailor_design',
       entityId: String(existing.design_code),
       action: `admin_review_${nextApprovalStatus}`,
-      summary: `Admin updated tailor design ${parsed.title} (approval=${nextApprovalStatus}, active=${parsed.isActive})`,
+      summary: `Admin updated tailor design ${parsed.title} (approval=${nextApprovalStatus}, active=${parsed.isActive}, tasksEnabled=${Boolean(nextTasksEnabled)})`,
       actorEmail: req.user!.email,
     });
 
     const updated = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as Record<string, unknown>;
-    res.json({ design: mapTailorDesign(updated) });
+    res.json({ design: mapTailorDesign(updated, { includeAdminFields: true }) });
   });
 
   app.delete('/api/admin/tailor-designs/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -9353,6 +9869,18 @@ export function registerApiRoutes(app: Express): void {
         agreedPrice,
       };
 
+      const reqPricingMode = reqRow.pricing_mode === 'task_completion' ? 'task_completion' : 'normal';
+      const reqTaskSessionKey = String(reqRow.task_session_key || '');
+      const reqTasksEnabledSnap = Number(reqRow.tasks_enabled_snapshot || 0);
+      const reqNormalTotal =
+        Number(reqRow.fabric_price_snapshot || 0) + Number(reqRow.stitching_price_snapshot || 0) > 0
+          ? Number(reqRow.fabric_price_snapshot || 0) + Number(reqRow.stitching_price_snapshot || 0)
+          : agreedPrice;
+      const reqSpecialSnap =
+        reqPricingMode === 'task_completion'
+          ? Number(reqRow.special_price_snapshot || agreedPrice)
+          : null;
+
       const orderRes = db
         .prepare(
           `INSERT INTO orders (
@@ -9361,7 +9889,7 @@ export function registerApiRoutes(app: Express): void {
             discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
             advance_percentage, amount_paid, remaining_balance, payment_status,
             order_status, delivery_mode, whatsapp_dispatch_status, order_pricing_type, task_session_key
-          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 100, 0, ?, 'pending', 'Confirmed', 'standard', 'not_applicable', 'normal', '')`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 100, 0, ?, 'pending', 'Order Received', 'standard', 'not_applicable', ?, ?)`
         )
         .run(
           orderNumber,
@@ -9373,9 +9901,17 @@ export function registerApiRoutes(app: Express): void {
           agreedPrice,
           JSON.stringify([priceSnapshot]),
           agreedPrice,
-          agreedPrice
+          agreedPrice,
+          reqPricingMode,
+          reqTaskSessionKey
         );
       orderId = Number(orderRes.lastInsertRowid);
+      recordOrderStatusHistory(
+        orderId,
+        'Order Received',
+        `Order received from Stitch My Dress request ${String(reqRow.booking_number)}.`,
+        req.user!.email
+      );
 
       const itemRes = db
         .prepare(
@@ -9383,8 +9919,8 @@ export function registerApiRoutes(app: Express): void {
             order_id, product_id, variant_id, tailor_design_id, tailor_request_id, tailor_name,
             product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
             quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
-            price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
-          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 100, ?, 0, ?, ?, 'normal', ?, NULL)`
+            price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
+          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 100, ?, 0, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           orderId,
@@ -9399,7 +9935,10 @@ export function registerApiRoutes(app: Express): void {
           agreedPrice,
           JSON.stringify(priceSnapshot),
           customNotes,
-          agreedPrice
+          reqPricingMode,
+          reqTasksEnabledSnap,
+          reqNormalTotal,
+          reqSpecialSnap
         );
       const orderItemId = Number(itemRes.lastInsertRowid);
 
@@ -9526,6 +10065,90 @@ export function registerApiRoutes(app: Express): void {
       request: mapped,
       booking: mapped,
     });
+  });
+
+  // ==================== ADMIN REVIEWS, REFERRALS & SUPPORT PHONE SETTINGS ====================
+
+  app.get('/api/admin/reviews', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    res.json({ reviews: listAdminReviews(status) });
+  });
+
+  app.put('/api/admin/reviews/:id/moderate', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const reviewId = Number(req.params.id);
+    const body = (req.body || {}) as {
+      moderationStatus?: 'approved' | 'pending' | 'rejected' | 'hidden';
+      adminNote?: string;
+    };
+    const result = moderateReview(reviewId, {
+      moderationStatus: body.moderationStatus || 'approved',
+      adminNote: body.adminNote,
+      actorEmail: req.user!.email,
+    });
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.json({ review: result.review });
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const reviewId = Number(req.params.id);
+    const deleted = deleteAdminReview(reviewId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Review not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/admin/referrals/config', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ config: getReferralProgramConfig() });
+  });
+
+  app.put('/api/admin/referrals/config', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const result = saveReferralProgramConfig((req.body || {}) as Record<string, unknown>, req.user!.email);
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'referral_config',
+      entityId: 'referral_program_config',
+      action: 'update',
+      summary: `Updated referral reward config (Referrer ₹${result.config!.referrerRewardAmount}, Referee ₹${result.config!.refereeRewardAmount}, Min Order ₹${result.config!.minOrderAmount})`,
+      after: result.config,
+      actorEmail: req.user!.email,
+    });
+    res.json({ config: result.config });
+  });
+
+  app.get('/api/admin/referrals', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      config: getReferralProgramConfig(),
+      referrals: listAdminReferrals(),
+    });
+  });
+
+  app.get('/api/admin/support-settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ supportSettings: getSupportCenterSettings() });
+  });
+
+  app.put('/api/admin/support-settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const result = saveSupportCenterSettings((req.body || {}) as Record<string, unknown>, req.user!.email);
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'support_settings',
+      entityId: 'support_center_settings',
+      action: 'update',
+      summary: `Updated Customer Support settings (Enabled=${result.settings!.supportEnabled}, Phone=${result.settings!.supportPhone || 'None'})`,
+      after: result.settings,
+      actorEmail: req.user!.email,
+    });
+    res.json({ supportSettings: result.settings });
   });
 
   registerSmartAdminAndTaskRoutes(app);

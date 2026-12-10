@@ -14,6 +14,9 @@ import { ChallengeArenaModal } from './games/ChallengeArenaModal';
 interface Props {
   slug: string;
   productId: number;
+  apiBasePath?: string;
+  shareFallbackPath?: string;
+  completionMessage?: string;
   customerToken?: string | null;
   onUnlockStateChange: (unlocked: boolean, sessionKey: string, specialPrice?: number | null) => void;
 }
@@ -63,7 +66,16 @@ function statusTextTone(status: TaskSubmissionStatus): string {
   }
 }
 
-export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlockStateChange }: Props) {
+export function CustomerTaskUnlockPanel({
+  slug,
+  productId,
+  apiBasePath,
+  shareFallbackPath,
+  completionMessage,
+  customerToken,
+  onUnlockStateChange,
+}: Props) {
+  const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const [sessionKey, setSessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
   const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
   const [loading, setLoading] = useState(true);
@@ -102,7 +114,7 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
   const loadTasks = useCallback(async () => {
     try {
       const res = await apiRequest<{ session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks?sessionKey=${encodeURIComponent(sessionKey)}`,
+        `${resolvedApiBase}?sessionKey=${encodeURIComponent(sessionKey)}`,
         {
           token: customerToken || undefined,
         }
@@ -114,7 +126,7 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
     } finally {
       setLoading(false);
     }
-  }, [slug, sessionKey, customerToken, syncSession, onUnlockStateChange]);
+  }, [resolvedApiBase, sessionKey, customerToken, syncSession, onUnlockStateChange]);
 
   useEffect(() => {
     setLoading(true);
@@ -159,7 +171,7 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
     }
   };
 
-  if (loading || !session || !session.hasSpecialOffer || session.specialPrice == null) {
+  if (loading || !session || !session.tasksEnabled || !session.hasSpecialOffer || session.specialPrice == null) {
     return null;
   }
 
@@ -251,8 +263,12 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
               CHALLENGE COMPLETED — YOUR EXCLUSIVE PRICE IS NOW UNLOCKED.
             </div>
             <p className="text-xs text-[#D5D1C8]">
-              Select your size above and add to cart at{' '}
-              <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong> with zero extra charges.
+              {completionMessage || (
+                <>
+                  Select your size above and add to cart at{' '}
+                  <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong> with zero extra charges.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -366,6 +382,8 @@ export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlo
       {activeTask && (
         <ChallengeArenaModal
           slug={slug}
+          taskApiBase={resolvedApiBase}
+          shareFallbackPath={shareFallbackPath}
           sessionKey={session.sessionKey}
           customerToken={customerToken}
           task={activeTask}

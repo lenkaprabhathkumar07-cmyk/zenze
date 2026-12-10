@@ -681,22 +681,10 @@ export function updateStitchingTask(
     taskId
   );
 
-  // Sync custom order status safely for non-dispatched orders
   const orderId = Number(existing.order_id);
   const ord = db.prepare(`SELECT order_status, order_number FROM orders WHERE id = ?`).get(orderId) as
     | { order_status: string; order_number: string }
     | undefined;
-  if (ord && !['Shipped', 'Out for Delivery', 'Delivered', 'Cancelled'].includes(ord.order_status)) {
-    if (nextStatus === 'In Stitching') {
-      db.prepare(`UPDATE orders SET order_status = 'Stitching Started', updated_at = datetime('now') WHERE id = ?`).run(
-        orderId
-      );
-    } else if (nextStatus === 'Completed') {
-      db.prepare(`UPDATE orders SET order_status = 'Stitching Completed', updated_at = datetime('now') WHERE id = ?`).run(
-        orderId
-      );
-    }
-  }
 
   // Record tailor expense if charges > 0 and tailor assigned and completed
   if (nextStatus === 'Completed' && nextCharges > 0 && tailorName) {

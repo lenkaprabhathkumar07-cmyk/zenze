@@ -41,7 +41,8 @@ export function AdminProductCostManagement({
   const [gstRate, setGstRate] = useState(0);
   const [gstMode, setGstMode] = useState<'exclusive' | 'inclusive'>('inclusive');
   const [sellingPrice, setSellingPrice] = useState(499);
-  const [taskCompletionPrice, setTaskCompletionPrice] = useState(350);
+  const [tasksEnabled, setTasksEnabled] = useState(false);
+  const [taskCompletionPrice, setTaskCompletionPrice] = useState(0);
 
   useEffect(() => {
     apiRequest<{ taxConfig: TaxRegistrationConfig }>('/api/admin/tax-config', { token: adminToken })
@@ -85,7 +86,8 @@ export function AdminProductCostManagement({
     setGstRate(ap?.gstRate ?? 0);
     setGstMode(ap?.gstMode ?? 'inclusive');
     setSellingPrice(ap?.sellingPrice ?? 499);
-    setTaskCompletionPrice(p.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350);
+    setTasksEnabled(Boolean(p.tasksEnabled ?? ap?.tasksEnabled ?? false));
+    setTaskCompletionPrice(p.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 0);
     setMessage(null);
     setError(null);
   };
@@ -195,6 +197,17 @@ export function AdminProductCostManagement({
   const handleSaveCostSheet = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProduct) return;
+    const numericTaskPrice = Math.max(0, Number(taskCompletionPrice) || 0);
+    if (tasksEnabled) {
+      if (!Number.isFinite(numericTaskPrice) || numericTaskPrice <= 0) {
+        setError('Enter a valid Special Challenge Price (> ₹0) when Tasks & Games are enabled.');
+        return;
+      }
+      if (numericTaskPrice >= liveCalc.finalSellingPrice) {
+        setError('Special Challenge Price must be lower than the Normal Selling Price.');
+        return;
+      }
+    }
     setSaving(true);
     setError(null);
     setMessage(null);
@@ -219,7 +232,8 @@ export function AdminProductCostManagement({
           gstRate,
           gstMode,
           sellingPrice,
-          taskCompletionPrice: Math.max(0, Number(taskCompletionPrice) || 0),
+          tasksEnabled,
+          taskCompletionPrice: tasksEnabled ? numericTaskPrice : null,
         },
       });
       await onDataUpdated();
@@ -317,20 +331,62 @@ export function AdminProductCostManagement({
               </div>
               <div>
                 <span className="block text-[10px] text-[#6B6862]">Task Balance (Est.)</span>
-                <strong className={`text-sm ${liveCalc.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                  {formatINR(liveCalc.taskEstimatedBalance)}
-                </strong>
+                {tasksEnabled ? (
+                  <strong className={`text-sm ${liveCalc.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                    {formatINR(liveCalc.taskEstimatedBalance)}
+                  </strong>
+                ) : (
+                  <strong className="text-sm text-[#6B6862]">Disabled</strong>
+                )}
               </div>
               <div>
                 <span className="block text-[10px] text-[#6B6862]">Customer Prices</span>
                 <strong className="text-sm text-[#8C1D2F] dark:text-[#E06D7E]">
-                  {formatINR(liveCalc.finalSellingPrice)} / {formatINR(Number(taskCompletionPrice) || 0)}
+                  {formatINR(liveCalc.finalSellingPrice)}
+                  {tasksEnabled && ` / ${formatINR(Number(taskCompletionPrice) || 0)}`}
                 </strong>
               </div>
             </div>
             <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
               Estimated balances before other applicable expenses and taxes (not guaranteed net profit).
             </p>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Apply Tasks &amp; Games?
+              </span>
+              <span className="text-[11px] font-medium text-[#6B6862]">
+                {tasksEnabled ? 'YES – Enable Tasks & Games' : 'NO – Disable Tasks & Games'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setTasksEnabled(false)}
+                className={`px-3 py-2 rounded-lg border text-left flex items-center gap-2 cursor-pointer ${
+                  !tasksEnabled
+                    ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                }`}
+              >
+                <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
+                <span>NO – Disable Tasks &amp; Games</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTasksEnabled(true)}
+                className={`px-3 py-2 rounded-lg border text-left flex items-center gap-2 cursor-pointer ${
+                  tasksEnabled
+                    ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                }`}
+              >
+                <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
+                <span>YES – Enable Tasks &amp; Games</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-4">
@@ -365,7 +421,6 @@ export function AdminProductCostManagement({
               ['Addl. Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
               ['Company Allocation (₹)', companyCommission, setCompanyCommission],
               ['Normal Selling Price (₹)', sellingPrice, setSellingPrice],
-              ['Task-Completed Special Price (₹)', taskCompletionPrice, setTaskCompletionPrice],
             ].map(([label, val, setter]) => (
               <div key={String(label)}>
                 <label className="block text-xs font-medium mb-1">{String(label)}</label>
@@ -378,6 +433,21 @@ export function AdminProductCostManagement({
                 />
               </div>
             ))}
+            {tasksEnabled && (
+              <div>
+                <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
+                  Special Challenge Price (₹) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={Number(taskCompletionPrice)}
+                  onChange={(e) => setTaskCompletionPrice(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]"
+                />
+              </div>
+            )}
             <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
                 <strong className="text-[#141413] dark:text-[#F5F3EE]">Optional Product Tax / GST</strong> — 0% by default. Only applies when storewide GST calculation is enabled below.
@@ -523,9 +593,10 @@ export function AdminProductCostManagement({
               const directCost = ap?.directOperatingCost ?? ((ap?.totalProductCost ?? 0) + (ap?.totalAdditionalExpenses ?? 0));
               const alloc = ap?.companyCommission ?? 0;
               const normalBal = ap?.normalEstimatedBalance ?? ap?.companyProfit ?? 0;
-              const taskBal = ap?.taskEstimatedBalance ?? Math.round(((p.taskCompletionPrice ?? 350) - directCost) * 100) / 100;
+              const hasTasks = Boolean(p.tasksEnabled && (p.taskCompletionPrice ?? ap?.taskCompletionPrice) != null);
+              const taskPriceVal = p.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 0;
+              const taskBal = ap?.taskEstimatedBalance ?? Math.round((taskPriceVal - directCost) * 100) / 100;
               const normalPriceVal = ap?.finalSellingPrice ?? ap?.sellingPrice ?? 499;
-              const taskPriceVal = p.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350;
               return (
                 <tr key={p.id}>
                   <td className="py-3 pr-3 font-mono-tabular font-semibold">{p.productCode || `ZKP-${p.id}`}</td>
@@ -554,12 +625,16 @@ export function AdminProductCostManagement({
                       {formatINR(normalBal)}
                     </span>
                     {' / '}
-                    <span className={taskBal >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}>
-                      {formatINR(taskBal)}
-                    </span>
+                    {hasTasks ? (
+                      <span className={taskBal >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}>
+                        {formatINR(taskBal)}
+                      </span>
+                    ) : (
+                      <span className="text-[#6B6862] font-normal">Disabled</span>
+                    )}
                   </td>
                   <td className="py-3 pr-3 font-mono-tabular font-semibold">
-                    {formatINR(normalPriceVal)} / {formatINR(taskPriceVal)}
+                    {formatINR(normalPriceVal)} / {hasTasks ? formatINR(taskPriceVal) : <span className="text-[#6B6862] font-normal">Disabled</span>}
                   </td>
                   <td className="py-3 text-right">
                     <button

@@ -3,7 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { BrandLogo } from './BrandLogo';
 
 export function CustomerFooter() {
-  const { navigate, settings, brandIdentity, customerUser, setAuthModalOpen } = useStore();
+  const { navigate, settings, supportSettings, brandIdentity, customerUser, setAuthModalOpen } = useStore();
   const brandName = brandIdentity.brandName || settings.brandName || 'ZENZE';
 
   return (
@@ -22,7 +22,8 @@ export function CustomerFooter() {
             {brandIdentity.tagline || settings.tagline} Curated Ready-to-Ship apparel and bespoke Custom-Stitched couture crafted in our signature atelier.
           </p>
           <p className="text-xs text-[#8E8980] pt-1 break-words">
-            {settings.atelierCity} · {brandIdentity.supportEmail || settings.supportEmail} · {settings.supportPhone}
+            {settings.atelierCity} · {brandIdentity.supportEmail || settings.supportEmail}
+            {supportSettings.isCallable && supportSettings.supportPhone ? ` · ${supportSettings.supportPhone}` : ''}
           </p>
         </div>
 
@@ -71,7 +72,12 @@ export function CustomerFooter() {
             </li>
             <li>
               <button type="button" onClick={() => navigate('/contact')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
-                Contact Atelier
+                Help & Support Center
+              </button>
+            </li>
+            <li>
+              <button type="button" onClick={() => navigate('/compare')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
+                Compare Dresses
               </button>
             </li>
             <li>
@@ -90,7 +96,7 @@ export function CustomerFooter() {
                 onClick={() => (customerUser ? navigate('/account') : setAuthModalOpen(true))}
                 className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left"
               >
-                {customerUser ? 'My Account' : 'Sign In / Register'}
+                {customerUser ? 'My Account & Rewards' : 'Sign In / Register'}
               </button>
             </li>
           </ul>

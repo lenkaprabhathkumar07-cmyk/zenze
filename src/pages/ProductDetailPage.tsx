@@ -21,19 +21,34 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [customizationNotes, setCustomizationNotes] = useState('');
   const [liveBreakdown, setLiveBreakdown] = useState<CustomerPriceBreakdown | null>(null);
   const [showSizeGuide, setShowSizeGuide] = useState(false);
+  const [purchaseOption, setPurchaseOption] = useState<'normal' | 'special'>('normal');
+  const [manualOptionChosen, setManualOptionChosen] = useState(false);
   const [taskUnlocked, setTaskUnlocked] = useState(false);
   const [taskSessionKey, setTaskSessionKey] = useState<string>('');
+  const [specialPriceValue, setSpecialPriceValue] = useState<number | null>(null);
   const [activeStudioSlot, setActiveStudioSlot] = useState<ProductViewSlot | null>(null);
   const [turntableDeg, setTurntableDeg] = useState(0);
 
-  const handleTaskUnlockChange = useCallback((unlocked: boolean, sessionKey: string) => {
-    setTaskUnlocked(unlocked);
-    setTaskSessionKey(sessionKey);
-  }, []);
+  const handleTaskUnlockChange = useCallback(
+    (unlocked: boolean, sessionKey: string, specialPrice?: number | null) => {
+      setTaskUnlocked(unlocked);
+      setTaskSessionKey(sessionKey);
+      if (typeof specialPrice === 'number') {
+        setSpecialPriceValue(specialPrice);
+      }
+      if (unlocked && !manualOptionChosen) {
+        setPurchaseOption('special');
+      }
+    },
+    [manualOptionChosen]
+  );
 
   useEffect(() => {
     setLoading(true);
     setTaskUnlocked(false);
+    setPurchaseOption('normal');
+    setManualOptionChosen(false);
+    setSpecialPriceValue(null);
     setActiveStudioSlot(null);
     setTurntableDeg(0);
     apiRequest<{ product: Product }>(`/api/products/${encodeURIComponent(slug)}`)
@@ -58,9 +73,19 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     return product.variants[selectedVariantIdx] || product.variants[0] || null;
   }, [product, selectedVariantIdx]);
 
+  const hasTasksOffer = Boolean(
+    product &&
+      product.tasksEnabled &&
+      product.taskCompletionPrice != null &&
+      product.taskCompletionPrice > 0
+  );
+
   // Recalculate price breakdown dynamically from backend pricing engine when colour/qty/options/task unlock change
   useEffect(() => {
     if (!product || !activeVariant) return;
+    const shouldApplyTaskSession = Boolean(
+      hasTasksOffer && purchaseOption === 'special' && taskUnlocked && taskSessionKey
+    );
     apiRequest<{ items: Array<{ breakdown: CustomerPriceBreakdown }> }>('/api/pricing/preview', {
       method: 'POST',
       token: customerToken || undefined,
@@ -73,7 +98,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             quantity,
             urgentStitching,
             premiumPackaging,
-            taskSessionKey: taskUnlocked ? taskSessionKey : undefined,
+            taskSessionKey: shouldApplyTaskSession ? taskSessionKey : undefined,
           },
         ],
         deliveryMode: 'standard',
@@ -91,6 +116,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     urgentStitching,
     premiumPackaging,
     customerToken,
+    hasTasksOffer,
+    purchaseOption,
     taskUnlocked,
     taskSessionKey,
   ]);
@@ -172,7 +199,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const isCustom = product.productType === 'custom_stitching';
   const isOutOfStock = !isCustom && stockCount <= 0;
   const isWishlisted = wishlistIds.includes(product.id);
-  const isSpecialUnlocked = Boolean(taskUnlocked && breakdown.taskSpecialPriceApplied);
+  const isSpecialUnlocked = Boolean(
+    hasTasksOffer && purchaseOption === 'special' && taskUnlocked && breakdown.taskSpecialPriceApplied
+  );
+  const effectiveSpecialUnitPrice = specialPriceValue ?? product.taskCompletionPrice ?? null;
 
   const handleAdd = (goCheckout: boolean) => {
     if (!activeVariant || isOutOfStock) return;
@@ -339,13 +369,74 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             )}
           </div>
 
-          {/* Dynamic Tasks & Games Special Price Unlock Panel directly below Price */}
-          <CustomerTaskUnlockPanel
-            slug={product.slug}
-            productId={product.id}
-            customerToken={customerToken}
-            onUnlockStateChange={handleTaskUnlockChange}
-          />
+          {/* Admin-Controlled Pricing Choice & Tasks & Games Panel (strictly hidden when disabled) */}
+          {hasTasksOffer && effectiveSpecialUnitPrice != null && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
+                  Choose Pricing Option
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualOptionChosen(true);
+                      setPurchaseOption('normal');
+                    }}
+                    className={`p-3.5 text-left border rounded-xl transition-colors cursor-pointer ${
+                      purchaseOption === 'normal'
+                        ? 'border-[#141413] dark:border-[#F5F3EE] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#141413] dark:ring-[#F5F3EE]'
+                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] hover:border-[#8C1D2F]/50'
+                    }`}
+                  >
+                    <div className="text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
+                      Order Directly
+                    </div>
+                    <div className="font-mono-tabular text-base font-bold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
+                      {formatINR(product.priceBreakdown.unitTotal * quantity)}
+                    </div>
+                    <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                      Normal price · No challenges
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualOptionChosen(true);
+                      setPurchaseOption('special');
+                    }}
+                    className={`p-3.5 text-left border rounded-xl transition-colors cursor-pointer ${
+                      purchaseOption === 'special'
+                        ? 'border-[#8C1D2F] bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 ring-1 ring-[#8C1D2F]'
+                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] hover:border-[#8C1D2F]/60'
+                    }`}
+                  >
+                    <div className="text-[10px] uppercase tracking-[0.14em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                      {taskUnlocked ? 'Special Price Unlocked' : 'Special Challenge Price'}
+                    </div>
+                    <div className="font-mono-tabular text-base font-bold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
+                      {formatINR(effectiveSpecialUnitPrice * quantity)}
+                    </div>
+                    <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                      {taskUnlocked
+                        ? 'All 6 challenges verified'
+                        : 'Complete 6 challenges to unlock'}
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className={purchaseOption === 'special' ? 'block' : 'hidden'}>
+                <CustomerTaskUnlockPanel
+                  slug={product.slug}
+                  productId={product.id}
+                  customerToken={customerToken}
+                  onUnlockStateChange={handleTaskUnlockChange}
+                />
+              </div>
+            </div>
+          )}
 
           <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
             {product.description}

@@ -17,15 +17,18 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 export function SocialShareGame({
   slug,
+  taskApiBase,
+  shareFallbackPath,
   sessionKey,
   customerToken,
   task,
   onSessionUpdate,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const productTitle = task.publicConfig.productTitle || 'ZENZE Collection';
   const productImg = task.publicConfig.productImageUrl || '';
   const accountHandle = task.publicConfig.accountHandle || '@zenze.fashion';
-  const relativeProductUrl = task.publicConfig.productUrl || `/product/${slug}`;
+  const relativeProductUrl = task.publicConfig.productUrl || shareFallbackPath || `/product/${slug}`;
   const fullShareUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${relativeProductUrl}`
@@ -115,7 +118,7 @@ export function SocialShareGame({
         submissionStatus: TaskSubmissionStatus;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: {

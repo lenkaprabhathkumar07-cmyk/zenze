@@ -247,6 +247,7 @@ export interface Product {
   approvalNotes?: string;
   approvedBy?: string;
   approvedAt?: string | null;
+  reviewSummary?: ProductReviewSummary;
   createdAt: string;
 }
 
@@ -415,6 +416,19 @@ export interface CustomerRewardsSummary {
   memberTier: 'Member' | 'Style Insider' | 'Atelier Patron';
   unlockedCouponsCount: number;
   referralCode: string;
+  rewardBalance?: number;
+  totalEarnedRewards?: number;
+  pendingReferralRewards?: number;
+  referralLink?: string;
+  referralStats?: {
+    totalInvited: number;
+    registeredCount: number;
+    rewardedCount: number;
+    blockedCount: number;
+  };
+  eligibilityConfig?: ReferralProgramConfig;
+  referralHistory?: CustomerReferralRecord[];
+  rewardTransactions?: RewardTransactionRecord[];
 }
 
 export interface CustomerUsedCoupon {
@@ -1777,4 +1791,124 @@ export interface ReturnPolicyConfig {
   taskOrderPolicyText: string;
   exemptStatutoryDefects: boolean;
   updatedAt?: string;
+}
+
+// ==================== 7 NEW FEATURES: TYPES ====================
+
+export const MANUAL_ORDER_STATUSES = [
+  'Order Received',
+  'Order Confirmed',
+  'Preparing',
+  'Packing',
+  'Ready for Dispatch',
+  'Shipped',
+  'Delivered',
+  'Cancelled',
+] as const;
+
+export type ManualOrderStatus = (typeof MANUAL_ORDER_STATUSES)[number];
+
+export interface OrderStatusHistoryItem {
+  id: number;
+  orderId: number;
+  status: string;
+  note: string;
+  updatedBy: string;
+  createdAt: string;
+}
+
+export interface ProductReviewSummary {
+  averageRating: number;
+  reviewCount: number;
+  ratingCounts: Record<1 | 2 | 3 | 4 | 5, number>;
+}
+
+export interface ProductReviewRecord {
+  id: number;
+  productId: number;
+  productName?: string;
+  productSlug?: string;
+  userId: number;
+  customerName: string;
+  customerEmail?: string;
+  orderId: number;
+  orderNumber: string;
+  orderItemId: number;
+  rating: number;
+  title: string;
+  comment: string;
+  photoUrls: string[];
+  verifiedPurchase: boolean;
+  moderationStatus: 'approved' | 'pending' | 'rejected' | 'hidden';
+  adminNote: string;
+  moderatedBy: string;
+  moderatedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewEligibilityPurchase {
+  orderId: number;
+  orderNumber: string;
+  orderItemId: number;
+  productId: number;
+  productName: string;
+  colorName: string;
+  sizeCode: string;
+  deliveredAt: string | null;
+}
+
+export interface SupportCenterSettings {
+  supportEnabled: boolean;
+  supportPhone: string;
+  supportHours: string;
+  supportNote: string;
+  isCallable: boolean;
+  dialablePhone: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface ReferralProgramConfig {
+  isEnabled: boolean;
+  referrerRewardAmount: number;
+  refereeRewardAmount: number;
+  minOrderAmount: number;
+  requireDeliveredOrder: boolean;
+  requirePaidOrder: boolean;
+  maxRewardsPerReferrer: number;
+  programDescription: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface CustomerReferralRecord {
+  id: number;
+  referrerUserId: number;
+  referrerName?: string;
+  referrerEmail?: string;
+  referredUserId: number;
+  referredName: string;
+  referredEmail?: string;
+  referralCodeUsed: string;
+  status: 'registered' | 'pending_order' | 'rewarded' | 'blocked' | 'reversed';
+  blockReason: string;
+  qualifyingOrderId: number | null;
+  qualifyingOrderNumber: string;
+  qualifyingOrderAmount: number;
+  referrerRewardAmount: number;
+  refereeRewardAmount: number;
+  rewardedAt: string | null;
+  createdAt: string;
+}
+
+export interface RewardTransactionRecord {
+  id: number;
+  userId: number;
+  referralId: number | null;
+  orderId: number | null;
+  transactionType: 'referral_referrer_bonus' | 'referral_referee_bonus' | 'order_redemption' | 'admin_adjustment' | 'reversal';
+  amount: number;
+  description: string;
+  createdAt: string;
 }

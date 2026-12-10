@@ -135,6 +135,10 @@ export function AdminFashionManagement({
   const [tdEstimatedDays, setTdEstimatedDays] = useState<number>(10);
   const [tdCustomizationAvailable, setTdCustomizationAvailable] = useState(true);
   const [tdImages, setTdImages] = useState<string[]>([]);
+  const [tdTasksEnabled, setTdTasksEnabled] = useState<boolean>(false);
+  const [tdTaskCompletionPrice, setTdTaskCompletionPrice] = useState<string>('');
+  const [tdEditTasks, setTdEditTasks] = useState<Record<number, boolean>>({});
+  const [tdEditPrices, setTdEditPrices] = useState<Record<number, string>>({});
   const [savingTailorDesign, setSavingTailorDesign] = useState(false);
 
   const flash = (msg: string) => {
@@ -199,6 +203,25 @@ export function AdminFashionManagement({
           token: adminToken,
         }).then((r) => {
           setTailorDesigns(r.designs);
+          setTdEditTasks((prev) => {
+            const next: Record<number, boolean> = {};
+            r.designs.forEach((d) => {
+              next[d.id] = prev[d.id] !== undefined ? prev[d.id] : Boolean(d.tasksEnabled);
+            });
+            return next;
+          });
+          setTdEditPrices((prev) => {
+            const next: Record<number, string> = {};
+            r.designs.forEach((d) => {
+              next[d.id] =
+                prev[d.id] !== undefined
+                  ? prev[d.id]
+                  : d.taskCompletionPrice != null
+                    ? String(d.taskCompletionPrice)
+                    : '';
+            });
+            return next;
+          });
         }),
         apiRequest<{ bookings: TailorDesignBookingRecord[] }>('/api/admin/tailor-design-bookings', {
           token: adminToken,
@@ -453,30 +476,55 @@ export function AdminFashionManagement({
       setErrorMsg('Design title and Tailor / Designer name are required.');
       return;
     }
+    const normalTotal = Math.max(0, Number(tdStartingPrice) || 0) + Math.max(0, Number(tdStitchingCharges) || 0);
+    const specialNum = tdTaskCompletionPrice.trim() === '' ? null : Number(tdTaskCompletionPrice);
+    if (!staffMode && tdTasksEnabled) {
+      if (specialNum === null || !Number.isFinite(specialNum) || specialNum <= 0) {
+        setErrorMsg('Enter a valid Special Request Price (> ₹0) when Tasks & Games are enabled.');
+        return;
+      }
+      if (normalTotal > 0 && specialNum >= normalTotal) {
+        setErrorMsg(`Special Request Price must be lower than total price (${formatINR(normalTotal)}).`);
+        return;
+      }
+    }
     setSavingTailorDesign(true);
     try {
+      const bodyPayload: Record<string, unknown> = {
+        title: tdTitle.trim(),
+        tailorName: tdTailorName.trim(),
+        department: tdDepartment,
+        dressType: tdDressType.trim(),
+        fabricInfo: tdFabricInfo.trim(),
+        description: tdDescription.trim(),
+        startingPrice: tdStartingPrice,
+        stitchingCharges: tdStitchingCharges,
+        estimatedDeliveryDays: tdEstimatedDays,
+        customizationAvailable: tdCustomizationAvailable,
+        images: tdImages,
+      };
+      if (!staffMode) {
+        bodyPayload.tasksEnabled = tdTasksEnabled;
+        bodyPayload.taskCompletionPrice = tdTasksEnabled ? specialNum : null;
+      }
       const res = await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
         method: 'POST',
         token: adminToken,
-        body: {
-          title: tdTitle.trim(),
-          tailorName: tdTailorName.trim(),
-          department: tdDepartment,
-          dressType: tdDressType.trim(),
-          fabricInfo: tdFabricInfo.trim(),
-          description: tdDescription.trim(),
-          startingPrice: tdStartingPrice,
-          stitchingCharges: tdStitchingCharges,
-          estimatedDeliveryDays: tdEstimatedDays,
-          customizationAvailable: tdCustomizationAvailable,
-          images: tdImages,
-        },
+        body: bodyPayload,
       });
       setTailorDesigns((prev) => [res.design, ...prev]);
+      setTdEditTasks((prev) => ({ ...prev, [res.design.id]: Boolean(res.design.tasksEnabled) }));
+      setTdEditPrices((prev) => ({
+        ...prev,
+        [res.design.id]:
+          res.design.taskCompletionPrice != null ? String(res.design.taskCompletionPrice) : '',
+      }));
       setTdTitle('');
       setTdDescription('');
       setTdFabricInfo('');
       setTdImages([]);
+      setTdTasksEnabled(false);
+      setTdTaskCompletionPrice('');
       if (onDataUpdated) await onDataUpdated();
       flash(
         staffMode
@@ -492,7 +540,12 @@ export function AdminFashionManagement({
 
   const handleUpdateTailorDesign = async (
     design: TailorDesignRecord,
-    patch: Partial<{ approvalStatus: 'pending' | 'approved' | 'rejected'; isActive: boolean }>
+    patch: Partial<{
+      approvalStatus: 'pending' | 'approved' | 'rejected';
+      isActive: boolean;
+      tasksEnabled: boolean;
+      taskCompletionPrice: number | null;
+    }>
   ) => {
     setErrorMsg(null);
     try {
@@ -505,6 +558,12 @@ export function AdminFashionManagement({
         }
       );
       setTailorDesigns((prev) => prev.map((d) => (d.id === design.id ? res.design : d)));
+      setTdEditTasks((prev) => ({ ...prev, [design.id]: Boolean(res.design.tasksEnabled) }));
+      setTdEditPrices((prev) => ({
+        ...prev,
+        [design.id]:
+          res.design.taskCompletionPrice != null ? String(res.design.taskCompletionPrice) : '',
+      }));
       if (onDataUpdated) await onDataUpdated();
       flash(`Updated tailor design "${res.design.title}".`);
     } catch (err) {
@@ -1478,6 +1537,60 @@ export function AdminFashionManagement({
                   </button>
                 </div>
 
+                {!staffMode && (
+                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Apply Tasks &amp; Games? (Admin Only)
+                      </span>
+                      <span className="text-[11px] text-[#6B6862]">
+                        {tdTasksEnabled ? 'YES – Enable Tasks & Games' : 'NO – Disable Tasks & Games'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setTdTasksEnabled(false)}
+                        className={`px-3 py-2 rounded border text-left flex items-center gap-2 cursor-pointer ${
+                          !tdTasksEnabled
+                            ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                        }`}
+                      >
+                        <input type="radio" readOnly checked={!tdTasksEnabled} className="accent-[#141413]" />
+                        <span>NO – Disable Tasks &amp; Games</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTdTasksEnabled(true)}
+                        className={`px-3 py-2 rounded border text-left flex items-center gap-2 cursor-pointer ${
+                          tdTasksEnabled
+                            ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                        }`}
+                      >
+                        <input type="radio" readOnly checked={tdTasksEnabled} className="accent-[#8C1D2F]" />
+                        <span>YES – Enable Tasks &amp; Games</span>
+                      </button>
+                    </div>
+                    {tdTasksEnabled && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <label className="font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                          Special Request Price (₹) *:
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={tdTaskCompletionPrice}
+                          onChange={(e) => setTdTaskCompletionPrice(e.target.value)}
+                          placeholder={`Below ${formatINR(tdStartingPrice + tdStitchingCharges)}`}
+                          className="w-44 px-3 py-1.5 rounded border border-[#8C1D2F] bg-white dark:bg-[#16161A] font-mono-tabular"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {tdImages.length > 0 && (
                   <div className="flex flex-wrap gap-2.5">
                     {tdImages.map((url, idx) => (
@@ -1538,17 +1651,112 @@ export function AdminFashionManagement({
                           </div>
                           <p className="text-xs font-mono-tabular">
                             From {formatINR(d.startingPrice)} · {d.estimatedDeliveryDays} days
+                            {!staffMode && (
+                              <>
+                                {' '}·{' '}
+                                {d.tasksEnabled && d.taskCompletionPrice != null
+                                  ? `Special Request: ${formatINR(d.taskCompletionPrice)}`
+                                  : 'Tasks: Disabled'}
+                              </>
+                            )}
                           </p>
+                          {!staffMode && (
+                            <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold">Apply Tasks &amp; Games?</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTdEditTasks((prev) => ({ ...prev, [d.id]: false }))
+                                  }
+                                  className={`px-2 py-0.5 rounded border cursor-pointer ${
+                                    !(tdEditTasks[d.id] ?? Boolean(d.tasksEnabled))
+                                      ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                                  }`}
+                                >
+                                  NO – Disable
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTdEditTasks((prev) => ({ ...prev, [d.id]: true }))
+                                  }
+                                  className={`px-2 py-0.5 rounded border cursor-pointer ${
+                                    tdEditTasks[d.id] ?? Boolean(d.tasksEnabled)
+                                      ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                                  }`}
+                                >
+                                  YES – Enable
+                                </button>
+                              </div>
+                              {(tdEditTasks[d.id] ?? Boolean(d.tasksEnabled)) && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={tdEditPrices[d.id] ?? ''}
+                                    onChange={(e) =>
+                                      setTdEditPrices((prev) => ({
+                                        ...prev,
+                                        [d.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Special Request Price ₹"
+                                    className="w-36 px-2 py-1 rounded border border-[#8C1D2F] bg-white dark:bg-[#16161A] font-mono-tabular"
+                                  />
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const on = tdEditTasks[d.id] ?? Boolean(d.tasksEnabled);
+                                  const raw = (tdEditPrices[d.id] ?? '').trim();
+                                  const num = raw === '' ? null : Number(raw);
+                                  const total = Number(d.totalPrice || 0) > 0
+                                    ? Number(d.totalPrice)
+                                    : Number(d.fabricPrice ?? d.startingPrice ?? 0) + Number(d.stitchingCharges || 0);
+                                  if (on && (num === null || !Number.isFinite(num) || num <= 0 || (total > 0 && num >= total))) {
+                                    setErrorMsg(`Special Request Price must be > ₹0 and below ${formatINR(total)}.`);
+                                    return;
+                                  }
+                                  handleUpdateTailorDesign(d, {
+                                    tasksEnabled: on,
+                                    taskCompletionPrice: on ? num : null,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-medium cursor-pointer"
+                              >
+                                Save Tasks Setting
+                              </button>
+                            </div>
+                          )}
                           <div className="flex flex-wrap gap-2 pt-1">
                             {!staffMode && d.approvalStatus !== 'approved' && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleUpdateTailorDesign(d, { approvalStatus: 'approved', isActive: true })
-                                }
+                                onClick={() => {
+                                  const on = tdEditTasks[d.id] ?? Boolean(d.tasksEnabled);
+                                  const raw = (tdEditPrices[d.id] ?? '').trim();
+                                  const num = raw === '' ? null : Number(raw);
+                                  const total = Number(d.totalPrice || 0) > 0
+                                    ? Number(d.totalPrice)
+                                    : Number(d.fabricPrice ?? d.startingPrice ?? 0) + Number(d.stitchingCharges || 0);
+                                  if (on && (num === null || !Number.isFinite(num) || num <= 0 || (total > 0 && num >= total))) {
+                                    setErrorMsg(`Special Request Price must be > ₹0 and below ${formatINR(total)}.`);
+                                    return;
+                                  }
+                                  handleUpdateTailorDesign(d, {
+                                    approvalStatus: 'approved',
+                                    isActive: true,
+                                    tasksEnabled: on,
+                                    taskCompletionPrice: on ? num : null,
+                                  });
+                                }}
                                 className="px-2.5 py-1 text-[11px] font-medium bg-[#15803D] text-white rounded cursor-pointer"
                               >
-                                Approve & Go Live
+                                Approve &amp; Go Live
                               </button>
                             )}
                             {!staffMode && d.approvalStatus !== 'rejected' && (
@@ -1618,9 +1826,16 @@ export function AdminFashionManagement({
                                 {bk.colorPreference || 'Standard'}
                               </p>
                             </div>
-                            <span className="px-2.5 py-1 rounded bg-[#F3EFE6] dark:bg-[#232329] font-medium">
-                              {bk.status}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              {bk.pricingMode === 'task_completion' && (
+                                <span className="px-2 py-0.5 rounded bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E] font-medium text-[11px]">
+                                  Challenge Price
+                                </span>
+                              )}
+                              <span className="px-2.5 py-1 rounded bg-[#F3EFE6] dark:bg-[#232329] font-medium">
+                                {bk.status}
+                              </span>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">

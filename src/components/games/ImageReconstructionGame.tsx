@@ -16,6 +16,7 @@ function isBoardSolved(board: number[]): boolean {
 
 export function ImageReconstructionGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -23,6 +24,7 @@ export function ImageReconstructionGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const gridSize = 4;
   const blankValue = 15;
   const imageUrl = task.publicConfig.imageUrl || '/challenge-art/taj-mahal.svg';
@@ -63,7 +65,7 @@ export function ImageReconstructionGame({
         submissionStatus: TaskSubmissionStatus;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: { sessionKey, moves: moveHistory },
@@ -83,7 +85,7 @@ export function ImageReconstructionGame({
 
   const persistProgress = (moveHistory: number[]) => {
     apiRequest<{ saved: boolean }>(
-      `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+      `${resolvedTaskApiBase}/${task.taskId}/action`,
       {
         method: 'POST',
         token: customerToken || undefined,

@@ -126,8 +126,11 @@ export function AdminProductEditor({
   const [gstRate, setGstRate] = useState(ap?.gstRate ?? 0);
   const [gstMode, setGstMode] = useState<'exclusive' | 'inclusive'>(ap?.gstMode ?? 'inclusive');
   const [sellingPrice, setSellingPrice] = useState(ap?.sellingPrice ?? 499);
-  const [taskCompletionPrice, setTaskCompletionPrice] = useState(
-    initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350
+  const [tasksEnabled, setTasksEnabled] = useState<boolean>(
+    Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false)
+  );
+  const [taskCompletionPrice, setTaskCompletionPrice] = useState<number>(
+    initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 0
   );
   const [discountType, setDiscountType] = useState<'none' | 'flat' | 'percent'>(ap?.discountType ?? 'none');
   const [discountValue, setDiscountValue] = useState(ap?.discountValue ?? 0);
@@ -340,6 +343,21 @@ export function AdminProductEditor({
     setSaving(true);
     setError(null);
     try {
+      const effectiveTasksEnabled = canPublishDirect ? tasksEnabled : false;
+      const numericTaskPrice = Math.max(0, Number(taskCompletionPrice) || 0);
+      if (effectiveTasksEnabled) {
+        if (!Number.isFinite(numericTaskPrice) || numericTaskPrice <= 0) {
+          setError('Enter a valid Special Task-Completion Price greater than ₹0 when Tasks & Games are enabled.');
+          setSaving(false);
+          return;
+        }
+        if (numericTaskPrice >= netSellingPreview) {
+          setError('Special Task-Completion Price must be lower than the Normal Selling Price.');
+          setSaving(false);
+          return;
+        }
+      }
+
       const payload = {
         name,
         productType,
@@ -379,7 +397,8 @@ export function AdminProductEditor({
         returnPolicy,
         primaryImages,
         customCharges,
-        taskCompletionPrice: Math.max(0, Number(taskCompletionPrice) || 0),
+        tasksEnabled: effectiveTasksEnabled,
+        taskCompletionPrice: effectiveTasksEnabled ? numericTaskPrice : null,
         pricing: {
           dressCost,
           fabricCost,
@@ -395,7 +414,8 @@ export function AdminProductEditor({
           gstRate,
           gstMode,
           sellingPrice,
-          taskCompletionPrice: Math.max(0, Number(taskCompletionPrice) || 0),
+          tasksEnabled: effectiveTasksEnabled,
+          taskCompletionPrice: effectiveTasksEnabled ? numericTaskPrice : null,
           discountType,
           discountValue,
           taxType,
@@ -772,20 +792,92 @@ export function AdminProductEditor({
             </div>
             <div>
               <span className="block text-[10px] text-[#6B6862]">Task Balance (Est.)</span>
-              <strong className={`text-sm ${gstPreview.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                {formatINR(gstPreview.taskEstimatedBalance)}
-              </strong>
+              {canPublishDirect && tasksEnabled ? (
+                <strong className={`text-sm ${gstPreview.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                  {formatINR(gstPreview.taskEstimatedBalance)}
+                </strong>
+              ) : (
+                <strong className="text-sm text-[#6B6862]">Disabled</strong>
+              )}
             </div>
             <div>
               <span className="block text-[10px] text-[#6B6862]">Customer Prices</span>
               <strong className="text-sm text-[#8C1D2F] dark:text-[#E06D7E]">
-                {formatINR(gstPreview.finalCustomerPrice)} / {formatINR(Number(taskCompletionPrice) || 0)}
+                {formatINR(gstPreview.finalCustomerPrice)}
+                {canPublishDirect && tasksEnabled && ` / ${formatINR(Number(taskCompletionPrice) || 0)}`}
               </strong>
             </div>
           </div>
           <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
             Estimated balances before other applicable expenses and taxes (not guaranteed net profit).
           </p>
+        </div>
+
+        {/* Apply Tasks & Games? Setting */}
+        <div className="p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Apply Tasks &amp; Games?
+              </span>
+              <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                Controls whether customers can unlock a special challenge price by completing 6 verified challenges for this product.
+              </span>
+            </div>
+            {canPublishDirect && (
+              <span className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
+                tasksEnabled
+                  ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                  : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
+              }`}>
+                {tasksEnabled ? 'YES – Tasks & Games Enabled' : 'NO – Tasks & Games Disabled'}
+              </span>
+            )}
+          </div>
+
+          {!canPublishDirect ? (
+            <p className="text-xs text-[#92400E] dark:text-[#FCD34D]">
+              Tasks &amp; Games eligibility and special challenge pricing are controlled exclusively by Main Admin during product approval.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setTasksEnabled(false)}
+                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                  !tasksEnabled
+                    ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
+                  <span>NO – Disable Tasks &amp; Games</span>
+                </div>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
+                  Show only normal selling price. Customers order directly without any challenge UI or game discount.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTasksEnabled(true)}
+                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                  tasksEnabled
+                    ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                  <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
+                  <span>YES – Enable Tasks &amp; Games</span>
+                </div>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
+                  Customers choose normal price or unlock the Special Challenge Price after backend verification of 6 challenges.
+                </p>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-4">
@@ -802,7 +894,6 @@ export function AdminProductEditor({
             ['Additional Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
             ['4. Company Allocation (₹)', companyCommission, setCompanyCommission],
             ['5. Normal Selling Price (₹)', sellingPrice, setSellingPrice],
-            ['6. Task-Completed Special Price (₹)', taskCompletionPrice, setTaskCompletionPrice],
           ].map(([label, val, setter]) => (
             <div key={String(label)}>
               <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
@@ -817,6 +908,23 @@ export function AdminProductEditor({
               />
             </div>
           ))}
+
+          {canPublishDirect && tasksEnabled && (
+            <div>
+              <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
+                6. Special Challenge Price (₹) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={Number(taskCompletionPrice)}
+                onChange={(e) => setTaskCompletionPrice(Number(e.target.value))}
+                placeholder="e.g. 349"
+                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]"
+              />
+            </div>
+          )}
 
           <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="sm:col-span-2">

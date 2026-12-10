@@ -19,6 +19,8 @@ import { WordIntelligenceGame } from './WordIntelligenceGame';
 
 interface ChallengeArenaModalProps {
   slug: string;
+  taskApiBase?: string;
+  shareFallbackPath?: string;
   sessionKey: string;
   customerToken?: string | null;
   task: CustomerProductTaskItem;
@@ -39,12 +41,15 @@ function formatDifficultyLabel(_diff: string): string {
 
 export function ChallengeArenaModal({
   slug,
+  taskApiBase,
+  shareFallbackPath,
   sessionKey,
   customerToken,
   task,
   onSessionUpdate,
   onClose,
 }: ChallengeArenaModalProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const [stage, setStage] = useState<'intro' | 'play'>(() =>
     task.status === 'Not Started' && !task.startedAt ? 'intro' : 'play'
   );
@@ -91,7 +96,7 @@ export function ChallengeArenaModal({
     playTapSound();
     try {
       const res = await apiRequest<{ session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/start`,
+        `${resolvedTaskApiBase}/${task.taskId}/start`,
         {
           method: 'POST',
           token: customerToken || undefined,
@@ -112,7 +117,7 @@ export function ChallengeArenaModal({
     playTapSound();
     try {
       const res = await apiRequest<{ reset: boolean; session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,
@@ -127,6 +132,8 @@ export function ChallengeArenaModal({
 
   const gameProps = {
     slug,
+    taskApiBase: resolvedTaskApiBase,
+    shareFallbackPath,
     sessionKey,
     customerToken,
     task,

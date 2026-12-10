@@ -133,7 +133,28 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     rawTaskPrice !== null && rawTaskPrice !== undefined && Number(rawTaskPrice) > 0
       ? Number(rawTaskPrice)
       : null;
-  const taskCompletionPrice = tasksEnabled ? parsedTaskPrice : null;
+  const taskCompletionPrice = includeAdminData || tasksEnabled ? parsedTaskPrice : null;
+
+  const reviewRows = db
+    .prepare(
+      `SELECT rating, COUNT(*) AS cnt
+       FROM product_reviews
+       WHERE product_id = ? AND moderation_status = 'approved'
+       GROUP BY rating`
+    )
+    .all(id) as Array<{ rating: number; cnt: number }>;
+
+  const ratingCounts: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let totalReviews = 0;
+  let weightedSum = 0;
+  for (const r of reviewRows) {
+    const star = Math.min(5, Math.max(1, Math.round(Number(r.rating)))) as 1 | 2 | 3 | 4 | 5;
+    const cnt = Number(r.cnt) || 0;
+    ratingCounts[star] += cnt;
+    totalReviews += cnt;
+    weightedSum += star * cnt;
+  }
+  const averageRating = totalReviews > 0 ? Number((weightedSum / totalReviews).toFixed(1)) : 0;
 
   const product: Product = {
     id,
@@ -186,6 +207,11 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     customCharges: visibleCharges,
     priceBreakdown,
     totalStockQty,
+    reviewSummary: {
+      averageRating,
+      reviewCount: totalReviews,
+      ratingCounts,
+    },
     createdAt: String(productRow.created_at),
   };
 

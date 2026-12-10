@@ -2,6 +2,8 @@ import type { CustomerProductTaskItem, CustomerProductTaskSession } from '../../
 
 export interface GameModuleProps {
   slug: string;
+  taskApiBase?: string;
+  shareFallbackPath?: string;
   sessionKey: string;
   customerToken?: string | null;
   task: CustomerProductTaskItem;

@@ -233,7 +233,7 @@ export function initDatabase(): void {
       amount_paid REAL NOT NULL DEFAULT 0,
       remaining_balance REAL NOT NULL DEFAULT 0,
       payment_status TEXT NOT NULL CHECK (payment_status IN ('pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed')) DEFAULT 'pending',
-      order_status TEXT NOT NULL DEFAULT 'Payment Pending',
+      order_status TEXT NOT NULL DEFAULT 'Order Received',
       delivery_mode TEXT NOT NULL CHECK (delivery_mode IN ('standard', 'express')) DEFAULT 'standard',
       whatsapp_dispatch_status TEXT NOT NULL DEFAULT 'not_applicable',
       delivered_at TEXT,
@@ -2504,7 +2504,139 @@ function runSchemaMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_td_task_sess_lookup ON tailor_design_task_sessions(session_key, tailor_design_id);
     CREATE INDEX IF NOT EXISTS idx_td_task_sub_status ON tailor_design_task_submissions(status, tailor_design_id);
     CREATE INDEX IF NOT EXISTS idx_td_sci_lookup ON tailor_design_challenge_instances(session_key, tailor_design_id, task_id);
+
+    -- 24. Order Status History, Product Reviews, Product Views, Customer Referrals & Reward Transactions
+    CREATE TABLE IF NOT EXISTS order_status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      status TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id, id);
+
+    CREATE TABLE IF NOT EXISTS product_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      order_item_id INTEGER NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      title TEXT NOT NULL DEFAULT '',
+      comment TEXT NOT NULL DEFAULT '',
+      photo_urls_json TEXT NOT NULL DEFAULT '[]',
+      verified_purchase INTEGER NOT NULL DEFAULT 1,
+      moderation_status TEXT NOT NULL CHECK (moderation_status IN ('approved', 'pending', 'rejected', 'hidden')) DEFAULT 'approved',
+      admin_note TEXT NOT NULL DEFAULT '',
+      moderated_by TEXT NOT NULL DEFAULT '',
+      moderated_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(order_item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_product_reviews_product ON product_reviews(product_id, moderation_status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_product_reviews_user ON product_reviews(user_id);
+
+    CREATE TABLE IF NOT EXISTS product_views (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      visitor_key TEXT NOT NULL DEFAULT '',
+      viewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_product_views_user ON product_views(user_id, viewed_at);
+    CREATE INDEX IF NOT EXISTS idx_product_views_visitor ON product_views(visitor_key, viewed_at);
+    CREATE INDEX IF NOT EXISTS idx_product_views_product ON product_views(product_id, viewed_at);
+
+    CREATE TABLE IF NOT EXISTS customer_referrals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      referrer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      referred_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      referral_code_used TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('registered', 'pending_order', 'rewarded', 'blocked', 'reversed')) DEFAULT 'registered',
+      block_reason TEXT NOT NULL DEFAULT '',
+      signup_ip_hash TEXT NOT NULL DEFAULT '',
+      signup_ua_hash TEXT NOT NULL DEFAULT '',
+      qualifying_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+      qualifying_order_number TEXT NOT NULL DEFAULT '',
+      qualifying_order_amount REAL NOT NULL DEFAULT 0,
+      referrer_reward_amount REAL NOT NULL DEFAULT 0,
+      referee_reward_amount REAL NOT NULL DEFAULT 0,
+      rewarded_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_customer_referrals_referrer ON customer_referrals(referrer_user_id, status);
+
+    CREATE TABLE IF NOT EXISTS reward_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      referral_id INTEGER REFERENCES customer_referrals(id) ON DELETE SET NULL,
+      order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+      transaction_type TEXT NOT NULL CHECK (transaction_type IN ('referral_referrer_bonus', 'referral_referee_bonus', 'order_redemption', 'admin_adjustment', 'reversal')),
+      amount REAL NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_reward_transactions_user ON reward_transactions(user_id, created_at);
   `);
+
+  // Ensure wishlist unique index exists even on older databases
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wishlist_user_product ON wishlist(user_id, product_id);`);
+
+  // Backfill order_status_history for any existing orders missing history entries
+  db.exec(`
+    INSERT INTO order_status_history (order_id, status, note, updated_by, created_at)
+    SELECT o.id, o.order_status, 'Initial order record', 'system', o.created_at
+    FROM orders o
+    WHERE NOT EXISTS (SELECT 1 FROM order_status_history h WHERE h.order_id = o.id);
+  `);
+
+  // Support Center & Referral Program configuration seeds (Admin controlled, zero hardcoded phone)
+  db.prepare(`INSERT OR IGNORE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
+    'support_center_settings',
+    JSON.stringify({
+      supportEnabled: false,
+      supportPhone: '',
+      supportHours: 'Monday – Saturday · 10:00 AM to 7:00 PM IST',
+      supportNote: 'Speak directly with our ZENZE support team for order help, custom sizing, or returns.',
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'system',
+    })
+  );
+
+  // Clean up any legacy seeded demo phone placeholder in website_settings if it was never changed by Admin
+  const wsRow = db.prepare(`SELECT value_json FROM admin_settings WHERE key = 'website_settings'`).get() as
+    | { value_json: string }
+    | undefined;
+  if (wsRow) {
+    try {
+      const ws = JSON.parse(wsRow.value_json) as Record<string, unknown>;
+      if (ws.supportPhone === '+91 98201 44500') {
+        ws.supportPhone = '';
+        db.prepare(`UPDATE admin_settings SET value_json = ? WHERE key = 'website_settings'`).run(JSON.stringify(ws));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  db.prepare(`INSERT OR IGNORE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
+    'referral_program_config',
+    JSON.stringify({
+      isEnabled: true,
+      referrerRewardAmount: 250,
+      refereeRewardAmount: 100,
+      minOrderAmount: 999,
+      requireDeliveredOrder: true,
+      requirePaidOrder: true,
+      maxRewardsPerReferrer: 20,
+      programDescription: 'Invite friends with your unique referral link. Rewards unlock once their qualifying order meets Admin delivery & payment rules.',
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'system',
+    })
+  );
 }
 
 function seedInitialData(): void {
@@ -2602,7 +2734,7 @@ function seedInitialData(): void {
         heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
         heroSubtitle: 'Discover Ready-to-Ship couture or commission a Custom-Stitched piece crafted exclusively in our atelier.',
         supportEmail: 'concierge@zenze.fashion',
-        supportPhone: '+91 98201 44500',
+        supportPhone: '',
         atelierCity: 'Mumbai · Bengaluru · New Delhi',
         defaultAdvancePercentage: 30,
         remainingBalancePolicy: 'Remaining balance is due upon Quality Check approval prior to dispatch.',

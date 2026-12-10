@@ -225,6 +225,7 @@ export function CartCheckoutPage() {
             premiumPackaging: c.premiumPackaging,
             customizationNotes: c.customizationNotes,
             taskSessionKey: c.taskSessionKey,
+            pricingMode: c.taskSessionKey ? 'task_completion' : 'normal',
           })),
           address: {
             fullName,

@@ -7,13 +7,19 @@ import type { GameModuleProps } from './types';
 
 export function ReferralChallengeGame({
   slug,
+  taskApiBase,
+  shareFallbackPath,
   sessionKey,
   customerToken,
   task,
   onSessionUpdate,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const referralCode = task.publicConfig.referralCode || '';
-  const relativeReferralUrl = task.publicConfig.referralUrl || `/product/${slug}?ref=${referralCode}`;
+  const fallbackBasePath = shareFallbackPath || `/product/${slug}`;
+  const relativeReferralUrl =
+    task.publicConfig.referralUrl ||
+    `${fallbackBasePath}${fallbackBasePath.includes('?') ? '&' : '?'}ref=${referralCode}`;
   const fullReferralUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${relativeReferralUrl}`
@@ -64,7 +70,7 @@ export function ReferralChallengeGame({
         submissionStatus: TaskSubmissionStatus;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: { sessionKey },

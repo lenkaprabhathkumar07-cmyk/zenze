@@ -1166,17 +1166,6 @@ export function updateParcelStatus(params: {
           updated_at = datetime('now')
          WHERE id = ?`
       ).run(customDeliveredAt, params.parcelId);
-
-      // Keep order delivered_at synchronized so 3-Day Return Window works automatically
-      if (String(parcel.order_status).toLowerCase() !== 'cancelled') {
-        db.prepare(
-          `UPDATE orders SET
-            order_status = 'Delivered',
-            delivered_at = COALESCE(NULLIF(?, ''), delivered_at, datetime('now')),
-            updated_at = datetime('now')
-           WHERE id = ?`
-        ).run(customDeliveredAt, Number(parcel.order_id));
-      }
     } else if (params.status === 'Dispatched' || params.status === 'Out for Delivery') {
       db.prepare(
         `UPDATE parcels SET
@@ -1189,13 +1178,6 @@ export function updateParcelStatus(params: {
       if (prevStatus === 'Delivered') {
         db.prepare(`DELETE FROM salary_parcel_allocations WHERE parcel_id = ?`).run(params.parcelId);
       }
-
-      if (String(parcel.order_status).toLowerCase() !== 'cancelled') {
-        db.prepare(`UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
-          params.status,
-          Number(parcel.order_id)
-        );
-      }
     } else {
       db.prepare(
         `UPDATE parcels SET
@@ -1207,13 +1189,6 @@ export function updateParcelStatus(params: {
       // Remove from salary allocations if moved away from Delivered (e.g. Returned / Failed)
       if (prevStatus === 'Delivered') {
         db.prepare(`DELETE FROM salary_parcel_allocations WHERE parcel_id = ?`).run(params.parcelId);
-      }
-
-      if (String(parcel.order_status).toLowerCase() !== 'cancelled') {
-        db.prepare(`UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
-          params.status,
-          Number(parcel.order_id)
-        );
       }
     }
 

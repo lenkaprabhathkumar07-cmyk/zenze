@@ -7,6 +7,7 @@ import type { GameModuleProps } from './types';
 
 export function NumberIntelligenceGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -14,6 +15,7 @@ export function NumberIntelligenceGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const sequence = task.publicConfig.sequence || [];
   const hintsRevealed = task.publicConfig.hintsRevealed || [];
   const currentStep = task.publicConfig.currentStep || 1;
@@ -39,7 +41,7 @@ export function NumberIntelligenceGame({
     playTapSound();
     try {
       const res = await apiRequest<{ hintsRevealed: string[]; session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,
@@ -63,7 +65,7 @@ export function NumberIntelligenceGame({
         roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: { sessionKey, answer: answer.trim() },

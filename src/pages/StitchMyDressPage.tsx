@@ -19,6 +19,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -199,6 +200,12 @@ export function StitchMyDressPage() {
   const [activeCardImageIdx, setActiveCardImageIdx] = useState<Record<number, number>>({});
 
   const [bookingModalDesign, setBookingModalDesign] = useState<TailorDesignRecord | null>(null);
+  const [bookingPricingMode, setBookingPricingMode] = useState<'normal' | 'task_completion'>('normal');
+  const [bookingTaskSessionKey, setBookingTaskSessionKey] = useState('');
+  const [challengeModalDesign, setChallengeModalDesign] = useState<TailorDesignRecord | null>(null);
+  const [designUnlockMap, setDesignUnlockMap] = useState<
+    Record<number, { unlocked: boolean; sessionKey: string; specialPrice?: number | null }>
+  >({});
   const [modalImageIdx, setModalImageIdx] = useState(0);
   const [bookingColor, setBookingColor] = useState('');
   const [bookingFabricPref, setBookingFabricPref] = useState('');
@@ -392,7 +399,10 @@ export function StitchMyDressPage() {
     return map;
   }, [myTailorBookings]);
 
-  const openRequestDesignModal = (design: TailorDesignRecord) => {
+  const openRequestDesignModal = (
+    design: TailorDesignRecord,
+    mode: 'normal' | 'task_completion' = 'normal'
+  ) => {
     if (!customerToken) {
       setAuthModalOpen(true);
       showToast('Please sign in to request a tailor design.');
@@ -405,6 +415,12 @@ export function StitchMyDressPage() {
       );
       return;
     }
+    const unlockInfo = designUnlockMap[design.id];
+    const useSpecial =
+      mode === 'task_completion' &&
+      Boolean(design.tasksEnabled && design.taskCompletionPrice != null && unlockInfo?.unlocked && unlockInfo.sessionKey);
+    setBookingPricingMode(useSpecial ? 'task_completion' : 'normal');
+    setBookingTaskSessionKey(useSpecial ? unlockInfo!.sessionKey : '');
     setModalImageIdx(0);
     setBookingColor('');
     setBookingFabricPref(design.fabricType || '');
@@ -434,6 +450,8 @@ export function StitchMyDressPage() {
         token: customerToken,
         body: {
           tailorDesignId: bookingModalDesign.id,
+          pricingMode: bookingPricingMode,
+          taskSessionKey: bookingPricingMode === 'task_completion' ? bookingTaskSessionKey : undefined,
           colorPreference: bookingColor,
           fabricPreference: bookingFabricPref,
           requiredDate: bookingRequiredDate,
@@ -451,6 +469,8 @@ export function StitchMyDressPage() {
         setMyTailorBookings((prev) => [createdReq, ...prev]);
       }
       setBookingModalDesign(null);
+      setBookingPricingMode('normal');
+      setBookingTaskSessionKey('');
       setBookingColor('');
       setBookingFabricPref('');
       setBookingRequiredDate('');
@@ -1262,6 +1282,16 @@ export function StitchMyDressPage() {
                     Number(design.totalPrice || 0) > 0
                       ? Number(design.totalPrice)
                       : fabricCharge + stitchCharge;
+                  const specialRequestPrice =
+                    design.tasksEnabled &&
+                    design.taskCompletionPrice != null &&
+                    Number(design.taskCompletionPrice) > 0 &&
+                    Number(design.taskCompletionPrice) < totalQuoted
+                      ? Number(design.taskCompletionPrice)
+                      : null;
+                  const hasChallengeOffer = Boolean(design.tasksEnabled && specialRequestPrice !== null);
+                  const designUnlock = designUnlockMap[design.id];
+                  const isSpecialUnlocked = Boolean(hasChallengeOffer && designUnlock?.unlocked);
                   const existingReq = activeOpenRequestByDesignId.get(design.id);
 
                   return (
@@ -1382,14 +1412,59 @@ export function StitchMyDressPage() {
                           </span>
                         </div>
 
+                        {hasChallengeOffer && specialRequestPrice !== null && !existingReq && (
+                          <div className="p-3 rounded-xl border border-[#8C1D2F]/35 bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 space-y-1 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                                {isSpecialUnlocked ? 'Special Price Unlocked' : 'Special Challenge Price'}
+                              </span>
+                              <span className="font-mono-tabular font-bold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                                {formatINR(specialRequestPrice)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                              {isSpecialUnlocked
+                                ? 'All 6 challenges verified. Submit your request at the unlocked price.'
+                                : `Complete 6 assigned challenges to unlock ${formatINR(specialRequestPrice)} (Save ${formatINR(totalQuoted - specialRequestPrice)}).`}
+                            </p>
+                          </div>
+                        )}
+
                         {existingReq ? (
                           <div className="w-full py-2.5 px-3 rounded-lg border border-[#16A34A]/40 bg-[#DCFCE7]/50 dark:bg-[#14532D]/30 text-center text-xs font-semibold text-[#14532D] dark:text-[#BBF7D0]">
                             Requested ({existingReq.bookingNumber}) · {existingReq.status}
                           </div>
+                        ) : hasChallengeOffer && specialRequestPrice !== null ? (
+                          <div className="space-y-2">
+                            {isSpecialUnlocked ? (
+                              <button
+                                type="button"
+                                onClick={() => openRequestDesignModal(design, 'task_completion')}
+                                className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] text-white hover:bg-[#731625] text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                Request at Special Price ({formatINR(specialRequestPrice)})
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setChallengeModalDesign(design)}
+                                className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] text-white hover:bg-[#731625] text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                Unlock Special Price ({formatINR(specialRequestPrice)}) · 6 Challenges
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openRequestDesignModal(design, 'normal')}
+                              className="w-full min-h-[38px] py-2 px-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] hover:border-[#141413] text-xs font-medium transition-colors cursor-pointer"
+                            >
+                              Request Directly at Normal Price ({formatINR(totalQuoted)})
+                            </button>
+                          </div>
                         ) : (
                           <button
                             type="button"
-                            onClick={() => openRequestDesignModal(design)}
+                            onClick={() => openRequestDesignModal(design, 'normal')}
                             className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#3A3937] dark:hover:bg-[#E2DFD7] text-xs font-semibold transition-colors cursor-pointer"
                           >
                             Request This Design
@@ -1449,6 +1524,11 @@ export function StitchMyDressPage() {
                               {bk.agreedPrice && bk.agreedPrice > 0 ? 'Agreed Price: ' : 'Quoted: '}
                               {formatINR(effectivePrice)} · Est. {bk.estimatedDeliveryDays} days
                             </div>
+                            {bk.pricingMode === 'task_completion' && (
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC] mt-0.5">
+                                Challenge Special Price Applied
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -1534,17 +1614,38 @@ export function StitchMyDressPage() {
                       <strong>Stitching:</strong> {bookingModalDesign.stitchingDetails}
                     </div>
                   )}
-                  <div className="font-mono-tabular font-bold text-sm pt-1">
-                    Quoted Total: {formatINR(
-                      Number(bookingModalDesign.totalPrice || 0) > 0
-                        ? Number(bookingModalDesign.totalPrice)
-                        : Number(bookingModalDesign.fabricPrice ?? bookingModalDesign.startingPrice ?? 0) +
-                            Number(bookingModalDesign.stitchingCharges || 0)
-                    )}{' '}
-                    <span className="font-normal text-[11px] text-[#6B6862]">
-                      · Est. {bookingModalDesign.estimatedDeliveryDays} days prep
-                    </span>
-                  </div>
+                  {bookingPricingMode === 'task_completion' &&
+                  bookingModalDesign.tasksEnabled &&
+                  bookingModalDesign.taskCompletionPrice != null ? (
+                    <div className="space-y-0.5 pt-1">
+                      <div className="font-mono-tabular font-bold text-sm text-[#15803D] dark:text-[#86EFAC]">
+                        Special Challenge Price: {formatINR(Number(bookingModalDesign.taskCompletionPrice))}{' '}
+                        <span className="line-through text-xs text-[#8E8980] font-normal ml-1">
+                          {formatINR(
+                            Number(bookingModalDesign.totalPrice || 0) > 0
+                              ? Number(bookingModalDesign.totalPrice)
+                              : Number(bookingModalDesign.fabricPrice ?? bookingModalDesign.startingPrice ?? 0) +
+                                  Number(bookingModalDesign.stitchingCharges || 0)
+                          )}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#6B6862]">
+                        6 challenges verified · Est. {bookingModalDesign.estimatedDeliveryDays} days prep
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="font-mono-tabular font-bold text-sm pt-1">
+                      Quoted Total: {formatINR(
+                        Number(bookingModalDesign.totalPrice || 0) > 0
+                          ? Number(bookingModalDesign.totalPrice)
+                          : Number(bookingModalDesign.fabricPrice ?? bookingModalDesign.startingPrice ?? 0) +
+                              Number(bookingModalDesign.stitchingCharges || 0)
+                      )}{' '}
+                      <span className="font-normal text-[11px] text-[#6B6862]">
+                        · Est. {bookingModalDesign.estimatedDeliveryDays} days prep
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1692,6 +1793,79 @@ export function StitchMyDressPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Stitch My Dress Challenge Unlock Modal (only shown for designs with Admin-enabled Tasks & Games) */}
+      {challengeModalDesign && challengeModalDesign.tasksEnabled && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl my-auto rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
+                  Stitch My Dress · Unlock Special Request Price
+                </div>
+                <h3 className="font-display text-xl font-semibold break-words">
+                  {challengeModalDesign.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChallengeModalDesign(null)}
+                aria-label="Close challenge modal"
+                className="min-h-[34px] px-2 text-[#6B6862] hover:text-[#141413] dark:hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <CustomerTaskUnlockPanel
+              slug={challengeModalDesign.designCode}
+              productId={challengeModalDesign.id}
+              apiBasePath={`/api/tailor-designs/${challengeModalDesign.id}/tasks`}
+              shareFallbackPath="/stitch-my-dress"
+              completionMessage={
+                challengeModalDesign.taskCompletionPrice != null
+                  ? `Your special request price (${formatINR(Number(challengeModalDesign.taskCompletionPrice))}) is now unlocked. Click below to submit your Stitch My Dress request!`
+                  : undefined
+              }
+              customerToken={customerToken}
+              onUnlockStateChange={(unlocked, sessionKey, specialPrice) => {
+                setDesignUnlockMap((prev) => ({
+                  ...prev,
+                  [challengeModalDesign.id]: { unlocked, sessionKey, specialPrice },
+                }));
+              }}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = challengeModalDesign;
+                  setChallengeModalDesign(null);
+                  openRequestDesignModal(target, 'normal');
+                }}
+                className="px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] text-xs font-medium cursor-pointer"
+              >
+                Request Directly at Normal Price
+              </button>
+
+              {designUnlockMap[challengeModalDesign.id]?.unlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = challengeModalDesign;
+                    setChallengeModalDesign(null);
+                    openRequestDesignModal(target, 'task_completion');
+                  }}
+                  className="px-5 py-2.5 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Proceed to Request at Special Price ({formatINR(Number(challengeModalDesign.taskCompletionPrice || 0))})
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

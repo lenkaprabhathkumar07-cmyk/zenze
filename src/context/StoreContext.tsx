@@ -14,6 +14,7 @@ import type {
   LanguageCode,
   Offer,
   Product,
+  SupportCenterSettings,
   TailorDesignRecord,
   TaxRegistrationConfig,
   UserProfile,
@@ -50,6 +51,7 @@ interface StoreContextValue {
   theme: 'light' | 'dark';
   toggleTheme: () => void;
   settings: WebsiteSettings;
+  supportSettings: SupportCenterSettings;
   brandIdentity: BrandIdentityConfig;
   categories: Category[];
   sizes: SizeGuideRow[];
@@ -66,8 +68,14 @@ interface StoreContextValue {
   updateFashionPreference: (dept: FashionDepartment | '') => Promise<void>;
   introCompleted: boolean;
   completeIntro: () => void;
+  recentlyViewedIds: number[];
   recentlyViewedProducts: Product[];
   recordRecentlyViewed: (productId: number) => void;
+  compareIds: number[];
+  compareProducts: Product[];
+  toggleCompare: (productId: number) => void;
+  removeCompare: (productId: number) => void;
+  clearCompare: () => void;
   loadingStore: boolean;
   refreshStorefront: () => Promise<void>;
   taxConfig: TaxRegistrationConfig;
@@ -102,6 +110,7 @@ interface StoreContextValue {
 }
 
 const RECENTLY_VIEWED_KEY = 'zenkart_recently_viewed';
+const COMPARE_IDS_KEY = 'zenze_compare_ids';
 const LANGUAGE_KEY = 'zenkart_language';
 const PREFERRED_STYLE_KEY = 'zenze_preferred_style';
 const INTRO_SEEN_SESSION_KEY = 'zenze_intro_seen';
@@ -126,10 +135,19 @@ const DEFAULT_SETTINGS: WebsiteSettings = {
   heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
   heroSubtitle: 'Ready-to-Ship couture and bespoke Custom-Stitched designs.',
   supportEmail: 'concierge@zenze.fashion',
-  supportPhone: '+91 98201 44500',
+  supportPhone: '',
   atelierCity: 'Mumbai · Bengaluru · New Delhi',
   defaultAdvancePercentage: 30,
   remainingBalancePolicy: 'Remaining balance due prior to dispatch.',
+};
+
+const DEFAULT_SUPPORT_SETTINGS: SupportCenterSettings = {
+  supportEnabled: false,
+  supportPhone: '',
+  supportHours: 'Monday – Saturday · 10:00 AM to 7:00 PM IST',
+  supportNote: 'Speak directly with our ZENZE support team for order help, custom sizing, or returns.',
+  isCallable: false,
+  dialablePhone: '',
 };
 
 const DEFAULT_FASHION_CONFIG: FashionExperienceConfig = {
@@ -179,6 +197,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [settings, setSettings] = useState<WebsiteSettings>(DEFAULT_SETTINGS);
+  const [supportSettings, setSupportSettings] = useState<SupportCenterSettings>(DEFAULT_SUPPORT_SETTINGS);
   const [brandIdentity, setBrandIdentity] = useState<BrandIdentityConfig>(DEFAULT_BRAND_IDENTITY);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sizes, setSizes] = useState<SizeGuideRow[]>([]);
@@ -198,6 +217,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
         ? parsed.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [compareIds, setCompareIds] = useState<number[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(COMPARE_IDS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0).slice(0, 3)
         : [];
     } catch {
       return [];
@@ -371,6 +402,63 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return recentlyViewedIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
   }, [recentlyViewedIds, products]);
 
+  const compareProducts = useMemo(() => {
+    if (compareIds.length === 0 || products.length === 0) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return compareIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
+  }, [compareIds, products]);
+
+  const toggleCompare = useCallback(
+    (productId: number) => {
+      if (!Number.isInteger(productId) || productId <= 0) return;
+      if (compareIds.includes(productId)) {
+        const next = compareIds.filter((id) => id !== productId);
+        setCompareIds(next);
+        try {
+          window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        showToast('Removed dress from Compare.');
+        return;
+      }
+      if (compareIds.length >= 3) {
+        showToast('You can compare up to 3 dresses at a time. Remove one to add another.');
+        return;
+      }
+      const next = [...compareIds, productId];
+      setCompareIds(next);
+      try {
+        window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      showToast(`Added to Compare (${next.length}/3).`);
+    },
+    [compareIds, showToast]
+  );
+
+  const removeCompare = useCallback((productId: number) => {
+    setCompareIds((prev) => {
+      const next = prev.filter((id) => id !== productId);
+      try {
+        window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const clearCompare = useCallback(() => {
+    setCompareIds([]);
+    try {
+      window.localStorage.removeItem(COMPARE_IDS_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     const onPop = () => {
       setRoute(window.location.pathname + window.location.search);
@@ -383,27 +471,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const searchParams = new URLSearchParams(window.location.search || '');
       const rawRef = (searchParams.get('ref') || '').trim().toUpperCase();
-      if (!rawRef || !rawRef.startsWith('ZENZE-')) return;
+      if (!rawRef) return;
       window.sessionStorage.setItem('zenze_pending_ref', rawRef);
-      let visitorKey =
-        window.localStorage.getItem('zenze_task_session_id') ||
-        window.sessionStorage.getItem('zenze_task_session_id') ||
-        '';
-      if (!visitorKey) {
-        visitorKey = `zk_vis_${Math.random().toString(36).slice(2, 12)}`;
-        window.localStorage.setItem('zenze_task_session_id', visitorKey);
-      } else {
-        window.localStorage.setItem('zenze_task_session_id', visitorKey);
+      if (rawRef.startsWith('ZENZE-')) {
+        let visitorKey =
+          window.localStorage.getItem('zenze_task_session_id') ||
+          window.sessionStorage.getItem('zenze_task_session_id') ||
+          '';
+        if (!visitorKey) {
+          visitorKey = `zk_vis_${Math.random().toString(36).slice(2, 12)}`;
+          window.localStorage.setItem('zenze_task_session_id', visitorKey);
+        } else {
+          window.localStorage.setItem('zenze_task_session_id', visitorKey);
+        }
+        apiRequest('/api/referrals/track-visit', {
+          method: 'POST',
+          token: customerToken || undefined,
+          body: {
+            referralCode: rawRef,
+            visitorKey,
+            qualifyEngagement: Boolean(customerToken),
+          },
+        }).catch(() => {});
       }
-      apiRequest('/api/referrals/track-visit', {
-        method: 'POST',
-        token: customerToken || undefined,
-        body: {
-          referralCode: rawRef,
-          visitorKey,
-          qualifyEngagement: Boolean(customerToken),
-        },
-      }).catch(() => {});
     } catch {
       // ignore referral tracking errors
     }
@@ -414,6 +504,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setLoadingStore(true);
       const data = await apiRequest<{
         settings: WebsiteSettings;
+        supportSettings?: SupportCenterSettings;
         brandIdentity?: BrandIdentityConfig;
         categories: Category[];
         sizes: SizeGuideRow[];
@@ -431,6 +522,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         paymentGateway: { mode: 'live' | 'demo'; keyId: string };
       }>('/api/storefront/init');
       setSettings(data.settings);
+      if (data.supportSettings) {
+        setSupportSettings(data.supportSettings);
+      } else {
+        setSupportSettings(DEFAULT_SUPPORT_SETTINGS);
+      }
       if (data.brandIdentity) {
         setBrandIdentity({ ...DEFAULT_BRAND_IDENTITY, ...data.brandIdentity });
       }
@@ -606,6 +702,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         theme,
         toggleTheme,
         settings,
+        supportSettings,
         brandIdentity,
         categories,
         sizes,
@@ -622,8 +719,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateFashionPreference,
         introCompleted,
         completeIntro,
+        recentlyViewedIds,
         recentlyViewedProducts,
         recordRecentlyViewed,
+        compareIds,
+        compareProducts,
+        toggleCompare,
+        removeCompare,
+        clearCompare,
         loadingStore,
         refreshStorefront,
         taxConfig,

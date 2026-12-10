@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Heart, Menu, Moon, Search, ShoppingBag, Sun, User, X } from 'lucide-react';
+import { GitCompareArrows, Heart, Menu, Moon, Search, ShoppingBag, Sun, User, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BrandLogo } from './BrandLogo';
 
@@ -15,6 +15,7 @@ export function CustomerHeader() {
     customerUser,
     setAuthModalOpen,
     wishlistIds,
+    compareIds,
   } = useStore();
 
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -148,6 +149,18 @@ export function CustomerHeader() {
 
           <button
             type="button"
+            onClick={() => navigate('/compare')}
+            aria-label={`Compare Dresses (${compareIds.length})`}
+            className="hidden sm:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
+          >
+            <GitCompareArrows className="w-4 h-4" />
+            {compareIds.length > 0 && (
+              <span className="text-xs font-mono-tabular">{compareIds.length}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigate('/wishlist')}
             aria-label="Wishlist"
             className="hidden sm:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
@@ -225,8 +238,10 @@ export function CustomerHeader() {
             { label: 'Explore Collections', to: '/explore' },
             { label: 'New In', to: '/new-in' },
             { label: 'Shop All Dresses', to: '/shop' },
+            { label: `Compare Dresses${compareIds.length ? ` (${compareIds.length})` : ''}`, to: '/compare' },
             { label: 'Wishlist', to: '/wishlist' },
             { label: 'My Orders', to: '/orders' },
+            { label: 'Help & Support', to: '/contact' },
             { label: customerUser ? 'My Account' : 'Sign In / Register', to: '/account' },
           ].map((item) => (
             <button

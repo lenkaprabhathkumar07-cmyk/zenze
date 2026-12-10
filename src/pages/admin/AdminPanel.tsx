@@ -477,7 +477,9 @@ export function AdminPanel() {
                             {formatINR(p.adminPricing?.sellingPrice || 0)}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular text-[#8C1D2F]">
-                            {p.taskCompletionPrice != null ? formatINR(p.taskCompletionPrice) : '—'}
+                            {p.tasksEnabled && p.taskCompletionPrice != null
+                              ? formatINR(p.taskCompletionPrice)
+                              : <span className="text-[#6B6862]">Disabled</span>}
                           </td>
                           <td className="py-3 pr-4">
                             <button

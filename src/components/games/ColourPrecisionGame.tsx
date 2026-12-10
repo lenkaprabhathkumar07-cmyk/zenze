@@ -18,6 +18,7 @@ interface PickRoundResponse {
 
 export function ColourPrecisionGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -25,6 +26,7 @@ export function ColourPrecisionGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const currentRound = task.publicConfig.currentRound || 1;
   const totalRounds = task.publicConfig.totalRounds || 6;
   const targetHex = task.publicConfig.targetHex || '#8C1D2F';
@@ -48,7 +50,7 @@ export function ColourPrecisionGame({
     playTapSound();
     try {
       const res = await apiRequest<PickRoundResponse>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,

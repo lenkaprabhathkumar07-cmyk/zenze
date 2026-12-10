@@ -18,9 +18,20 @@ export function AdminProductApprovals({
 }) {
   const [filter, setFilter] = useState<'pending_approval' | 'rejected' | 'all'>('pending_approval');
   const [notesById, setNotesById] = useState<Record<number, string>>({});
+  const [tasksEnabledById, setTasksEnabledById] = useState<Record<number, boolean>>({});
+  const [specialPriceById, setSpecialPriceById] = useState<Record<number, string>>({});
   const [processingId, setProcessingId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const getTasksEnabled = (p: Product) => tasksEnabledById[p.id] ?? Boolean(p.tasksEnabled);
+  const getSpecialPrice = (p: Product) =>
+    specialPriceById[p.id] ??
+    (p.taskCompletionPrice != null
+      ? String(p.taskCompletionPrice)
+      : p.adminPricing?.taskCompletionPrice != null
+        ? String(p.adminPricing.taskCompletionPrice)
+        : '');
 
   const visibleProducts = products.filter((p) => {
     const st = p.approvalStatus || 'approved';
@@ -38,15 +49,37 @@ export function AdminProductApprovals({
     decision: 'approve' | 'reject',
     publish: boolean
   ) => {
-    setProcessingId(product.id);
     setError(null);
     setMessage(null);
+    const tasksEnabled = getTasksEnabled(product);
+    const specialRaw = getSpecialPrice(product).trim();
+    const specialNum = specialRaw === '' ? null : Number(specialRaw);
+    const normalPrice = Number(product.priceBreakdown.unitTotal || product.adminPricing?.sellingPrice || 0);
+
+    if (decision === 'approve' && tasksEnabled) {
+      if (specialNum === null || !Number.isFinite(specialNum) || specialNum <= 0) {
+        setError(`Enter a valid Special Challenge Price (> ₹0) for "${product.name}" or disable Tasks & Games.`);
+        return;
+      }
+      if (normalPrice > 0 && specialNum >= normalPrice) {
+        setError(`Special Challenge Price for "${product.name}" must be lower than ${formatINR(normalPrice)}.`);
+        return;
+      }
+    }
+
+    setProcessingId(product.id);
     try {
       const notes = (notesById[product.id] || '').trim();
       await apiRequest(`/api/admin/products/${product.id}/approval`, {
         method: 'POST',
         token: adminToken,
-        body: { decision, publish, notes },
+        body: {
+          decision,
+          publish,
+          notes,
+          tasksEnabled,
+          taskCompletionPrice: tasksEnabled ? specialNum : null,
+        },
       });
       setMessage(
         decision === 'approve'
@@ -210,6 +243,56 @@ export function AdminProductApprovals({
                     Previous Review Note: <strong>{p.approvalNotes}</strong>
                   </p>
                 )}
+
+                {/* Admin-Controlled Tasks & Games Gate */}
+                <div className="p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      Apply Tasks &amp; Games?
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setTasksEnabledById((prev) => ({ ...prev, [p.id]: false }))}
+                        className={`px-2.5 py-1 rounded border cursor-pointer ${
+                          !getTasksEnabled(p)
+                            ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A] font-semibold'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                        }`}
+                      >
+                        NO – Disable Tasks &amp; Games
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTasksEnabledById((prev) => ({ ...prev, [p.id]: true }))}
+                        className={`px-2.5 py-1 rounded border cursor-pointer ${
+                          getTasksEnabled(p)
+                            ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
+                        }`}
+                      >
+                        YES – Enable Tasks &amp; Games
+                      </button>
+                    </div>
+                  </div>
+                  {getTasksEnabled(p) && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                        Special Challenge Price (₹) *:
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={getSpecialPrice(p)}
+                        onChange={(e) =>
+                          setSpecialPriceById((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        placeholder="Must be below normal price"
+                        className="w-44 px-2.5 py-1.5 rounded border border-[#8C1D2F] bg-white dark:bg-[#16161A] font-mono-tabular"
+                      />
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-3">
                   <input

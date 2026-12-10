@@ -31,6 +31,7 @@ interface FlipActionResponse {
 
 export function MemoryIntelligenceGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -38,6 +39,7 @@ export function MemoryIntelligenceGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const totalCards = task.publicConfig.totalCards || 20;
   const totalPairs = task.publicConfig.totalPairs || 10;
   const maxMoves = task.publicConfig.maxMoves || 30;
@@ -89,7 +91,7 @@ export function MemoryIntelligenceGame({
 
     try {
       const res = await apiRequest<FlipActionResponse>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,

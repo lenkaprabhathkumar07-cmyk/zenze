@@ -523,8 +523,8 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     const rawSpecialBase = prodSpecialRow?.task_completion_price;
     if (isTasksEnabled && rawSpecialBase !== null && rawSpecialBase !== undefined && Number(rawSpecialBase) > 0) {
       const specialTotal = Math.round(Number(rawSpecialBase)) + variantAdj;
-      const taskDiscount = Math.max(0, rawSelling - specialTotal);
-      if (taskDiscount > discountAmount) {
+      const taskDiscount = specialTotal < rawSelling ? Math.max(0, rawSelling - specialTotal) : 0;
+      if (taskDiscount > 0 && taskDiscount > discountAmount) {
         discountAmount = taskDiscount;
         appliedOfferId = null;
         appliedOfferTitle = 'Tasks & Games Special Price';

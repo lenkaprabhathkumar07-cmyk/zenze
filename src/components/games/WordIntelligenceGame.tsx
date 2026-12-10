@@ -7,6 +7,7 @@ import type { GameModuleProps } from './types';
 
 export function WordIntelligenceGame({
   slug,
+  taskApiBase,
   sessionKey,
   customerToken,
   task,
@@ -14,6 +15,7 @@ export function WordIntelligenceGame({
   onResetChallenge,
   resetting,
 }: GameModuleProps) {
+  const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
   const letters = task.publicConfig.scrambledLetters || (task.publicConfig.scrambledWord || '').split('');
   const wordLen = task.publicConfig.wordLength || letters.length || 8;
   const hintsRevealed = task.publicConfig.hintsRevealed || [];
@@ -94,7 +96,7 @@ export function WordIntelligenceGame({
     playTapSound();
     try {
       const res = await apiRequest<{ hintsRevealed: string[]; session: CustomerProductTaskSession }>(
-        `/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/action`,
+        `${resolvedTaskApiBase}/${task.taskId}/action`,
         {
           method: 'POST',
           token: customerToken || undefined,
@@ -120,7 +122,7 @@ export function WordIntelligenceGame({
         roundAdvanced?: boolean;
         feedback: string;
         session: CustomerProductTaskSession;
-      }>(`/api/products/${encodeURIComponent(slug)}/tasks/${task.taskId}/submit`, {
+      }>(`${resolvedTaskApiBase}/${task.taskId}/submit`, {
         method: 'POST',
         token: customerToken || undefined,
         body: { sessionKey, answer: assembledWord },
