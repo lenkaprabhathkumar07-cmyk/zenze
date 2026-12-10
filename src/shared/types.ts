@@ -1,0 +1,1715 @@
+export type UserRole = 'customer' | 'admin' | 'staff' | 'driver';
+export type ProductType = 'ready_to_ship' | 'custom_stitching';
+
+export type StaffPortalRoleKey =
+  | 'product_manager'
+  | 'stitching_manager'
+  | 'payment_manager'
+  | 'parcel_manager'
+  | 'customer_support_manager';
+
+export type PermissionKey =
+  | 'products.create'
+  | 'products.edit'
+  | 'products.submit_approval'
+  | 'products.publish'
+  | 'suppliers.manage'
+  | 'categories.view'
+  | 'stitching.view'
+  | 'stitching.assign_tailor'
+  | 'stitching.view_measurements'
+  | 'stitching.update_charges'
+  | 'stitching.update_progress'
+  | 'stitching.report_problem'
+  | 'payments.view'
+  | 'payments.supplier_records'
+  | 'payments.tailor_records'
+  | 'payments.view_refunds'
+  | 'payments.reports'
+  | 'payments.record_transactions'
+  | 'payments.authorize_refund'
+  | 'parcels.view'
+  | 'parcels.create'
+  | 'parcels.assign_driver'
+  | 'parcels.dispatch'
+  | 'parcels.update_status'
+  | 'parcels.return_pickups'
+  | 'support.view_queries'
+  | 'support.respond_queries'
+  | 'support.cancellations'
+  | 'support.review_returns'
+  | 'support.escalate_refunds';
+
+export interface UserProfile {
+  id: number;
+  email: string;
+  name: string;
+  phone: string;
+  role: UserRole;
+  staffId?: number | null;
+  staffCode?: string;
+  jobRole?: StaffJobRole;
+  permissions?: PermissionKey[];
+  isActive?: boolean;
+  preferredFashionSection?: '' | 'Mens' | 'Womens';
+  createdAt: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  slug: string;
+  description: string;
+  parentSection: 'Womens' | 'Mens' | 'Kids' | 'Traditional' | 'Special';
+  imageUrl?: string;
+  displayOrder: number;
+  isActive: boolean;
+}
+
+export interface VariantInventory {
+  sizeCode: string;
+  stockQty: number;
+  sku: string;
+}
+
+export interface ProductVariant {
+  id: number;
+  productId: number;
+  colorName: string;
+  colorHex: string;
+  priceAdjustment: number;
+  isEnabled: boolean;
+  sortOrder: number;
+  images: string[];
+  inventory: VariantInventory[];
+}
+
+export interface ProductCustomCharge {
+  id?: number;
+  chargeName: string;
+  amount: number;
+  isEnabled: boolean;
+  chargeScope: 'customer_visible' | 'internal_cost';
+}
+
+export interface CustomerPriceBreakdown {
+  baseDressPrice: number;
+  fabricPrice: number;
+  stitchingFee: number;
+  embroideryFee: number;
+  customizationFee: number;
+  packagingCharge: number;
+  deliveryCharge: number;
+  convenienceCharge: number;
+  urgentStitchingCharge: number;
+  customCharges: Array<{ name: string; amount: number }>;
+  discountAmount: number;
+  taxRate: number;
+  taxAmount: number;
+  subtotalBeforeTax: number;
+  originalUnitPrice: number;
+  unitTotal: number;
+  lineTotal: number;
+  discountPercentage: number;
+  appliedOfferId?: number | null;
+  appliedOfferTitle?: string | null;
+  taskSpecialPriceApplied?: boolean;
+  advancePercentage: number;
+  advanceAmount: number;
+  remainingBalance: number;
+}
+
+export interface AdminProductPricing {
+  dressCost: number;
+  fabricCost: number;
+  stitchingCost: number;
+  designCost: number;
+  embroideryCost: number;
+  customizationCost: number;
+  additionalMaterialCost: number;
+  packagingExpense: number;
+  deliveryExpense: number;
+  otherExpenses: number;
+  companyCommission: number;
+  companyAllocation: number;
+  directOperatingCost: number;
+  totalInternalCostWithAllocation: number;
+  normalEstimatedBalance: number;
+  taskEstimatedBalance: number | null;
+  taskCompletionPrice: number | null;
+  gstRate: number;
+  gstMode: 'exclusive' | 'inclusive';
+  gstAmount: number;
+  sellingPrice: number;
+  discountType: 'none' | 'flat' | 'percent';
+  discountValue: number;
+  taxType: 'global' | 'flat' | 'percent';
+  taxValue: number;
+  overridePackagingCharge: number | null;
+  overrideDeliveryCharge: number | null;
+  overrideConvenienceCharge: number | null;
+  overrideUrgentStitchingCharge: number | null;
+  totalProductCost: number;
+  totalAdditionalExpenses: number;
+  companyProfit: number;
+  finalSellingPrice: number;
+  internalTotalCost: number;
+  estimatedMargin: number;
+  returnPickupCharge: number;
+  refundAmountOverride: number | null;
+  returnDeductionDisclosed: boolean;
+  returnDeductionPolicy: string;
+  estimatedFinalRefund: number;
+}
+
+export interface TaxRegistrationConfig {
+  isGstRegistered: boolean;
+  enableTaxCalculation: boolean;
+  gstin: string;
+  defaultGstRate: number;
+  taxMode: 'inclusive' | 'exclusive';
+  updatedAt?: string;
+}
+
+export type ProductViewSlot = 'front' | 'back' | 'side' | 'detail' | 'showcase' | 'turntable';
+
+export interface ProductViewMedia {
+  slot: ProductViewSlot;
+  label: string;
+  imageUrl: string;
+  sourceType: 'front_photo' | 'back_photo';
+  isAiGenerated: boolean;
+  caption: string;
+  zoomScale?: number;
+  objectPosition?: string;
+}
+
+export interface Product {
+  id: number;
+  slug: string;
+  name: string;
+  productType: ProductType;
+  categoryId: number;
+  categoryName: string;
+  parentSection: string;
+  collectionName: string;
+  description: string;
+  dressType?: string;
+  seoTitle?: string;
+  searchKeywords?: string;
+  productTags?: string[];
+  productHighlights?: string[];
+  productCaption?: string;
+  generatedViews?: ProductViewMedia[];
+  taskCompletionPrice?: number | null;
+  isPublished: boolean;
+  isTrending: boolean;
+  isNewArrival: boolean;
+  isBestSeller?: boolean;
+  styleTags?: string[];
+  estimatedStitchingDays?: number;
+  fabricName: string;
+  fabricComposition: string;
+  fabricQuality: string;
+  dressMaterial: string;
+  dressLength: string;
+  neckDesign: string;
+  sleeveType: string;
+  sleeveLength: string;
+  fitType: string;
+  pattern: string;
+  shoulderDetails: string;
+  waistDetails: string;
+  liningDetails: string;
+  embroideryDetails: string;
+  customizationOptions: string[];
+  washingInstructions: string;
+  countryOfOrigin: string;
+  preparationOrStitchingTime: string;
+  returnPolicy: string;
+  advancePercentage: number;
+  primaryImages: string[];
+  variants: ProductVariant[];
+  customCharges: ProductCustomCharge[];
+  priceBreakdown: CustomerPriceBreakdown;
+  adminPricing?: AdminProductPricing;
+  productCode?: string;
+  supplierId?: number | null;
+  supplierName?: string;
+  supplierContact?: string;
+  totalStockQty?: number;
+  approvalStatus?: 'draft' | 'pending_approval' | 'approved' | 'rejected';
+  submittedByStaffId?: number | null;
+  submittedAt?: string | null;
+  approvalNotes?: string;
+  approvedBy?: string;
+  approvedAt?: string | null;
+  createdAt: string;
+}
+
+export interface PricingRule {
+  id: number;
+  ruleName: string;
+  ruleType:
+    | 'packaging'
+    | 'premium_packaging'
+    | 'convenience'
+    | 'customization'
+    | 'alteration'
+    | 'urgent_stitching'
+    | 'discount'
+    | 'tax'
+    | 'custom';
+  chargeName: string;
+  calcMode: 'flat' | 'percent';
+  amount: number;
+  isEnabled: boolean;
+  appliesTo: 'all' | 'ready_to_ship' | 'custom_stitching';
+  productId: number | null;
+  categoryId: number | null;
+}
+
+export interface DeliverySettings {
+  id: number;
+  categoryId: number | null;
+  categoryName?: string | null;
+  baseCharge: number;
+  distanceRatePerKm: number;
+  distanceEnabled: boolean;
+  expressCharge: number;
+  specialHandlingCharge: number;
+  freeDeliveryThreshold: number;
+  isActive: boolean;
+}
+
+export interface CartItemInput {
+  productId: number;
+  variantId: number;
+  sizeCode: string;
+  quantity: number;
+  fabricSelected?: string;
+  urgentStitching?: boolean;
+  premiumPackaging?: boolean;
+  customizationNotes?: string;
+  taskSessionKey?: string;
+}
+
+export interface Address {
+  id: number;
+  label: string;
+  fullName: string;
+  phone: string;
+  line1: string;
+  line2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  distanceKm: number;
+  isDefault: boolean;
+}
+
+export interface WebsiteSettings {
+  brandName: string;
+  tagline: string;
+  announcementText: string;
+  showAnnouncement: boolean;
+  heroTitle: string;
+  heroSubtitle: string;
+  supportEmail: string;
+  supportPhone: string;
+  atelierCity: string;
+  defaultAdvancePercentage: number;
+  remainingBalancePolicy: string;
+}
+
+export type BrandLogoVariant = 'primary' | 'secondary' | 'simplified' | 'submark';
+
+export interface BrandIdentityConfig {
+  brandName: string;
+  tagline: string;
+  subTagline: string;
+  logoVersion: 'zenze-v1-monochrome' | 'zenze-v1-inverted' | 'custom';
+  primaryLogoLight: string;
+  primaryLogoDark: string;
+  secondaryLogoLight: string;
+  secondaryLogoDark: string;
+  simplifiedLogoLight: string;
+  simplifiedLogoDark: string;
+  submarkLogoLight: string;
+  submarkLogoDark: string;
+  faviconUrl: string;
+  supportEmail: string;
+  footerHeritageLine: string;
+  updatedAt?: string;
+}
+
+export type OfferType =
+  | 'under_299'
+  | 'under_599'
+  | 'under_999'
+  | 'percentage_discount'
+  | 'flat_discount'
+  | 'best_deals'
+  | 'trending_now'
+  | 'new_arrivals'
+  | 'traditional_wear'
+  | 'deal_of_the_day'
+  | 'grand_sale'
+  | 'festival'
+  | 'first_order'
+  | 'custom_banner';
+
+export type HomepageOfferSectionKey =
+  | 'deal_of_the_day'
+  | 'under_299'
+  | 'under_599'
+  | 'under_999'
+  | 'trending_now'
+  | 'grand_sale'
+  | 'festival'
+  | 'first_order'
+  | 'mens_fashion'
+  | 'womens_fashion'
+  | 'kids_fashion'
+  | 'traditional_wear'
+  | 'custom_stitching'
+  | 'new_arrivals'
+  | 'best_deals'
+  | 'banner_only';
+
+export type BannerPlacement =
+  | 'hero_slider'
+  | 'top_promo'
+  | 'grand_sale'
+  | 'mid_strip'
+  | 'deal_banner'
+  | 'account_carousel'
+  | 'mens_hero'
+  | 'womens_hero'
+  | 'mens_promo'
+  | 'womens_promo';
+
+export type BannerDestinationType = 'category' | 'product' | 'offer' | 'section' | 'url';
+
+export type LanguageCode = 'en' | 'te' | 'hi';
+export type PreferredPaymentMethod = 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
+
+export interface CustomerPreferences {
+  preferredLanguage: LanguageCode;
+  preferredPaymentMethod: PreferredPaymentMethod;
+  notifyOrderUpdates: boolean;
+  notifyPromotions: boolean;
+  referralCode: string;
+}
+
+export interface CustomerRewardsSummary {
+  completedOrdersCount: number;
+  totalOrdersCount: number;
+  totalSpent: number;
+  totalSavingsEarned: number;
+  firstOrderEligible: boolean;
+  memberTier: 'Member' | 'Style Insider' | 'Atelier Patron';
+  unlockedCouponsCount: number;
+  referralCode: string;
+}
+
+export interface CustomerUsedCoupon {
+  orderNumber: string;
+  couponCode: string;
+  couponDiscount: number;
+  orderStatus: string;
+  createdAt: string;
+}
+
+export interface CustomerNotificationItem {
+  id: number;
+  orderId: number | null;
+  orderNumber: string;
+  channel: 'whatsapp' | 'system';
+  templateName: string;
+  messageBody: string;
+  measurementLink: string;
+  apiStatus: string;
+  createdAt: string;
+}
+
+export interface CustomerAccountOverview {
+  user: UserProfile;
+  preferences: CustomerPreferences;
+  addresses: Address[];
+  rewards: CustomerRewardsSummary;
+  availableCoupons: Array<Coupon & { isEligible: boolean }>;
+  usedCoupons: CustomerUsedCoupon[];
+  notifications: CustomerNotificationItem[];
+}
+
+export interface HomepageBanner {
+  id: number;
+  title: string;
+  subtitle: string;
+  description: string;
+  buttonText: string;
+  offerText: string;
+  discountType: 'none' | 'percent' | 'flat';
+  discountValue: number;
+  bannerImage: string;
+  destinationType: BannerDestinationType;
+  destinationValue: string;
+  placement: BannerPlacement;
+  displayOrder: number;
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+  scheduleStatus: 'live' | 'scheduled' | 'expired' | 'inactive';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Coupon {
+  id: number;
+  code: string;
+  title: string;
+  description: string;
+  offerCategory: 'coupon' | 'first_order' | 'festival' | 'grand_sale' | 'general';
+  discountType: 'percent' | 'flat';
+  discountValue: number;
+  minOrderValue: number;
+  maxDiscount: number;
+  firstOrderOnly: boolean;
+  usageLimit: number;
+  usedCount: number;
+  applicableProductIds: number[];
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+  scheduleStatus: 'live' | 'scheduled' | 'expired' | 'inactive';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfferProductAssignment {
+  id?: number;
+  offerId?: number;
+  productId: number;
+  promoPrice: number | null;
+  discountPercent: number | null;
+  sortOrder: number;
+  productName?: string;
+  productSlug?: string;
+  productType?: ProductType;
+  categoryName?: string;
+  isPublished?: boolean;
+  baseSellingPrice?: number;
+  computedUnitPrice?: number;
+  computedOriginalPrice?: number;
+  computedDiscountPercent?: number;
+}
+
+export interface Offer {
+  id: number;
+  title: string;
+  subtitle: string;
+  offerCategory: string;
+  offerType: OfferType;
+  discountType: 'none' | 'percent' | 'flat';
+  discountValue: number;
+  minOrderValue: number;
+  maxDiscount: number;
+  startDate: string;
+  endDate: string;
+  bannerImage: string;
+  displayPriority: number;
+  targetSection: HomepageOfferSectionKey;
+  isActive: boolean;
+  scheduleStatus: 'live' | 'scheduled' | 'expired' | 'inactive';
+  products: OfferProductAssignment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HomepageOfferSection {
+  sectionKey: Exclude<HomepageOfferSectionKey, 'banner_only'>;
+  title: string;
+  subtitle: string;
+  bannerImage: string;
+  activeOfferId: number | null;
+  displayPriority: number;
+  maxPriceCap: number | null;
+  products: Product[];
+}
+
+export type ReturnReasonCode =
+  | 'damaged_product'
+  | 'wrong_product'
+  | 'not_as_described'
+  | 'size_fit'
+  | 'quality_issue'
+  | 'changed_mind'
+  | 'defective_stitching'
+  | 'incorrect_measurements'
+  | 'other';
+
+export type ReturnLifecycleStatus =
+  | 'Return Requested'
+  | 'Admin Review'
+  | 'Return Approved'
+  | 'Pickup Assigned'
+  | 'Pickup Scheduled'
+  | 'Driver On The Way'
+  | 'Dress Collected'
+  | 'Received at Inspection Location'
+  | 'Quality Inspection'
+  | 'Refund Processing'
+  | 'Refund Completed'
+  | 'Return Rejected'
+  // Legacy / exchange compatibility statuses
+  | 'Request Submitted'
+  | 'Under Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Product Picked Up'
+  | 'Product Received'
+  | 'Quality Check'
+  | 'Exchange Processing'
+  | 'Exchange Shipped'
+  | 'Exchange Delivered';
+
+export type ReturnRequestType = 'return' | 'exchange';
+
+export interface ReturnEligibilityInfo {
+  orderItemId: number;
+  isDelivered: boolean;
+  deliveredAt: string | null;
+  returnDeadlineAt: string | null;
+  withinStandardWindow: boolean;
+  remainingMs: number;
+  hasActiveRequest: boolean;
+  activeReturnId: number | null;
+  activeReturnNumber: string | null;
+  isCustomStitching: boolean;
+  canSubmitStandardReturn: boolean;
+  canSubmitStandardExchange: boolean;
+  canSubmitStatutoryComplaint: boolean;
+  blockedReason: string | null;
+}
+
+export interface ReturnRequestItemRecord {
+  id: number;
+  returnRequestId: number;
+  orderItemId: number;
+  productId: number;
+  variantId: number;
+  productName: string;
+  productType: ProductType;
+  colorName: string;
+  colorImageUrl: string;
+  sizeCode: string;
+  quantity: number;
+  purchaseUnitPrice: number;
+  purchaseLineTotal: number;
+}
+
+export interface ReturnImageRecord {
+  id: number;
+  returnRequestId: number;
+  imageUrl: string;
+  caption: string;
+  createdAt: string;
+}
+
+export interface ReturnStatusHistoryRecord {
+  id: number;
+  returnRequestId: number;
+  status: string;
+  note: string;
+  internalOnly: boolean;
+  actorRole: 'customer' | 'admin' | 'driver' | 'system';
+  actorEmail?: string;
+  createdAt: string;
+}
+
+export interface ReturnPickupRecord {
+  id: number;
+  returnRequestId: number;
+  pickupDate: string;
+  pickupSlot: string;
+  courierPartner: string;
+  trackingNumber: string;
+  pickupStatus:
+    | 'not_scheduled'
+    | 'assigned'
+    | 'accepted'
+    | 'scheduled'
+    | 'on_the_way'
+    | 'collected'
+    | 'picked_up'
+    | 'in_transit'
+    | 'received'
+    | 'failed';
+  assignedStaffId: number | null;
+  assignedStaffCode: string;
+  assignedStaffName: string;
+  assignedAt: string | null;
+  acceptedAt: string | null;
+  driverOnTheWayAt: string | null;
+  scheduledAt: string | null;
+  pickedUpAt: string | null;
+  receivedAt: string | null;
+  pickupConfirmedAt: string | null;
+  pickupConfirmedBy: string;
+  confirmationPhotoUrl: string;
+  collectedDate: string;
+  collectedTime: string;
+  pickupIncentiveAmount: number;
+  notes: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface ReturnRefundRecord {
+  id: number;
+  returnRequestId: number;
+  orderId: number;
+  paymentId: number | null;
+  refundId: number | null;
+  amount: number;
+  refundMode:
+    | 'original_payment_method'
+    | 'manual_confirmation'
+    | 'razorpay_manual'
+    | 'bank_transfer'
+    | 'upi_refund';
+  status: 'pending' | 'processing' | 'completed' | 'rejected';
+  transactionReference: string;
+  initiatedAt: string | null;
+  completedAt: string | null;
+  processedByAdmin: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface ReturnRefundCalculation {
+  id?: number;
+  returnRequestId?: number;
+  orderId: number;
+  orderItemId: number;
+  productId: number;
+  customerPaidAmount: number;
+  productSellingPrice: number;
+  returnPickupCharge: number;
+  otherDisclosedDeductions: number;
+  applicableDeductions: number;
+  deductionDisclosed: boolean;
+  deductionReason: string;
+  finalRefundAmount: number;
+  policyNotice?: string;
+  createdAt?: string;
+}
+
+export interface ReturnExchangeRecord {
+  id: number;
+  returnRequestId: number;
+  orderId: number;
+  originalOrderItemId: number;
+  replacementProductId: number;
+  replacementVariantId: number;
+  replacementColorName: string;
+  replacementSizeCode: string;
+  stockVerified: boolean;
+  stockQtySnapshot: number;
+  status: 'requested' | 'stock_verified' | 'approved' | 'rejected' | 'processing' | 'shipped' | 'delivered';
+  courierName: string;
+  trackingNumber: string;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface ExchangeStockOption {
+  variantId: number;
+  colorName: string;
+  colorHex: string;
+  imageUrl: string;
+  sizes: Array<{
+    sizeCode: string;
+    stockQty: number;
+    inStock: boolean;
+  }>;
+}
+
+export interface ReturnRequestDetail {
+  id: number;
+  returnNumber: string;
+  orderId: number;
+  orderNumber: string;
+  userId: number;
+  requestType: ReturnRequestType;
+  reasonCode: ReturnReasonCode;
+  reasonLabel: string;
+  customerExplanation: string;
+  isStatutoryException: boolean;
+  isCustomStitching: boolean;
+  deliveredAtSnapshot: string;
+  returnDeadlineAt: string;
+  pickupDeadlineAt: string | null;
+  pickupConfirmedAt: string | null;
+  refundDeadlineAt: string | null;
+  assignedStaffId: number | null;
+  assignedStaffCode: string;
+  assignedStaffName: string;
+  refundRejectionReason: string;
+  status: ReturnLifecycleStatus;
+  customerComment: string;
+  adminNotes?: string;
+  rejectionReason: string;
+  inspectionStatus: 'pending' | 'passed' | 'failed';
+  inspectionNotes: string;
+  refundApproved: boolean;
+  escalatedToAdmin?: boolean;
+  escalationNote?: string;
+  escalatedBy?: string;
+  escalatedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer?: {
+    name: string;
+    email: string;
+    phone: string;
+    deliveryAddress: Record<string, unknown>;
+  };
+  orderSummary?: {
+    orderDate: string;
+    deliveredAt: string | null;
+    totalAmount: number;
+    amountPaid: number;
+    paymentStatus: string;
+    orderStatus: string;
+  };
+  items: ReturnRequestItemRecord[];
+  images: ReturnImageRecord[];
+  history: ReturnStatusHistoryRecord[];
+  pickup: ReturnPickupRecord | null;
+  refund: ReturnRefundRecord | null;
+  refundCalculation: ReturnRefundCalculation | null;
+  exchange: ReturnExchangeRecord | null;
+}
+
+export interface AdminReturnsSummary {
+  totalRequests: number;
+  pendingRequests: number;
+  approvedReturns: number;
+  pickupPending: number;
+  dressesCollected: number;
+  inspectionPending: number;
+  refundsPending: number;
+  completedReturns: number;
+  rejectedRequests: number;
+  refundsRejected: number;
+  exchangeRequests: number;
+}
+
+// ==================== BUSINESS, STAFF, PARCEL & SALARY MANAGEMENT TYPES ====================
+
+export interface SupplierRecord {
+  id: number;
+  supplierCode: string;
+  name: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  address: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StaffJobRole =
+  | StaffPortalRoleKey
+  | 'delivery_person'
+  | 'tailor'
+  | 'packer'
+  | 'manager'
+  | 'support'
+  | 'other';
+export type StaffPaymentType = 'per_parcel' | 'fixed_monthly';
+
+export interface RolePermissionConfig {
+  roleKey: StaffPortalRoleKey;
+  displayName: string;
+  description: string;
+  permissions: PermissionKey[];
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface StaffMember {
+  id: number;
+  staffCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  address: string;
+  joiningDate: string;
+  jobRole: StaffJobRole;
+  paymentType: StaffPaymentType;
+  perParcelAmount: number;
+  monthlySalary: number;
+  returnPickupIncentive: number;
+  isActive: boolean;
+  userId: number | null;
+  userIsActive: boolean;
+  customPermissions: PermissionKey[] | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffActivityLog {
+  id: number;
+  staffId: number | null;
+  userId: number | null;
+  staffCode: string;
+  staffName?: string;
+  roleKey: string;
+  eventType: string;
+  summary: string;
+  metadataJson: string;
+  createdAt: string;
+}
+
+export interface EmployeeMonitoringSummary {
+  staff: StaffMember;
+  roleDisplayName: string;
+  tasksAssigned: number;
+  tasksCompleted: number;
+  pendingTasks: number;
+  lastCompletionDate: string | null;
+  recentActivities: StaffActivityLog[];
+  monthlyDeliveryParcels: number;
+  monthlyReturnPickups: number;
+}
+
+export type StitchingTaskStatus =
+  | 'Pending'
+  | 'Assigned to Tailor'
+  | 'Measurements Verified'
+  | 'In Stitching'
+  | 'Completed'
+  | 'Problem Reported';
+
+export interface StitchingTaskRecord {
+  id: number;
+  orderId: number;
+  orderNumber: string;
+  orderItemId: number | null;
+  customerName: string;
+  customerPhone: string;
+  productName: string;
+  productImage: string;
+  colorName: string;
+  sizeCode: string;
+  quantity: number;
+  orderStatus: string;
+  measurementStatus: string;
+  measurementsJson: string;
+  measurementNotes: string;
+  customizationNotes: string;
+  assignedTailorStaffId: number | null;
+  assignedTailorCode: string;
+  assignedTailorName: string;
+  stitchingCharges: number;
+  stitchingStatus: StitchingTaskStatus;
+  problemReport: string;
+  problemReportedAt: string | null;
+  notes: string;
+  updatedBy: string;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SupportTicketCategory =
+  | 'query'
+  | 'complaint'
+  | 'cancellation'
+  | 'return_help'
+  | 'refund_escalation';
+
+export type SupportTicketStatus =
+  | 'Open'
+  | 'In Progress'
+  | 'Resolved'
+  | 'Escalated to Admin'
+  | 'Closed';
+
+export interface SupportTicketRecord {
+  id: number;
+  ticketNumber: string;
+  userId: number | null;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  orderId: number | null;
+  orderNumber: string;
+  returnRequestId: number | null;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  staffReply: string;
+  escalatedToAdmin: boolean;
+  escalationReason: string;
+  handledByStaffId: number | null;
+  handledByName: string;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ParcelStatus =
+  | 'Order Confirmed'
+  | 'Preparing'
+  | 'Packed'
+  | 'Dispatched'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Delivery Failed'
+  | 'Return Requested'
+  | 'Returned';
+
+export interface ParcelHistoryEntry {
+  id: number;
+  parcelId: number;
+  status: string;
+  staffId: number | null;
+  staffCode: string;
+  note: string;
+  actorEmail: string;
+  createdAt: string;
+}
+
+export interface DeliveryAssignmentRecord {
+  id: number;
+  parcelId: number;
+  parcelCode?: string;
+  orderId: number;
+  orderNumber?: string;
+  staffId: number;
+  staffCode: string;
+  staffName?: string;
+  assignedBy: string;
+  assignedAt: string;
+  unassignedAt: string | null;
+  isCurrent: boolean;
+  notes: string;
+}
+
+export interface ParcelRecord {
+  id: number;
+  parcelCode: string;
+  orderId: number;
+  orderNumber: string;
+  orderStatus: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: Record<string, unknown>;
+  itemsSummary: string;
+  productNames: string;
+  totalQuantity: number;
+  orderAmount: number;
+  parcelStatus: ParcelStatus;
+  assignedStaffId: number | null;
+  assignedStaffCode: string;
+  assignedStaffName: string;
+  assignedStaffPhone: string;
+  assignedAt: string | null;
+  dispatchedAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  history?: ParcelHistoryEntry[];
+  assignments?: DeliveryAssignmentRecord[];
+}
+
+export type SalaryPaymentStatus = 'Pending' | 'Partially Paid' | 'Paid';
+export type SalaryPaymentMethod = 'UPI' | 'Bank Transfer' | 'Cash';
+
+export interface SalaryAdjustment {
+  id: number;
+  salaryRecordId: number;
+  staffId: number;
+  adjustmentType: 'bonus' | 'deduction';
+  amount: number;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SalaryPaymentRecord {
+  id: number;
+  salaryRecordId: number;
+  staffId: number;
+  amount: number;
+  paymentDate: string;
+  paymentMethod: SalaryPaymentMethod;
+  transactionReference: string;
+  notes: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface SalaryRecord {
+  id: number;
+  staffId: number;
+  staffCode: string;
+  staffName: string;
+  jobRole: StaffJobRole;
+  isActive: boolean;
+  month: number;
+  year: number;
+  paymentType: StaffPaymentType;
+  rateAmount: number;
+  deliveredParcelsCount: number;
+  assignedParcelsCount: number;
+  pendingParcelsCount: number;
+  failedParcelsCount: number;
+  returnedParcelsCount: number;
+  returnPickupsCount: number;
+  returnPickupEarnings: number;
+  baseEarnings: number;
+  totalBonuses: number;
+  totalDeductions: number;
+  finalSalary: number;
+  totalPaid: number;
+  remainingSalary: number;
+  paymentStatus: SalaryPaymentStatus;
+  generatedAt: string;
+  updatedAt: string;
+  adjustments: SalaryAdjustment[];
+  payments: SalaryPaymentRecord[];
+}
+
+export interface MonthlyStaffReport {
+  staff: StaffMember;
+  month: number;
+  year: number;
+  startDate: string;
+  endDate: string;
+  totalParcelsAssigned: number;
+  deliveredParcels: number;
+  pendingParcels: number;
+  failedDeliveries: number;
+  returnedParcels: number;
+  returnPickupsCount: number;
+  returnPickupIncentiveRate: number;
+  returnPickupEarnings: number;
+  paymentType: StaffPaymentType;
+  paymentPerParcel: number;
+  fixedMonthlyRate: number;
+  baseEarnings: number;
+  totalBonuses: number;
+  totalDeductions: number;
+  deductionDetails: SalaryAdjustment[];
+  bonusDetails: SalaryAdjustment[];
+  previouslyPaidAmount: number;
+  remainingSalary: number;
+  finalPayableAmount: number;
+  paymentStatus: SalaryPaymentStatus;
+  payments: SalaryPaymentRecord[];
+  parcels: Array<{
+    parcelId: number;
+    parcelCode: string;
+    orderNumber: string;
+    customerName: string;
+    productNames: string;
+    orderAmount: number;
+    parcelStatus: ParcelStatus;
+    assignedAt: string | null;
+    dispatchedAt: string | null;
+    deliveredAt: string | null;
+  }>;
+  returnPickups: Array<{
+    id: number;
+    returnRequestId: number;
+    returnNumber: string;
+    customerName: string;
+    collectedDate: string;
+    collectedTime: string;
+    pickupConfirmedAt: string | null;
+    pickupIncentiveAmount: number;
+    pickupStatus: string;
+  }>;
+}
+
+export interface DriverPickupTask {
+  returnRequestId: number;
+  returnNumber: string;
+  orderNumber: string;
+  productName: string;
+  productImage: string;
+  colorName: string;
+  sizeCode: string;
+  quantity: number;
+  reasonLabel: string;
+  returnStatus: ReturnLifecycleStatus;
+  pickupDeadlineAt: string | null;
+  refundDeadlineAt: string | null;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: Record<string, unknown>;
+  pickup: ReturnPickupRecord;
+}
+
+export interface DriverPickupDashboardData {
+  staff: StaffMember;
+  deliveries: ParcelRecord[];
+  tasks: DriverPickupTask[];
+  monthlyStats: {
+    month: number;
+    year: number;
+    deliveredParcels: number;
+    pendingDeliveries: number;
+    perParcelRate: number;
+    deliveryEarnings: number;
+    completedPickups: number;
+    pendingPickups: number;
+    incentiveRate: number;
+    totalPickupEarnings: number;
+    totalBonuses: number;
+    totalDeductions: number;
+    totalPaid: number;
+    remainingSalary: number;
+    finalMonthlyPayable: number;
+  };
+}
+
+export interface BusinessExpenseRecord {
+  id: number;
+  expenseCode: string;
+  expenseCategory: 'supplier' | 'tailor' | 'packaging' | 'delivery' | 'other';
+  vendorName: string;
+  vendorContact: string;
+  referenceOrderId: number | null;
+  referenceProductId: number | null;
+  amount: number;
+  paymentStatus: 'pending' | 'paid';
+  paidAmount: number;
+  dueDate: string;
+  paidAt: string | null;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompanyFinancialSummary {
+  totalCustomerOrders: number;
+  deliveredOrdersCount: number;
+  cancelledOrdersCount: number;
+  totalSales: number;
+  netSalesExclGst: number;
+  totalGstCollected: number;
+  totalDressPurchaseCosts: number;
+  totalTailorPayments: number;
+  totalTailorCostsEstimated: number;
+  totalDeliveryExpenses: number;
+  totalPackagingExpenses: number;
+  totalOtherBusinessExpenses: number;
+  totalStaffSalariesEarned: number;
+  totalStaffSalariesPaid: number;
+  totalCompanyRevenue: number;
+  actualCompanyProfit: number;
+  pendingSupplierPayments: number;
+  pendingTailorPayments: number;
+  pendingDeliveryStaffSalaries: number;
+  recentExpenses: BusinessExpenseRecord[];
+}
+
+export interface BusinessAuditLog {
+  id: number;
+  entityType: string;
+  entityId: string;
+  action: string;
+  summary: string;
+  beforeJson: string;
+  afterJson: string;
+  actorEmail: string;
+  createdAt: string;
+}
+
+// ==================== PREMIUM FASHION EXPERIENCE, CUSTOM DESIGNS & TAILOR DESIGNS ====================
+
+export type FashionDepartment = 'Mens' | 'Womens';
+
+export interface FashionExperienceConfig {
+  welcomeHeading: string;
+  welcomeSubheading: string;
+  boyLabel: string;
+  boyTitle: string;
+  boySubtitle: string;
+  boyCta: string;
+  boyImage: string;
+  girlLabel: string;
+  girlTitle: string;
+  girlSubtitle: string;
+  girlCta: string;
+  girlImage: string;
+  mensHeroTitle: string;
+  mensHeroSubtitle: string;
+  mensHeroImage: string;
+  womensHeroTitle: string;
+  womensHeroSubtitle: string;
+  womensHeroImage: string;
+  instantTitle: string;
+  instantSubtitle: string;
+  instantCta: string;
+  instantImage: string;
+  stitchTitle: string;
+  stitchSubtitle: string;
+  stitchCta: string;
+  stitchImage: string;
+  stitchCoutureBannerImage: string;
+  customStitchingBasePrice: number;
+  customStitchingEstimatedDays: number;
+  customDressTypeRates: Record<string, number>;
+}
+
+export interface FashionSectionConfig {
+  id: number;
+  department: 'Mens' | 'Womens_Instant';
+  sectionKey: string;
+  title: string;
+  subtitle: string;
+  filterType: 'flag' | 'tag' | 'price_tier' | 'product_type' | 'recommended';
+  filterValue: string;
+  isActive: boolean;
+  displayOrder: number;
+}
+
+export type CustomDesignRequestStatus =
+  | 'Pending Review'
+  | 'Quoted'
+  | 'Approved'
+  | 'Rejected'
+  | 'In Stitching'
+  | 'Completed';
+
+export interface CustomDesignRequestRecord {
+  id: number;
+  requestNumber: string;
+  userId: number;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  dressType: string;
+  fabricPreference: string;
+  colorPreference: string;
+  description: string;
+  referenceImages: string[];
+  measurements: Record<string, string>;
+  specialInstructions: string;
+  estimatedBasePrice: number;
+  quotedPrice: number | null;
+  estimatedDeliveryDays: number;
+  status: CustomDesignRequestStatus;
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TailorDesignApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TailorDesignRecord {
+  id: number;
+  designCode: string;
+  title: string;
+  tailorStaffId: number | null;
+  tailorName: string;
+  description: string;
+  fabricInfo: string;
+  department: FashionDepartment;
+  dressType: string;
+  startingPrice: number;
+  stitchingCharges: number;
+  estimatedDeliveryDays: number;
+  customizationAvailable: boolean;
+  images: string[];
+  approvalStatus: TailorDesignApprovalStatus;
+  approvalNotes: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TailorDesignBookingRecord {
+  id: number;
+  bookingNumber: string;
+  tailorDesignId: number;
+  designTitle: string;
+  tailorName: string;
+  userId: number;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  colorPreference: string;
+  measurements: Record<string, string>;
+  specialInstructions: string;
+  totalPrice: number;
+  estimatedDeliveryDays: number;
+  status: 'Requested' | 'Confirmed' | 'In Stitching' | 'Completed' | 'Cancelled';
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ==================== AI ADMIN ASSISTANT, STUDIO VIEWS, TASKS & GAMES, RETURN POLICY ====================
+
+export type CoreChallengeType =
+  | 'word_intelligence'
+  | 'memory_intelligence'
+  | 'image_reconstruction'
+  | 'fashion_intelligence'
+  | 'number_intelligence'
+  | 'colour_precision'
+  | 'social_share'
+  | 'style_opinion'
+  | 'referral_challenge';
+
+export type ChallengeDifficulty = 'standard' | 'advanced' | 'expert';
+
+export type TaskGameType =
+  | CoreChallengeType
+  | 'instagram_follow'
+  | 'instagram_story'
+  | 'referral'
+  | 'product_review'
+  | 'screenshot_proof'
+  | 'custom_task'
+  | 'quiz'
+  | 'word_jumble'
+  | 'puzzle'
+  | 'custom_game';
+
+export type TaskSubmissionStatus =
+  | 'Not Started'
+  | 'In Progress'
+  | 'Submitted'
+  | 'AI Verification'
+  | 'Admin Review'
+  | 'Approved'
+  | 'Rejected';
+
+export interface StylePairingOption {
+  id: string;
+  title: string;
+  subtitle: string;
+  fabricNote: string;
+  imageUrl: string;
+}
+
+export interface ColourSwatchOption {
+  index: number;
+  hex: string;
+  descriptor: string;
+}
+
+export interface TaskGameConfig {
+  difficulty?: ChallengeDifficulty;
+  estimatedTimeSec?: number;
+  timeLimitSec?: number;
+  maxAttempts?: number;
+  maxMoves?: number;
+  // Quiz / Fashion Intelligence
+  question?: string;
+  options?: string[];
+  correctOptionIndex?: number;
+  categoryLabel?: string;
+  // Word Intelligence
+  scrambledWord?: string;
+  answer?: string;
+  hint?: string;
+  categoryClue?: string;
+  // Number Intelligence / Puzzle
+  puzzlePrompt?: string;
+  sequence?: Array<number | string>;
+  unitLabel?: string;
+  // Image Reconstruction & Memory Intelligence
+  imageUrl?: string;
+  imagePool?: string[];
+  gridSize?: number;
+  // Colour Precision
+  colourRounds?: number;
+  // Social Share / Proof
+  targetUrl?: string;
+  accountHandle?: string;
+  proofInstructions?: string;
+  shareCaption?: string;
+  // Style Opinion Studio
+  scenarioPrompt?: string;
+  pairingOptions?: StylePairingOption[];
+  followUpQuestion?: string;
+  // Referral Challenge
+  requiredQualifiedReferrals?: number;
+  expiresAt?: string | null;
+}
+
+export interface TaskGameRecord {
+  id: number;
+  title: string;
+  kind: 'task' | 'game';
+  taskType: TaskGameType;
+  coreType?: CoreChallengeType;
+  description: string;
+  instructions: string;
+  verificationMode: 'deterministic' | 'ai_vision' | 'admin_review';
+  config: TaskGameConfig;
+  isActive: boolean;
+  expiresAt: string | null;
+  assignedProductIds: number[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerChallengePublicConfig {
+  // Common display hints
+  categoryLabel?: string;
+  hint?: string;
+  hintsRevealed?: string[];
+  // Fashion Intelligence / Legacy Quiz
+  question?: string;
+  options?: string[];
+  // Word Intelligence
+  scrambledLetters?: string[];
+  scrambledWord?: string;
+  wordLength?: number;
+  // Number Intelligence / Legacy Puzzle
+  puzzlePrompt?: string;
+  sequence?: Array<number | string>;
+  unitLabel?: string;
+  // Memory Intelligence (6x6 = 36 cards, 18 pairs)
+  gridSize?: number;
+  totalCards?: number;
+  totalPairs?: number;
+  maxMoves?: number;
+  movesUsed?: number;
+  matchedPairs?: number;
+  matchedCards?: Array<{
+    index: number;
+    pairId: string;
+    label: string;
+    subtitle: string;
+    imageUrl: string;
+    toneHex: string;
+  }>;
+  // Image Reconstruction (5x5 sliding puzzle)
+  initialBoard?: number[];
+  imageUrl?: string;
+  // Colour Precision (multi-round hex discrimination)
+  currentRound?: number;
+  totalRounds?: number;
+  targetHex?: string;
+  targetDescriptor?: string;
+  roundSwatches?: ColourSwatchOption[];
+  // Social Share / Proof
+  productTitle?: string;
+  productUrl?: string;
+  productImageUrl?: string;
+  targetUrl?: string;
+  accountHandle?: string;
+  shareCaption?: string;
+  proofInstructions?: string;
+  // Style Opinion Studio
+  scenarioPrompt?: string;
+  pairingOptions?: StylePairingOption[];
+  followUpQuestion?: string;
+  // Exclusive Referral
+  referralCode?: string;
+  referralUrl?: string;
+  requiredQualifiedCount?: number;
+  qualifiedCount?: number;
+  visitCount?: number;
+  ruleDescription?: string;
+}
+
+export interface CustomerProductTaskItem {
+  taskId: number;
+  instanceId?: string;
+  title: string;
+  kind: 'task' | 'game';
+  taskType: TaskGameType;
+  coreType: CoreChallengeType;
+  description: string;
+  instructions: string;
+  verificationMode: 'deterministic' | 'ai_vision' | 'admin_review';
+  difficulty: ChallengeDifficulty;
+  estimatedTimeSec: number;
+  timeLimitSec: number;
+  maxAttempts: number;
+  attemptsUsed: number;
+  startedAt: string | null;
+  aiGenerated?: boolean;
+  isRequired: boolean;
+  displayOrder: number;
+  publicConfig: CustomerChallengePublicConfig;
+  status: TaskSubmissionStatus;
+  proofImageUrl: string;
+  submittedAnswer: string;
+  aiVerificationNotes: string;
+  adminReviewNotes: string;
+  updatedAt: string | null;
+}
+
+export interface CustomerProductTaskSession {
+  sessionKey: string;
+  productId: number;
+  productName: string;
+  productSlug?: string;
+  productImageUrl?: string;
+  normalPrice: number;
+  specialPrice: number | null;
+  hasSpecialOffer: boolean;
+  unlockedSpecialPrice: boolean;
+  unlockedAt: string | null;
+  totalRequired: number;
+  approvedCount: number;
+  tasks: CustomerProductTaskItem[];
+}
+
+export interface GameAbandonmentStat {
+  taskId: number;
+  title: string;
+  coreType: CoreChallengeType;
+  difficulty: ChallengeDifficulty;
+  startedCount: number;
+  completedCount: number;
+  rejectedCount: number;
+  pendingReviewCount: number;
+  abandonedCount: number;
+  abandonmentRate: number;
+  completionRate: number;
+}
+
+export interface AdminTaskSubmissionRecord {
+  id: number;
+  sessionKey: string;
+  productId: number;
+  productName: string;
+  taskId: number;
+  taskTitle: string;
+  taskType: TaskGameType;
+  userId: number | null;
+  customerEmail: string;
+  customerName: string;
+  status: TaskSubmissionStatus;
+  submittedAnswer: string;
+  proofImageUrl: string;
+  aiVerdictJson: string;
+  aiConfidence: number | null;
+  aiVerificationNotes: string;
+  adminReviewNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiProductDraft {
+  name: string;
+  department: 'Mens' | 'Womens';
+  productType: ProductType;
+  dressType: string;
+  categoryId: number | null;
+  categorySuggestion: string;
+  fabricName: string;
+  fabricComposition: string;
+  fabricQuality: string;
+  pattern: string;
+  fitType: string;
+  neckDesign: string;
+  sleeveType: string;
+  frontImageUrl: string;
+  backImageUrl: string;
+  extraImages: string[];
+  generatedViews: ProductViewMedia[];
+  supplierName: string;
+  supplierContact: string;
+  wholesaleCost: number | null;
+  deliveryCharge: number | null;
+  packagingCharge: number | null;
+  otherCharges: number | null;
+  companyProfit: number | null;
+  normalPrice: number | null;
+  taskCompletionPrice: number | null;
+  pricingMismatchConfirmed: boolean;
+  availableSizes: string[];
+  colors: Array<{ name: string; hex: string }>;
+  stockPerSize: number | null;
+  description: string;
+  productCaption: string;
+  productHighlights: string[];
+  seoTitle: string;
+  searchKeywords: string;
+  productTags: string[];
+  styleTags: string[];
+  attachTaskIds: number[];
+  isPublished: boolean;
+}
+
+export interface SmartPricingEvaluation {
+  wholesaleCost: number;
+  deliveryCharge: number;
+  packagingCharge: number;
+  otherCharges: number;
+  companyProfit: number;
+  totalInternalCost: number;
+  calculatedTargetPrice: number;
+  enteredNormalPrice: number | null;
+  enteredSpecialPrice: number | null;
+  hasMismatch: boolean;
+  hasLossRisk: boolean;
+  warnings: string[];
+}
+
+export interface AiPendingOrderAction {
+  actionId: string;
+  actionType: 'update_order_status' | 'update_payment_status';
+  orderId: number;
+  orderNumber: string;
+  customerName: string;
+  currentOrderStatus: string;
+  currentPaymentStatus: string;
+  proposedOrderStatus?: string;
+  proposedPaymentStatus?: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface AiChatMessage {
+  id: number;
+  sessionId: number;
+  role: 'user' | 'assistant';
+  content: string;
+  imageUrls: string[];
+  createdAt: string;
+}
+
+export interface AiAdminSessionState {
+  sessionId: number;
+  draft: AiProductDraft;
+  smartPricing: SmartPricingEvaluation;
+  completionPercent: number;
+  missingFields: string[];
+  pendingOrderAction: AiPendingOrderAction | null;
+  messages: AiChatMessage[];
+}
+
+export interface ReturnPolicyConfig {
+  normalOrderDeductionEnabled: boolean;
+  normalOrderDeductionAmount: number;
+  normalOrderPolicyText: string;
+  taskOrderDeductionEnabled: boolean;
+  taskOrderDeductionAmount: number;
+  taskOrderPolicyText: string;
+  exemptStatutoryDefects: boolean;
+  updatedAt?: string;
+}

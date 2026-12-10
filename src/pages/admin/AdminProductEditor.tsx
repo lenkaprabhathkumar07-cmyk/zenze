@@ -1,0 +1,1307 @@
+import React, { useMemo, useState } from 'react';
+import { Plus, Trash2, Upload } from 'lucide-react';
+import { SmartImage } from '../../components/SmartImage';
+import { apiRequest } from '../../lib/api';
+import { formatINR } from '../../lib/format';
+import type { Category, Product, ProductCustomCharge, ProductType } from '../../shared/types';
+
+interface VariantDraft {
+  id?: number;
+  colorName: string;
+  colorHex: string;
+  priceAdjustment: number;
+  isEnabled: boolean;
+  images: string[];
+  inventory: Array<{ sizeCode: string; stockQty: number; sku: string }>;
+}
+
+const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+const FASHION_STYLE_TAG_OPTIONS = [
+  'Casual Wear',
+  'Streetwear',
+  'Formal Wear',
+  'Party Wear',
+  'Traditional Wear',
+  'Wedding Wear',
+  'Ethnic Wear',
+  'Western Wear',
+  'Shirts',
+  'T-Shirts',
+  'Trousers',
+  'Jeans',
+  'Kurtis',
+  'Sarees',
+  'Co-ord Sets',
+  'Tops',
+];
+
+export function AdminProductEditor({
+  adminToken,
+  categories,
+  initialProduct,
+  staffMode,
+  onSaved,
+  onCancel,
+}: {
+  adminToken: string;
+  categories: Category[];
+  initialProduct?: Product | null;
+  staffMode?: { canPublish: boolean; canSubmitApproval: boolean };
+  onSaved: () => Promise<void>;
+  onCancel?: () => void;
+}) {
+  const isEditing = Boolean(initialProduct);
+  const canPublishDirect = !staffMode || staffMode.canPublish;
+
+  const [name, setName] = useState(initialProduct?.name || '');
+  const [productType, setProductType] = useState<ProductType>(
+    initialProduct?.productType || 'ready_to_ship'
+  );
+  const [categoryId, setCategoryId] = useState<number>(
+    initialProduct?.categoryId || categories[0]?.id || 1
+  );
+  const [collectionName, setCollectionName] = useState(
+    initialProduct?.collectionName || 'ZENZE Atelier'
+  );
+  const [supplierName, setSupplierName] = useState(initialProduct?.supplierName || '');
+  const [supplierContact, setSupplierContact] = useState(initialProduct?.supplierContact || '');
+  const [description, setDescription] = useState(initialProduct?.description || '');
+  const [isPublished, setIsPublished] = useState(
+    canPublishDirect ? (initialProduct?.isPublished ?? true) : false
+  );
+  const [isTrending, setIsTrending] = useState(initialProduct?.isTrending ?? false);
+  const [isNewArrival, setIsNewArrival] = useState(initialProduct?.isNewArrival ?? true);
+  const [isBestSeller, setIsBestSeller] = useState(initialProduct?.isBestSeller ?? false);
+  const [styleTags, setStyleTags] = useState<string[]>(initialProduct?.styleTags || []);
+  const [estimatedStitchingDays, setEstimatedStitchingDays] = useState<number>(
+    initialProduct?.estimatedStitchingDays ??
+      (initialProduct?.productType === 'custom_stitching' ? 10 : 5)
+  );
+  const [advancePercentage, setAdvancePercentage] = useState(
+    initialProduct?.advancePercentage || 30
+  );
+
+  // Garment Specs
+  const [fabricName, setFabricName] = useState(initialProduct?.fabricName || '');
+  const [fabricComposition, setFabricComposition] = useState(initialProduct?.fabricComposition || '');
+  const [fabricQuality, setFabricQuality] = useState(initialProduct?.fabricQuality || '');
+  const [dressMaterial, setDressMaterial] = useState(initialProduct?.dressMaterial || '');
+  const [dressLength, setDressLength] = useState(initialProduct?.dressLength || '');
+  const [neckDesign, setNeckDesign] = useState(initialProduct?.neckDesign || '');
+  const [sleeveType, setSleeveType] = useState(initialProduct?.sleeveType || '');
+  const [sleeveLength, setSleeveLength] = useState(initialProduct?.sleeveLength || '');
+  const [fitType, setFitType] = useState(initialProduct?.fitType || '');
+  const [pattern, setPattern] = useState(initialProduct?.pattern || '');
+  const [shoulderDetails, setShoulderDetails] = useState(initialProduct?.shoulderDetails || '');
+  const [waistDetails, setWaistDetails] = useState(initialProduct?.waistDetails || '');
+  const [liningDetails, setLiningDetails] = useState(initialProduct?.liningDetails || '');
+  const [embroideryDetails, setEmbroideryDetails] = useState(initialProduct?.embroideryDetails || '');
+  const [customizationOptionsText, setCustomizationOptionsText] = useState(
+    (initialProduct?.customizationOptions || []).join(', ')
+  );
+  const [washingInstructions, setWashingInstructions] = useState(
+    initialProduct?.washingInstructions || 'Professional dry clean only'
+  );
+  const [countryOfOrigin, setCountryOfOrigin] = useState(initialProduct?.countryOfOrigin || 'India');
+  const [preparationTime, setPreparationTime] = useState(
+    initialProduct?.preparationOrStitchingTime || '3-5 business days'
+  );
+  const [returnPolicy, setReturnPolicy] = useState(
+    initialProduct?.returnPolicy || '7-day exchange policy on unworn garments.'
+  );
+
+  // Pricing & Cost Control
+  const ap = initialProduct?.adminPricing;
+  const [dressCost, setDressCost] = useState(ap?.dressCost ?? 150);
+  const [fabricCost, setFabricCost] = useState(ap?.fabricCost ?? 0);
+  const [stitchingCost, setStitchingCost] = useState(ap?.stitchingCost ?? 0);
+  const [designCost, setDesignCost] = useState(ap?.designCost ?? 0);
+  const [embroideryCost, setEmbroideryCost] = useState(ap?.embroideryCost ?? 0);
+  const [customizationCost, setCustomizationCost] = useState(ap?.customizationCost ?? 0);
+  const [additionalMaterialCost, setAdditionalMaterialCost] = useState(ap?.additionalMaterialCost ?? 0);
+  const [packagingExpense, setPackagingExpense] = useState(ap?.packagingExpense ?? 50);
+  const [deliveryExpense, setDeliveryExpense] = useState(ap?.deliveryExpense ?? 50);
+  const [otherExpenses, setOtherExpenses] = useState(ap?.otherExpenses ?? 0);
+  const [companyCommission, setCompanyCommission] = useState(ap?.companyCommission ?? 50);
+  const [gstRate, setGstRate] = useState(ap?.gstRate ?? 0);
+  const [gstMode, setGstMode] = useState<'exclusive' | 'inclusive'>(ap?.gstMode ?? 'inclusive');
+  const [sellingPrice, setSellingPrice] = useState(ap?.sellingPrice ?? 499);
+  const [taskCompletionPrice, setTaskCompletionPrice] = useState(
+    initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350
+  );
+  const [discountType, setDiscountType] = useState<'none' | 'flat' | 'percent'>(ap?.discountType ?? 'none');
+  const [discountValue, setDiscountValue] = useState(ap?.discountValue ?? 0);
+  const [taxType, setTaxType] = useState<'global' | 'flat' | 'percent'>(ap?.taxType ?? 'global');
+  const [taxValue, setTaxValue] = useState(ap?.taxValue ?? ap?.gstRate ?? 0);
+  const [overridePackaging, setOverridePackaging] = useState<string>(
+    ap?.overridePackagingCharge !== null && ap?.overridePackagingCharge !== undefined
+      ? String(ap.overridePackagingCharge)
+      : ''
+  );
+  const [overrideDelivery, setOverrideDelivery] = useState<string>(
+    ap?.overrideDeliveryCharge !== null && ap?.overrideDeliveryCharge !== undefined
+      ? String(ap.overrideDeliveryCharge)
+      : ''
+  );
+  const [returnPickupCharge, setReturnPickupCharge] = useState<number>(ap?.returnPickupCharge ?? 0);
+  const [refundAmountOverride, setRefundAmountOverride] = useState<string>(
+    ap?.refundAmountOverride !== null && ap?.refundAmountOverride !== undefined
+      ? String(ap.refundAmountOverride)
+      : ''
+  );
+  const [returnDeductionDisclosed, setReturnDeductionDisclosed] = useState<boolean>(
+    ap?.returnDeductionDisclosed ?? false
+  );
+  const [returnDeductionPolicy, setReturnDeductionPolicy] = useState<string>(
+    ap?.returnDeductionPolicy || ''
+  );
+
+  const [customCharges, setCustomCharges] = useState<ProductCustomCharge[]>(
+    initialProduct?.customCharges || []
+  );
+
+  const [primaryImages, setPrimaryImages] = useState<string[]>(
+    initialProduct?.primaryImages || []
+  );
+
+  const [variants, setVariants] = useState<VariantDraft[]>(
+    initialProduct?.variants?.map((v) => ({
+      id: v.id,
+      colorName: v.colorName,
+      colorHex: v.colorHex,
+      priceAdjustment: v.priceAdjustment,
+      isEnabled: v.isEnabled,
+      images: v.images,
+      inventory: v.inventory,
+    })) || [
+      {
+        colorName: 'Crimson Red',
+        colorHex: '#8C1D2F',
+        priceAdjustment: 0,
+        isEnabled: true,
+        images: [],
+        inventory: DEFAULT_SIZES.map((s) => ({ sizeCode: s, stockQty: 5, sku: '' })),
+      },
+    ]
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
+
+  const totalProductCost = useMemo(
+    () =>
+      Number(dressCost) +
+      Number(fabricCost) +
+      Number(stitchingCost) +
+      Number(designCost) +
+      Number(embroideryCost) +
+      Number(customizationCost),
+    [dressCost, fabricCost, stitchingCost, designCost, embroideryCost, customizationCost]
+  );
+
+  const totalAdditionalExpenses = useMemo(() => {
+    const internalExtras = customCharges
+      .filter((c) => c.isEnabled && c.chargeScope === 'internal_cost')
+      .reduce((s, c) => s + Number(c.amount || 0), 0);
+    return (
+      Number(packagingExpense) +
+      Number(deliveryExpense) +
+      Number(otherExpenses) +
+      Number(additionalMaterialCost) +
+      internalExtras
+    );
+  }, [packagingExpense, deliveryExpense, otherExpenses, additionalMaterialCost, customCharges]);
+
+  const internalCostSum = totalProductCost + totalAdditionalExpenses;
+
+  const netSellingPreview = useMemo(() => {
+    const disc =
+      discountType === 'flat'
+        ? Number(discountValue)
+        : discountType === 'percent'
+          ? Math.round((Number(sellingPrice) * Number(discountValue)) / 100)
+          : 0;
+    const customerExtras = customCharges
+      .filter((c) => c.isEnabled && c.chargeScope === 'customer_visible')
+      .reduce((s, c) => s + Number(c.amount || 0), 0);
+    return Math.max(0, Number(sellingPrice) - disc) + customerExtras;
+  }, [sellingPrice, discountType, discountValue, customCharges]);
+
+  const gstPreview = useMemo(() => {
+    const rate = Math.max(0, Number(gstRate) || 0);
+    const taskRaw = Math.max(0, Number(taskCompletionPrice) || 0);
+    const alloc = Math.max(0, Number(companyCommission) || 0);
+    const totalWithAllocation = Math.round((internalCostSum + alloc) * 100) / 100;
+    if (gstMode === 'inclusive') {
+      const finalPrice = netSellingPreview;
+      const netExGst = rate > 0 ? Math.round((finalPrice / (1 + rate / 100)) * 100) / 100 : finalPrice;
+      const gstAmount = Math.round((finalPrice - netExGst) * 100) / 100;
+      const taskNetExGst = rate > 0 ? Math.round((taskRaw / (1 + rate / 100)) * 100) / 100 : taskRaw;
+      return {
+        netExGst,
+        gstAmount,
+        finalCustomerPrice: finalPrice,
+        companyProfit: Math.round((netExGst - internalCostSum) * 100) / 100,
+        taskEstimatedBalance: Math.round((taskNetExGst - internalCostSum) * 100) / 100,
+        companyAllocation: alloc,
+        totalWithAllocation,
+      };
+    }
+    const netExGst = netSellingPreview;
+    const gstAmount = Math.round(((netExGst * rate) / 100) * 100) / 100;
+    return {
+      netExGst,
+      gstAmount,
+      finalCustomerPrice: Math.round((netExGst + gstAmount) * 100) / 100,
+      companyProfit: Math.round((netExGst - internalCostSum) * 100) / 100,
+      taskEstimatedBalance: Math.round((taskRaw - internalCostSum) * 100) / 100,
+      companyAllocation: alloc,
+      totalWithAllocation,
+    };
+  }, [netSellingPreview, taskCompletionPrice, companyCommission, gstRate, gstMode, internalCostSum]);
+
+  const refundPricingPreview = useMemo(() => {
+    const customerPaidAmount = gstPreview.finalCustomerPrice;
+    const pickupCharge = Math.max(0, Number(returnPickupCharge) || 0);
+    const applicableDisclosedDeductions = returnDeductionDisclosed
+      ? Math.min(customerPaidAmount, pickupCharge)
+      : 0;
+    const computedRefund = Math.max(
+      0,
+      Math.round((customerPaidAmount - applicableDisclosedDeductions) * 100) / 100
+    );
+    const parsedOverride =
+      refundAmountOverride.trim() !== '' ? Number(refundAmountOverride) : null;
+    const finalRefundAmount =
+      parsedOverride !== null && Number.isFinite(parsedOverride)
+        ? Math.min(customerPaidAmount, Math.max(0, Math.round(parsedOverride * 100) / 100))
+        : computedRefund;
+    return {
+      customerPaidAmount,
+      pickupCharge,
+      applicableDisclosedDeductions,
+      finalRefundAmount,
+    };
+  }, [
+    gstPreview.finalCustomerPrice,
+    returnPickupCharge,
+    returnDeductionDisclosed,
+    refundAmountOverride,
+  ]);
+
+  const totalStockPreview = useMemo(
+    () =>
+      variants.reduce(
+        (sum, v) => sum + v.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0),
+        0
+      ),
+    [variants]
+  );
+
+  const applyCommissionToSellingPrice = () => {
+    const targetNet = internalCostSum + Math.max(0, Number(companyCommission) || 0);
+    const rate = Math.max(0, Number(gstRate) || 0);
+    const computedSelling =
+      gstMode === 'inclusive' ? Math.round(targetNet * (1 + rate / 100)) : Math.round(targetNet);
+    setSellingPrice(computedSelling);
+    setTaxType('percent');
+    setTaxValue(rate);
+  };
+
+  const handleFileUpload = async (
+    file: File,
+    onUrl: (url: string) => void,
+    targetKey: string
+  ) => {
+    setUploadingTarget(targetKey);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Failed to read image file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
+        method: 'POST',
+        token: adminToken,
+        body: { dataUrl, fileName: file.name },
+      });
+      onUrl(res.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Image upload failed');
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        name,
+        productType,
+        categoryId,
+        collectionName,
+        supplierName,
+        supplierContact,
+        description,
+        isPublished,
+        isTrending,
+        isNewArrival,
+        isBestSeller,
+        styleTags,
+        estimatedStitchingDays: Math.max(1, Math.min(60, Math.round(Number(estimatedStitchingDays) || 5))),
+        advancePercentage: Math.min(40, Math.max(20, Number(advancePercentage) || 30)),
+        fabricName,
+        fabricComposition,
+        fabricQuality,
+        dressMaterial,
+        dressLength,
+        neckDesign,
+        sleeveType,
+        sleeveLength,
+        fitType,
+        pattern,
+        shoulderDetails,
+        waistDetails,
+        liningDetails,
+        embroideryDetails,
+        customizationOptions: customizationOptionsText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        washingInstructions,
+        countryOfOrigin,
+        preparationOrStitchingTime: preparationTime,
+        returnPolicy,
+        primaryImages,
+        customCharges,
+        taskCompletionPrice: Math.max(0, Number(taskCompletionPrice) || 0),
+        pricing: {
+          dressCost,
+          fabricCost,
+          stitchingCost,
+          designCost,
+          embroideryCost,
+          customizationCost,
+          additionalMaterialCost,
+          packagingExpense,
+          deliveryExpense,
+          otherExpenses,
+          companyCommission,
+          gstRate,
+          gstMode,
+          sellingPrice,
+          taskCompletionPrice: Math.max(0, Number(taskCompletionPrice) || 0),
+          discountType,
+          discountValue,
+          taxType,
+          taxValue: taxType === 'percent' ? gstRate : taxValue,
+          overridePackagingCharge: overridePackaging === '' ? null : Number(overridePackaging),
+          overrideDeliveryCharge: overrideDelivery === '' ? null : Number(overrideDelivery),
+          returnPickupCharge: Math.max(0, Number(returnPickupCharge) || 0),
+          refundAmountOverride:
+            refundAmountOverride.trim() === '' ? null : Math.max(0, Number(refundAmountOverride) || 0),
+          returnDeductionDisclosed,
+          returnDeductionPolicy: returnDeductionPolicy.trim(),
+        },
+        variants,
+      };
+
+      if (isEditing && initialProduct) {
+        await apiRequest(`/api/admin/products/${initialProduct.id}`, {
+          method: 'PUT',
+          token: adminToken,
+          body: payload,
+        });
+        for (const v of variants) {
+          if (v.id) {
+            await apiRequest(`/api/admin/variants/${v.id}`, {
+              method: 'PUT',
+              token: adminToken,
+              body: v,
+            });
+          } else {
+            await apiRequest(`/api/admin/products/${initialProduct.id}/variants`, {
+              method: 'POST',
+              token: adminToken,
+              body: v,
+            });
+          }
+        }
+        if (staffMode && !staffMode.canPublish && staffMode.canSubmitApproval) {
+          await apiRequest(`/api/admin/products/${initialProduct.id}/submit-approval`, {
+            method: 'POST',
+            token: adminToken,
+            body: { notes: 'Updated by Product Manager for Main Admin review.' },
+          });
+        }
+      } else {
+        await apiRequest('/api/admin/products', {
+          method: 'POST',
+          token: adminToken,
+          body: payload,
+        });
+      }
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save dress.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            {isEditing ? `Edit Dress: ${initialProduct?.name}` : 'Upload New Dress or Bespoke Design'}
+          </h2>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+            Configure garment specifications, procurement costs, selling price, charges, and real colour-variant photography.
+          </p>
+        </div>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer"
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
+          {error}
+        </div>
+      )}
+
+      {/* Section A: Listing Type & Core Info */}
+      <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">1. Listing Type, Supplier & Core Information</h3>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs font-mono-tabular">
+            <span className="px-2.5 py-1 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+              Product ID: <strong>{initialProduct?.productCode || 'Auto-generated (ZKP-YYYY-XXXX)'}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+              Total Stock: <strong>{totalStockPreview} units</strong>
+            </span>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Dress / Design Name
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Banarasi Tissue Silk Anarkali"
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Product Listing Type
+            </label>
+            <select
+              value={productType}
+              onChange={(e) => setProductType(e.target.value as ProductType)}
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            >
+              <option value="ready_to_ship">Type 1 — Ready-to-Ship Dress</option>
+              <option value="custom_stitching">Type 2 — Custom-Stitching Design</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Category (Men / Women / Kids / Traditional)
+            </label>
+            <select
+              value={categoryId}
+              onChange={(e) => setCategoryId(Number(e.target.value))}
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            >
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.parentSection})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Brand / Collection Name
+            </label>
+            <input
+              type="text"
+              value={collectionName}
+              onChange={(e) => setCollectionName(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Supplier / Shop Name (Internal Only)
+            </label>
+            <input
+              type="text"
+              value={supplierName}
+              onChange={(e) => setSupplierName(e.target.value)}
+              placeholder="e.g. Banaras Weaves & Boutique"
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Supplier Contact Details (Internal Only)
+            </label>
+            <input
+              type="text"
+              value={supplierContact}
+              onChange={(e) => setSupplierContact(e.target.value)}
+              placeholder="Phone / contact person / city"
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+
+          {productType === 'custom_stitching' && (
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Advance Percentage (20%–40%)
+              </label>
+              <input
+                type="number"
+                min={20}
+                max={40}
+                value={advancePercentage}
+                onChange={(e) => setAdvancePercentage(Number(e.target.value))}
+                className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+          )}
+
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Design Description & Stitching Overview
+            </label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-6 text-xs">
+          {canPublishDirect ? (
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={isPublished} onChange={(e) => setIsPublished(e.target.checked)} className="accent-[#8C1D2F]" />
+              <span>Published on Storefront</span>
+            </label>
+          ) : (
+            <span className="px-2.5 py-1 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03] dark:text-[#FCD34D] text-[11px] font-medium">
+              Requires Main Admin Approval Before Going Live
+            </span>
+          )}
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={isTrending} onChange={(e) => setIsTrending(e.target.checked)} className="accent-[#8C1D2F]" />
+            <span>Mark as Trending</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={isNewArrival} onChange={(e) => setIsNewArrival(e.target.checked)} className="accent-[#8C1D2F]" />
+            <span>Mark as New Arrival</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={isBestSeller} onChange={(e) => setIsBestSeller(e.target.checked)} className="accent-[#8C1D2F]" />
+            <span>Mark as Best Seller</span>
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <span className="text-[#57544F] dark:text-[#B5B0A8]">Est. Prep / Stitching Days:</span>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={estimatedStitchingDays}
+              onChange={(e) => setEstimatedStitchingDays(Math.max(1, Number(e.target.value) || 5))}
+              className="w-16 px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </label>
+        </div>
+
+        <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+          <p className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]">
+            Fashion Section Tags (Places product into /mens & /womens/instant curated sections)
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {FASHION_STYLE_TAG_OPTIONS.map((tag) => {
+              const selected = styleTags.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() =>
+                    setStyleTags((prev) =>
+                      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+                    )
+                  }
+                  className={`px-3 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#8C1D2F] text-white border-[#8C1D2F]'
+                      : 'bg-[#FAF9F7] dark:bg-[#0E0E10] border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]'
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Section B: Garment Specifications */}
+      <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4">
+        <h3 className="text-sm font-semibold">2. Fabric, Tailoring & Care Specifications</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            ['Fabric Name', fabricName, setFabricName],
+            ['Fabric Composition', fabricComposition, setFabricComposition],
+            ['Fabric Quality', fabricQuality, setFabricQuality],
+            ['Dress Material', dressMaterial, setDressMaterial],
+            ['Dress Length', dressLength, setDressLength],
+            ['Neck Design', neckDesign, setNeckDesign],
+            ['Sleeve Type', sleeveType, setSleeveType],
+            ['Sleeve Length', sleeveLength, setSleeveLength],
+            ['Fit Type', fitType, setFitType],
+            ['Pattern', pattern, setPattern],
+            ['Shoulder Details', shoulderDetails, setShoulderDetails],
+            ['Waist Details', waistDetails, setWaistDetails],
+            ['Lining Details', liningDetails, setLiningDetails],
+            ['Embroidery / Work Details', embroideryDetails, setEmbroideryDetails],
+            ['Washing Instructions', washingInstructions, setWashingInstructions],
+            ['Country of Origin', countryOfOrigin, setCountryOfOrigin],
+            [
+              productType === 'custom_stitching' ? 'Estimated Stitching Time' : 'Delivery Prep Time',
+              preparationTime,
+              setPreparationTime,
+            ],
+            ['Return & Cancellation Policy', returnPolicy, setReturnPolicy],
+          ].map(([label, val, setter]) => (
+            <div key={String(label)}>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                {String(label)}
+              </label>
+              <input
+                type="text"
+                value={String(val)}
+                onChange={(e) => (setter as (v: string) => void)(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+          ))}
+          {productType === 'custom_stitching' && (
+            <div className="sm:col-span-2 lg:col-span-4">
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Available Customization Options (comma separated)
+              </label>
+              <input
+                type="text"
+                value={customizationOptionsText}
+                onChange={(e) => setCustomizationOptionsText(e.target.value)}
+                placeholder="Neckline depth, Sleeve length, Dress length, Lining preference"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Section C: Complete Cost, Selling Price, GST & Profit Control */}
+      <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold">3. Complete Product Cost Breakdown & Profit Engine</h3>
+            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              GST is tracked separately and never counted as company profit. Customers only see final selling pricing.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={applyCommissionToSellingPrice}
+            className="px-3.5 py-1.5 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] rounded-md cursor-pointer"
+          >
+            Auto-Calculate Price from Cost + Commission + GST
+          </button>
+        </div>
+
+        {/* Live Costing Summary Cards */}
+        <div className="p-4 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono-tabular">
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Direct Internal Cost</span>
+              <strong className="text-sm">{formatINR(internalCostSum)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Company Allocation (Separate)</span>
+              <strong className="text-sm">{formatINR(gstPreview.companyAllocation)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Total Cost + Allocation</span>
+              <strong className="text-sm">{formatINR(gstPreview.totalWithAllocation)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Normal Balance (Est.)</span>
+              <strong className={`text-sm ${gstPreview.companyProfit >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                {formatINR(gstPreview.companyProfit)}
+              </strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Task Balance (Est.)</span>
+              <strong className={`text-sm ${gstPreview.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                {formatINR(gstPreview.taskEstimatedBalance)}
+              </strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Customer Prices</span>
+              <strong className="text-sm text-[#8C1D2F] dark:text-[#E06D7E]">
+                {formatINR(gstPreview.finalCustomerPrice)} / {formatINR(Number(taskCompletionPrice) || 0)}
+              </strong>
+            </div>
+          </div>
+          <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+            Estimated balances before other applicable expenses and taxes (not guaranteed net profit).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-4">
+          {[
+            ['1. Wholesale / Dress Cost (₹)', dressCost, setDressCost],
+            ['Fabric Cost (₹)', fabricCost, setFabricCost],
+            ['Tailor / Stitching Charges (₹)', stitchingCost, setStitchingCost],
+            ['Design / Pattern Cost (₹)', designCost, setDesignCost],
+            ['Embroidery Cost (₹)', embroideryCost, setEmbroideryCost],
+            ['Customization Cost (₹)', customizationCost, setCustomizationCost],
+            ['2. Packaging Cost (₹)', packagingExpense, setPackagingExpense],
+            ['3. Delivery Cost (₹)', deliveryExpense, setDeliveryExpense],
+            ['Other Expenses (₹)', otherExpenses, setOtherExpenses],
+            ['Additional Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
+            ['4. Company Allocation (₹)', companyCommission, setCompanyCommission],
+            ['5. Normal Selling Price (₹)', sellingPrice, setSellingPrice],
+            ['6. Task-Completed Special Price (₹)', taskCompletionPrice, setTaskCompletionPrice],
+          ].map(([label, val, setter]) => (
+            <div key={String(label)}>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                {String(label)}
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={Number(val)}
+                onChange={(e) => (setter as (v: number) => void)(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+          ))}
+
+          <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <span className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Optional Tax / GST Configuration (For GST-registered businesses only)
+              </span>
+              <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                Defaults to 0% / disabled for ZENZE. Storewide GST calculation must also be enabled in Tax Settings before customer tax lines appear.
+              </span>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Product GST Rate (%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={40}
+                step="0.5"
+                value={gstRate}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setGstRate(v);
+                  setTaxType('percent');
+                  setTaxValue(v);
+                }}
+                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                GST Calculation Method
+              </label>
+              <select
+                value={gstMode}
+                onChange={(e) => setGstMode(e.target.value as 'exclusive' | 'inclusive')}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+              >
+                <option value="inclusive">Inclusive (GST included in price)</option>
+                <option value="exclusive">Exclusive (GST added on price)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">Discount Type</label>
+            <select
+              value={discountType}
+              onChange={(e) => setDiscountType(e.target.value as 'none' | 'flat' | 'percent')}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            >
+              <option value="none">No Discount</option>
+              <option value="flat">Flat ₹ Off</option>
+              <option value="percent">% Off</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">Discount Value</label>
+            <input
+              type="number"
+              min={0}
+              value={discountValue}
+              onChange={(e) => setDiscountValue(Number(e.target.value))}
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Override Customer Packaging Fee (₹)
+            </label>
+            <input
+              type="number"
+              value={overridePackaging}
+              onChange={(e) => setOverridePackaging(e.target.value)}
+              placeholder="Global default"
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+              Override Customer Delivery Fee (₹)
+            </label>
+            <input
+              type="number"
+              value={overrideDelivery}
+              onChange={(e) => setOverrideDelivery(e.target.value)}
+              placeholder="Global default"
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+        </div>
+
+        {/* Custom Product-Specific Charges */}
+        <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold">Custom Product Charges</span>
+            <button
+              type="button"
+              onClick={() =>
+                setCustomCharges((prev) => [
+                  ...prev,
+                  { chargeName: '', amount: 0, isEnabled: true, chargeScope: 'customer_visible' },
+                ])
+              }
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Custom Charge</span>
+            </button>
+          </div>
+          {customCharges.map((cc, idx) => (
+            <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+              <input
+                type="text"
+                placeholder="Charge name (e.g. Zari Tassel Finishing)"
+                value={cc.chargeName}
+                onChange={(e) =>
+                  setCustomCharges((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, chargeName: e.target.value } : item))
+                  )
+                }
+                className="sm:col-span-5 px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+              <input
+                type="number"
+                placeholder="₹ Amount"
+                value={cc.amount}
+                onChange={(e) =>
+                  setCustomCharges((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, amount: Number(e.target.value) } : item))
+                  )
+                }
+                className="sm:col-span-3 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+              <select
+                value={cc.chargeScope}
+                onChange={(e) =>
+                  setCustomCharges((prev) =>
+                    prev.map((item, i) =>
+                      i === idx
+                        ? { ...item, chargeScope: e.target.value as 'customer_visible' | 'internal_cost' }
+                        : item
+                    )
+                  )
+                }
+                className="sm:col-span-3 px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              >
+                <option value="customer_visible">Customer Visible Charge</option>
+                <option value="internal_cost">Internal Procurement Cost</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setCustomCharges((prev) => prev.filter((_, i) => i !== idx))}
+                className="sm:col-span-1 p-2 text-[#DC2626] cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Return & Refund Pricing Subsection */}
+        <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-4">
+          <div>
+            <h4 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Return &amp; Refund Pricing
+            </h4>
+            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              Configure transparent customer refund terms. Company commission and GST are never silently deducted; any return pickup fee applies only when explicitly disclosed and never on damaged, wrong, or defective items.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-mono-tabular">
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Original Dress Purchase</span>
+              <strong>{formatINR(Number(dressCost) || 0)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Tailor / Stitching</span>
+              <strong>{formatINR(Number(stitchingCost) || 0)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Delivery Expense</span>
+              <strong>{formatINR(Number(deliveryExpense) || 0)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Company Commission</span>
+              <strong>{formatINR(Number(companyCommission) || 0)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">GST ({gstRate}%)</span>
+              <strong>{formatINR(gstPreview.gstAmount)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862]">Customer Selling Price</span>
+              <strong>{formatINR(gstPreview.finalCustomerPrice)}</strong>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Return Pickup Charge (₹, if applicable)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={returnPickupCharge}
+                onChange={(e) => setReturnPickupCharge(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Custom Refund Amount (₹, optional override)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={refundPricingPreview.customerPaidAmount}
+                value={refundAmountOverride}
+                onChange={(e) => setRefundAmountOverride(e.target.value)}
+                placeholder={`Auto (${refundPricingPreview.customerPaidAmount - refundPricingPreview.applicableDisclosedDeductions})`}
+                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Disclosed Return Deduction Policy Text
+              </label>
+              <input
+                type="text"
+                value={returnDeductionPolicy}
+                onChange={(e) => setReturnDeductionPolicy(e.target.value)}
+                placeholder="e.g. Reverse pickup charge deducted only on change-of-mind returns"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={returnDeductionDisclosed}
+              onChange={(e) => setReturnDeductionDisclosed(e.target.checked)}
+              className="accent-[#8C1D2F]"
+            />
+            <span>
+              Disclose return pickup deduction before checkout &amp; return submission (applies only to non-defect voluntary returns)
+            </span>
+          </label>
+
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-lg bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 border border-[#8C1D2F]/25 text-xs font-mono-tabular">
+            <div>
+              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Customer Paid Amount</span>
+              <strong className="text-sm">{formatINR(refundPricingPreview.customerPaidAmount)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Return Pickup Charge</span>
+              <strong className="text-sm">{formatINR(refundPricingPreview.pickupCharge)}</strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Applicable Disclosed Deductions</span>
+              <strong className="text-sm text-[#D97706]">
+                -{formatINR(refundPricingPreview.applicableDisclosedDeductions)}
+              </strong>
+            </div>
+            <div>
+              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Final Customer Refund Amount</span>
+              <strong className="text-sm text-[#16A34A]">
+                {formatINR(refundPricingPreview.finalRefundAmount)}
+              </strong>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Section D: Colour Variants & Actual Colour-Specific Images */}
+      <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold">4. Amazon-Style Colour Variants & Real Images</h3>
+            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+              Upload distinct images for each colour. Customers see real colour photos switch immediately on click.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setVariants((prev) => [
+                ...prev,
+                {
+                  colorName: 'New Colour',
+                  colorHex: '#1E3A8A',
+                  priceAdjustment: 0,
+                  isEnabled: true,
+                  images: [],
+                  inventory: (productType === 'custom_stitching' ? [...DEFAULT_SIZES, 'Custom'] : DEFAULT_SIZES).map(
+                    (s) => ({ sizeCode: s, stockQty: productType === 'custom_stitching' ? 99 : 5, sku: '' })
+                  ),
+                },
+              ])
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Colour Variant</span>
+          </button>
+        </div>
+
+        <div className="space-y-6">
+          {variants.map((variant, vIdx) => (
+            <div
+              key={vIdx}
+              className="p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-4">
+                  <label className="block text-xs font-medium mb-1">Colour Name</label>
+                  <input
+                    type="text"
+                    value={variant.colorName}
+                    onChange={(e) =>
+                      setVariants((prev) =>
+                        prev.map((item, i) => (i === vIdx ? { ...item, colorName: e.target.value } : item))
+                      )
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium mb-1">Swatch Hex</label>
+                  <input
+                    type="color"
+                    value={variant.colorHex}
+                    onChange={(e) =>
+                      setVariants((prev) =>
+                        prev.map((item, i) => (i === vIdx ? { ...item, colorHex: e.target.value } : item))
+                      )
+                    }
+                    className="w-full h-9 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium mb-1">Price Adjustment (₹)</label>
+                  <input
+                    type="number"
+                    value={variant.priceAdjustment}
+                    onChange={(e) =>
+                      setVariants((prev) =>
+                        prev.map((item, i) =>
+                          i === vIdx ? { ...item, priceAdjustment: Number(e.target.value) } : item
+                        )
+                      )
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono-tabular rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-center gap-2 pb-2">
+                  <input
+                    type="checkbox"
+                    checked={variant.isEnabled}
+                    onChange={(e) =>
+                      setVariants((prev) =>
+                        prev.map((item, i) => (i === vIdx ? { ...item, isEnabled: e.target.checked } : item))
+                      )
+                    }
+                  />
+                  <span className="text-xs">Enabled</span>
+                </div>
+                <div className="sm:col-span-1 text-right">
+                  {variants.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setVariants((prev) => prev.filter((_, i) => i !== vIdx))}
+                      className="p-2 text-[#DC2626] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Variant Image Gallery Upload */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  {variant.images.map((imgUrl, imgIdx) => (
+                    <div key={`${imgUrl}-${imgIdx}`} className="relative w-16 h-20 rounded-md overflow-hidden border border-[#E8E4DC]">
+                      <SmartImage src={imgUrl} alt={variant.colorName} className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVariants((prev) =>
+                            prev.map((item, i) =>
+                              i === vIdx
+                                ? { ...item, images: item.images.filter((_, j) => j !== imgIdx) }
+                                : item
+                            )
+                          )
+                        }
+                        className="absolute top-0.5 right-0.5 bg-black/70 text-white rounded-full p-0.5 text-[10px] cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-dashed border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] rounded-md cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingTarget === `v-${vIdx}` ? 'Uploading...' : 'Upload Colour Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          handleFileUpload(
+                            file,
+                            (url) => {
+                              setVariants((prev) =>
+                                prev.map((item, i) =>
+                                  i === vIdx ? { ...item, images: [...item.images, url] } : item
+                                )
+                              );
+                              if (primaryImages.length === 0) setPrimaryImages([url]);
+                            },
+                            `v-${vIdx}`
+                          );
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Stock per Size */}
+              <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-7 gap-2">
+                {variant.inventory.map((inv, sIdx) => (
+                  <div key={inv.sizeCode}>
+                    <label className="block text-[11px] text-[#6B6862] mb-0.5">{inv.sizeCode} Stock</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={inv.stockQty}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) =>
+                            i === vIdx
+                              ? {
+                                  ...item,
+                                  inventory: item.inventory.map((sItem, j) =>
+                                    j === sIdx ? { ...sItem, stockQty: Number(e.target.value) } : sItem
+                                  ),
+                                }
+                              : item
+                          )
+                        )
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          disabled={saving}
+          className="px-6 py-3 text-sm font-medium bg-[#8C1D2F] text-white hover:bg-[#701625] rounded-lg cursor-pointer disabled:opacity-50"
+        >
+          {saving
+            ? 'Saving Dress...'
+            : !canPublishDirect
+              ? isEditing
+                ? 'Save & Submit for Admin Approval'
+                : 'Submit Dress for Admin Approval'
+              : isEditing
+                ? 'Save Dress Changes'
+                : 'Publish Dress to ZENZE'}
+        </button>
+      </div>
+    </form>
+  );
+}

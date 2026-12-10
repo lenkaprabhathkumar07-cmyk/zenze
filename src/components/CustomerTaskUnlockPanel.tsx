@@ -1,0 +1,367 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Award, ChevronRight, RefreshCw } from 'lucide-react';
+import { apiRequest } from '../lib/api';
+import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
+import { formatINR } from '../lib/format';
+import type {
+  ChallengeDifficulty,
+  CustomerProductTaskItem,
+  CustomerProductTaskSession,
+  TaskSubmissionStatus,
+} from '../shared/types';
+import { ChallengeArenaModal } from './games/ChallengeArenaModal';
+
+interface Props {
+  slug: string;
+  productId: number;
+  customerToken?: string | null;
+  onUnlockStateChange: (unlocked: boolean, sessionKey: string, specialPrice?: number | null) => void;
+}
+
+const SESSION_STORAGE_KEY = 'zenze_task_session_id';
+
+function getOrCreateTaskSessionKey(): string {
+  try {
+    const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (existing && existing.trim().length >= 8) {
+      return existing.trim();
+    }
+    const randomPart = Array.from(window.crypto.getRandomValues(new Uint8Array(8)))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const nextKey = `zk_ts_${randomPart}`;
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextKey);
+    return nextKey;
+  } catch {
+    return `zk_ts_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+function formatDifficulty(diff: ChallengeDifficulty): string {
+  if (diff === 'standard') return 'Standard';
+  if (diff === 'expert') return 'Expert';
+  return 'Advanced';
+}
+
+function statusTextTone(status: TaskSubmissionStatus): string {
+  switch (status) {
+    case 'Approved':
+      return 'text-[#166534] dark:text-[#6EE7B7] font-semibold';
+    case 'Rejected':
+      return 'text-[#8C1D2F] dark:text-[#E06D7E] font-semibold';
+    case 'Admin Review':
+    case 'AI Verification':
+    case 'Submitted':
+      return 'text-[#7A6128] dark:text-[#D8BA73] font-semibold';
+    case 'In Progress':
+      return 'text-[#141413] dark:text-[#F5F3EE] font-semibold';
+    default:
+      return 'text-[#6B6862] dark:text-[#A39F97]';
+  }
+}
+
+export function CustomerTaskUnlockPanel({ slug, productId, customerToken, onUnlockStateChange }: Props) {
+  const [sessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
+  const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+
+  // Interactive luxury swipe track state
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [dragPct, setDragPct] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
+  const syncSession = useCallback(
+    (nextSession: CustomerProductTaskSession) => {
+      setSession((prev) => {
+        if (prev && !prev.unlockedSpecialPrice && nextSession.unlockedSpecialPrice) {
+          playSuccessSound();
+        }
+        return nextSession;
+      });
+      onUnlockStateChange(
+        nextSession.unlockedSpecialPrice,
+        nextSession.sessionKey,
+        nextSession.specialPrice
+      );
+    },
+    [onUnlockStateChange]
+  );
+
+  const loadTasks = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ session: CustomerProductTaskSession }>(
+        `/api/products/${encodeURIComponent(slug)}/tasks?sessionKey=${encodeURIComponent(sessionKey)}`,
+        {
+          token: customerToken || undefined,
+        }
+      );
+      syncSession(res.session);
+    } catch {
+      setSession(null);
+      onUnlockStateChange(false, sessionKey, null);
+    } finally {
+      setLoading(false);
+    }
+  }, [slug, sessionKey, customerToken, syncSession, onUnlockStateChange]);
+
+  useEffect(() => {
+    setLoading(true);
+    loadTasks();
+  }, [loadTasks, productId]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      loadTasks();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadTasks]);
+
+  const handleOpenChallenge = (task: CustomerProductTaskItem) => {
+    playTapSound();
+    setActiveTaskId(task.taskId);
+  };
+
+  const handleStartNextChallenge = () => {
+    if (!session || session.tasks.length === 0) return;
+    const nextPending =
+      session.tasks.find((t) => t.status !== 'Approved' && t.status !== 'Admin Review') ||
+      session.tasks.find((t) => t.status !== 'Approved') ||
+      session.tasks[0];
+    if (nextPending) {
+      handleOpenChallenge(nextPending);
+    }
+  };
+
+  const handlePointerMove = (clientX: number) => {
+    if (!dragging || !trackRef.current) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const usableWidth = Math.max(40, rect.width - 52);
+    const offset = Math.min(usableWidth, Math.max(0, clientX - rect.left - 26));
+    const pct = Math.round((offset / usableWidth) * 100);
+    setDragPct(pct);
+    if (pct >= 80) {
+      setDragging(false);
+      setDragPct(0);
+      handleStartNextChallenge();
+    }
+  };
+
+  if (loading || !session || !session.hasSpecialOffer || session.specialPrice == null) {
+    return null;
+  }
+
+  const savings = Math.max(0, session.normalPrice - session.specialPrice);
+  const progressPct =
+    session.totalRequired > 0
+      ? Math.round((session.approvedCount / session.totalRequired) * 100)
+      : 0;
+  const activeTask =
+    activeTaskId !== null
+      ? session.tasks.find((t) => t.taskId === activeTaskId) || null
+      : null;
+
+  return (
+    <section
+      aria-label="ZENZE Style Challenge"
+      className="p-4 sm:p-6 border border-[#141413]/20 dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] space-y-5"
+    >
+      {/* Editorial Brand Identity & Tagline */}
+      <div className="space-y-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-[0.06em] text-[#141413] dark:text-[#F5F3EE]">
+              ZENZE STYLE CHALLENGE
+            </h2>
+            <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              PLAY SMART. COMPLETE THE CHALLENGE. UNLOCK YOUR STYLE.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              playTapSound();
+              loadTasks();
+            }}
+            aria-label="Refresh challenge progress"
+            title="Refresh challenge progress"
+            className="w-8 h-8 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#18181D] text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Two-Price Atelier Breakdown */}
+        <div className="grid grid-cols-2 gap-3 pt-2">
+          <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+            <span className="block text-[10px] uppercase tracking-[0.16em] text-[#6B6862]">
+              Normal Atelier Price
+            </span>
+            <span className="font-mono-tabular text-sm sm:text-base font-medium line-through text-[#8E8980]">
+              {formatINR(session.normalPrice)}
+            </span>
+          </div>
+          <div className="p-3 bg-white dark:bg-[#18181D] border border-[#8C1D2F]/50">
+            <span className="block text-[10px] uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
+              Unlocked Price · Save {formatINR(savings)}
+            </span>
+            <span className="font-mono-tabular text-base sm:text-lg font-bold text-[#141413] dark:text-[#F5F3EE]">
+              {formatINR(session.specialPrice)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Deterministic Progress Bar */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[11px] uppercase tracking-[0.16em]">
+          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular">
+            {session.approvedCount} / {session.totalRequired} CHALLENGES COMPLETED
+          </span>
+          <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+            {progressPct}%
+          </span>
+        </div>
+        <div className="h-1.5 bg-[#E8E4DC] dark:bg-[#27272C] overflow-hidden">
+          <div
+            className="h-full bg-[#141413] dark:bg-[#8C1D2F] transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Completion State OR Swipe-to-Begin Gesture Control */}
+      {session.unlockedSpecialPrice ? (
+        <div className="p-4 bg-[#141413] text-[#FAF9F7] dark:bg-[#1B1B20] border border-[#B89B5E] flex items-start gap-3">
+          <Award className="w-5 h-5 text-[#B89B5E] shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D8BA73]">
+              CHALLENGE COMPLETED — YOUR EXCLUSIVE PRICE IS NOW UNLOCKED.
+            </div>
+            <p className="text-xs text-[#D5D1C8]">
+              Select your size above and add to cart at{' '}
+              <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong> with zero extra charges.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={trackRef}
+          onMouseMove={(e) => handlePointerMove(e.clientX)}
+          onMouseUp={() => {
+            setDragging(false);
+            setDragPct(0);
+          }}
+          onMouseLeave={() => {
+            setDragging(false);
+            setDragPct(0);
+          }}
+          onTouchMove={(e) => {
+            if (e.touches[0]) handlePointerMove(e.touches[0].clientX);
+          }}
+          onTouchEnd={() => {
+            setDragging(false);
+            setDragPct(0);
+          }}
+          className="relative h-12 bg-[#141413] dark:bg-[#1F1F26] text-[#FAF9F7] border border-[#2D2C2A] overflow-hidden select-none flex items-center px-1.5"
+        >
+          <div
+            onMouseDown={() => setDragging(true)}
+            onTouchStart={() => setDragging(true)}
+            onClick={handleStartNextChallenge}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') handleStartNextChallenge();
+            }}
+            aria-label="Swipe or press to begin your challenge"
+            style={{
+              transform: `translateX(${Math.round((dragPct / 100) * 200)}px)`,
+            }}
+            className="z-10 w-9 h-9 bg-[#8C1D2F] text-white flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0 transition-transform duration-75"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </div>
+          <button
+            type="button"
+            onClick={handleStartNextChallenge}
+            className="flex-1 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.18em] px-2 truncate cursor-pointer"
+          >
+            SWIPE TO BEGIN YOUR CHALLENGE
+          </button>
+        </div>
+      )}
+
+      {/* Curated 6-Challenge Session Ledger */}
+      <div className="divide-y divide-[#E8E4DC] dark:divide-[#27272C] border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161B]">
+        {session.tasks.map((task, idx) => {
+          const isApproved = task.status === 'Approved';
+          const isInProgress = task.status === 'In Progress';
+          const isRejected = task.status === 'Rejected';
+          return (
+            <div
+              key={task.taskId}
+              className="p-3.5 sm:px-4 flex items-center justify-between gap-3 text-xs"
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono-tabular text-[11px] text-[#8E8980]">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] truncate">
+                    {task.title}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] flex flex-wrap items-center gap-x-1.5">
+                  <span>{formatDifficulty(task.difficulty)}</span>
+                  <span>·</span>
+                  <span className="font-mono-tabular">~{task.estimatedTimeSec}s</span>
+                  <span>·</span>
+                  <span className={statusTextTone(task.status)}>{task.status}</span>
+                </div>
+                {(task.adminReviewNotes || task.aiVerificationNotes) && task.status !== 'Not Started' && (
+                  <p className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] line-clamp-1">
+                    {task.adminReviewNotes || task.aiVerificationNotes}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleOpenChallenge(task)}
+                className={`shrink-0 px-3.5 py-2 text-[11px] uppercase tracking-[0.14em] font-semibold transition-colors cursor-pointer ${
+                  isApproved
+                    ? 'border border-[#166534]/40 text-[#166534] dark:text-[#6EE7B7]'
+                    : 'bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white'
+                }`}
+              >
+                {isApproved
+                  ? 'Verified'
+                  : isRejected
+                    ? 'Retry'
+                    : isInProgress
+                      ? 'Resume'
+                      : task.status === 'Admin Review'
+                        ? 'Inspect'
+                        : 'Play'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Dedicated ZENZE Style Challenge Arena */}
+      {activeTask && (
+        <ChallengeArenaModal
+          slug={slug}
+          sessionKey={session.sessionKey}
+          customerToken={customerToken}
+          task={activeTask}
+          onSessionUpdate={syncSession}
+          onClose={() => setActiveTaskId(null)}
+        />
+      )}
+    </section>
+  );
+}

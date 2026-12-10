@@ -1,0 +1,365 @@
+import crypto from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import { db } from './db.ts';
+import { ALL_PERMISSION_KEYS, resolveEffectivePermissionsForStaff } from './rbac.ts';
+import type { PermissionKey, StaffJobRole, UserProfile, UserRole } from '../shared/types.ts';
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  const row = db
+    .prepare(`SELECT value_json FROM admin_settings WHERE key = 'session_signing_secret'`)
+    .get() as { value_json: string } | undefined;
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.value_json) as { secret?: string };
+      if (parsed.secret) return parsed.secret;
+    } catch {
+      // regenerate below
+    }
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
+    'session_signing_secret',
+    JSON.stringify({ secret: generated })
+  );
+  return generated;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+interface TokenPayload {
+  uid: number;
+  email: string;
+  role: UserRole;
+  exp: number;
+}
+
+export function signAuthToken(user: { id: number; email: string; role: UserRole }): string {
+  const payload: TokenPayload = {
+    uid: user.id,
+    email: user.email,
+    role: user.role,
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyAuthToken(token: string): TokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
+    if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function signMeasurementToken(orderNumber: string, userId: number): string {
+  const payload = Buffer.from(
+    JSON.stringify({ orderNumber, userId, exp: Date.now() + 1000 * 60 * 60 * 24 * 30 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyMeasurementToken(token: string): { orderNumber: string; userId: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      orderNumber: string;
+      userId: number;
+      exp: number;
+    };
+    if (!data.orderNumber || !data.userId || data.exp < Date.now()) return null;
+    return { orderNumber: data.orderNumber, userId: data.userId };
+  } catch {
+    return null;
+  }
+}
+
+export function signPasswordResetToken(userId: number, email: string, passwordFingerprint: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId,
+      email,
+      fp: passwordFingerprint,
+      exp: Date.now() + 1000 * 60 * 10,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyPasswordResetToken(
+  token: string
+): { userId: number; email: string; fp: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      userId: number;
+      email: string;
+      fp: string;
+      exp: number;
+    };
+    if (!data.userId || !data.email || !data.fp || data.exp < Date.now()) return null;
+    return { userId: data.userId, email: data.email, fp: data.fp };
+  } catch {
+    return null;
+  }
+}
+
+export interface AuthenticatedRequest extends Request {
+  user?: UserProfile;
+  driverStaffId?: number;
+}
+
+function getBearerUser(req: Request): UserProfile | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  const payload = verifyAuthToken(token);
+  if (!payload) return null;
+  const row = db
+    .prepare(`SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at FROM users WHERE id = ?`)
+    .get(payload.uid) as
+    | {
+        id: number;
+        email: string;
+        name: string;
+        phone: string;
+        role: UserRole;
+        is_active: number;
+        preferred_fashion_section: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (!row || row.role !== payload.role || !row.is_active) return null;
+
+  const prefSection =
+    row.preferred_fashion_section === 'Mens' || row.preferred_fashion_section === 'Womens'
+      ? row.preferred_fashion_section
+      : '';
+
+  if (row.role === 'staff' || row.role === 'driver') {
+    const staffRow = db
+      .prepare(
+        `SELECT id, staff_code, job_role, is_active, custom_permissions_json
+         FROM staff WHERE user_id = ? LIMIT 1`
+      )
+      .get(row.id) as
+      | {
+          id: number;
+          staff_code: string;
+          job_role: StaffJobRole;
+          is_active: number;
+          custom_permissions_json: string | null;
+        }
+      | undefined;
+    if (!staffRow || !staffRow.is_active) return null;
+
+    let customPermissions: PermissionKey[] | null = null;
+    if (staffRow.custom_permissions_json && staffRow.custom_permissions_json.trim()) {
+      try {
+        const parsed = JSON.parse(staffRow.custom_permissions_json) as unknown[];
+        customPermissions = parsed.filter((p): p is PermissionKey =>
+          ALL_PERMISSION_KEYS.includes(p as PermissionKey)
+        );
+      } catch {
+        customPermissions = null;
+      }
+    }
+
+    const permissions =
+      row.role === 'staff'
+        ? resolveEffectivePermissionsForStaff({
+            jobRole: staffRow.job_role,
+            customPermissions,
+          })
+        : [];
+
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      phone: row.phone,
+      role: row.role,
+      isActive: Boolean(row.is_active && staffRow.is_active),
+      staffId: Number(staffRow.id),
+      staffCode: String(staffRow.staff_code),
+      jobRole: staffRow.job_role,
+      permissions,
+      preferredFashionSection: prefSection,
+      createdAt: row.created_at,
+    };
+  }
+
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    phone: row.phone,
+    role: row.role,
+    isActive: Boolean(row.is_active),
+    permissions: row.role === 'admin' ? [...ALL_PERMISSION_KEYS] : undefined,
+    preferredFashionSection: prefSection,
+    createdAt: row.created_at,
+  };
+}
+
+export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {
+  const user = getBearerUser(req);
+  if (user) req.user = user;
+  next();
+}
+
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const user = getBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const user = getBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Administrator authentication required.' });
+    return;
+  }
+  if (user.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator authorization required.' });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+export function requirePermission(allowed: PermissionKey | PermissionKey[]) {
+  const allowedList = Array.isArray(allowed) ? allowed : [allowed];
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    const user = getBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    if (user.role === 'admin') {
+      req.user = user;
+      next();
+      return;
+    }
+    if (
+      user.role === 'staff' &&
+      user.isActive !== false &&
+      allowedList.some((perm) => user.permissions?.includes(perm))
+    ) {
+      req.user = user;
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: 'Forbidden: you do not have permission to perform this action.',
+    });
+  };
+}
+
+export function requireStaffOrAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const user = getBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Staff authentication required.' });
+    return;
+  }
+  if (user.role !== 'admin' && user.role !== 'staff') {
+    res.status(403).json({ error: 'Forbidden: staff or administrator access required.' });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+export function requireDriver(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const user = getBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Delivery driver authentication required.' });
+    return;
+  }
+  const staffRow = db
+    .prepare(`SELECT id, job_role, is_active FROM staff WHERE user_id = ? LIMIT 1`)
+    .get(user.id) as { id: number; job_role: string; is_active: number } | undefined;
+
+  const isDriverAccount =
+    Boolean(staffRow && staffRow.is_active) &&
+    (user.role === 'driver' || staffRow?.job_role === 'delivery_person');
+
+  if (!isDriverAccount || !staffRow) {
+    res.status(403).json({
+      error: 'Access restricted: an active ZENZE delivery driver account is required.',
+    });
+    return;
+  }
+  req.user = user;
+  req.driverStaffId = Number(staffRow.id);
+  next();
+}
+
+export function getAdminSetupState(): {
+  hasEnvAdmin: boolean;
+  isClaimed: boolean;
+  requiresSetup: boolean;
+} {
+  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  const hasEnvAdmin = envPass.length > 0;
+  const claimedRow = db
+    .prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`)
+    .get() as { id: number } | undefined;
+  const isClaimed = Boolean(claimedRow);
+  return {
+    hasEnvAdmin,
+    isClaimed,
+    requiresSetup: !hasEnvAdmin && !isClaimed,
+  };
+}

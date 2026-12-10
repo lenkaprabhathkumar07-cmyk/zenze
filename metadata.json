@@ -1,0 +1,6 @@
+{
+  "name": "ZENZE",
+  "description": "Your Vision, Our Creation. Luxury Ready-to-Ship and Custom-Stitched Fashion Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

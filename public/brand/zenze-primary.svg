@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280" fill="none">
+    <g transform="translate(182, 10) scale(1.16)" fill="#141413">
+    <path d="M 10 10 H 74 L 35.4 75 H 20.9 L 52.7 21.5 H 10 Z" />
+    <path d="M 71.6 25 H 86.1 L 54.3 78.5 H 90 V 90 H 33 Z" />
+  </g>
+    <g transform="translate(55, 142) scale(0.9)" fill="#141413">
+    <path d="M 6 0 H 68 L 16 94.5 H 58 C 63 94.5 66 91 68 82 H 70 L 66 100 H 1 L 52 5.5 H 12 C 7 5.5 5 9 3 18 H 1 Z" />
+    <path d="M 3 0 H 58 L 60 17 H 58 C 56 8 53 5.5 46 5.5 H 21 V 47 H 42 C 45 47 47 45 48 40 H 50 V 59 H 48 C 47 54 45 52 42 52 H 21 V 94.5 H 48 C 55 94.5 58 91 60 82 H 62 L 59 100 H 3 V 98 C 9 97 11 95 11 89 V 11 C 11 5 9 3 3 2 Z" transform="translate(88, 0)" />
+    <path d="M 3 0 H 21 L 61 79 V 11 C 61 5 59 3 53 2 V 0 H 73 V 2 C 67 3 65 5 65 11 V 100 H 61 L 16 12 V 89 C 16 95 18 97 24 98 V 100 H 3 V 98 C 9 97 11 95 11 89 V 11 C 11 5 9 3 3 2 Z" transform="translate(166, 0)" />
+    <path d="M 6 0 H 68 L 16 94.5 H 58 C 63 94.5 66 91 68 82 H 70 L 66 100 H 1 L 52 5.5 H 12 C 7 5.5 5 9 3 18 H 1 Z" transform="translate(260, 0)" />
+    <path d="M 3 0 H 58 L 60 17 H 58 C 56 8 53 5.5 46 5.5 H 21 V 47 H 42 C 45 47 47 45 48 40 H 50 V 59 H 48 C 47 54 45 52 42 52 H 21 V 94.5 H 48 C 55 94.5 58 91 60 82 H 62 L 59 100 H 3 V 98 C 9 97 11 95 11 89 V 11 C 11 5 9 3 3 2 Z" transform="translate(348, 0)" />
+  </g>
+    <rect x="64" y="253" width="96" height="1.2" fill="#141413" opacity="0.32" />
+    <g transform="translate(182, 245) scale(0.17)" fill="#141413" opacity="0.72">
+    <path d="M 32 0 H 44 L 74 100 H 61 L 53 72 H 23 L 15 100 H 2 Z M 26 61 H 50 L 38 18 Z" transform="translate(0, 0)" />
+    <path d="M 2 0 H 68 V 11 H 41 V 100 H 29 V 11 H 2 Z" transform="translate(115, 0)" />
+    <path d="M 10 0 H 62 V 11 H 22 V 43 H 56 V 54 H 22 V 89 H 64 V 100 H 10 Z" transform="translate(225, 0)" />
+    <path d="M 10 0 H 22 V 89 H 62 V 100 H 10 Z" transform="translate(335, 0)" />
+    <path d="M 12 0 H 24 V 100 H 12 Z" transform="translate(430, 0)" />
+    <path d="M 10 0 H 62 V 11 H 22 V 43 H 56 V 54 H 22 V 89 H 64 V 100 H 10 Z" transform="translate(500, 0)" />
+    <path d="M 10 0 H 44 C 58 0 66 8 66 24 C 66 37 59 46 47 49 L 68 100 H 55 L 35 51 H 22 V 100 H 10 Z M 22 11 V 41 H 42 C 50 41 54 35 54 26 C 54 16 50 11 42 11 Z" transform="translate(610, 0)" />
+  </g>
+    <rect x="320" y="253" width="96" height="1.2" fill="#141413" opacity="0.32" />
+  </svg>

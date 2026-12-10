@@ -1,0 +1,2633 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Award,
+  Bell,
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Edit3,
+  ExternalLink,
+  FileText,
+  Globe,
+  Headphones,
+  Lock,
+  LogOut,
+  Mail,
+  MapPin,
+  Package,
+  Phone,
+  Plus,
+  RotateCcw,
+  Ruler,
+  Send,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  Timer,
+  Trash2,
+  Truck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { BrandLogo } from '../components/BrandLogo';
+import { CustomerReturnModal } from '../components/CustomerReturnModal';
+import { ProductCard } from '../components/ProductCard';
+import { SmartImage } from '../components/SmartImage';
+import { useStore } from '../context/StoreContext';
+import { apiRequest } from '../lib/api';
+import { formatDate, formatINR } from '../lib/format';
+import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
+import type {
+  Address,
+  CustomerAccountOverview,
+  LanguageCode,
+  PreferredPaymentMethod,
+  Product,
+  ReturnEligibilityInfo,
+  ReturnRequestDetail,
+  SupportTicketCategory,
+  SupportTicketRecord,
+  UserProfile,
+} from '../shared/types';
+
+interface CustomerOrderItem {
+  id: number;
+  product_id?: number;
+  variant_id?: number;
+  product_name: string;
+  product_type: 'ready_to_ship' | 'custom_stitching';
+  color_name: string;
+  color_image_url: string;
+  size_code: string;
+  quantity: number;
+  unit_price: number;
+}
+
+interface CustomerOrder {
+  id: number;
+  order_number: string;
+  product_type_summary: string;
+  total_amount: number;
+  amount_paid: number;
+  remaining_balance: number;
+  payment_status: string;
+  order_status: string;
+  created_at: string;
+  delivered_at?: string | null;
+  items: CustomerOrderItem[];
+  measurements: Array<{ status: string }>;
+  payments?: Array<{ method?: string; status?: string }>;
+  notifications: Array<{ measurement_link: string; manualWhatsAppUrl: string; api_status: string }>;
+  returnEligibilityByItemId?: Record<number, ReturnEligibilityInfo>;
+  returnRequests?: ReturnRequestDetail[];
+}
+
+function formatRemainingWindow(remainingMs: number): string {
+  if (remainingMs <= 0) return 'Return Window Closed';
+  const totalMinutes = Math.floor(remainingMs / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const mins = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h left to return`;
+  if (hours > 0) return `${hours}h ${mins}m left to return`;
+  return `${Math.max(1, mins)}m left to return`;
+}
+
+function getReturnStatusPillClass(status: string): string {
+  if (status === 'Rejected' || status === 'Return Rejected') {
+    return 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]';
+  }
+  if (
+    status === 'Refund Completed' ||
+    status === 'Exchange Delivered' ||
+    status === 'Approved' ||
+    status === 'Return Approved'
+  ) {
+    return 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]';
+  }
+  if (
+    status === 'Refund Processing' ||
+    status === 'Exchange Processing' ||
+    status === 'Exchange Shipped' ||
+    status === 'Quality Inspection' ||
+    status === 'Dress Collected' ||
+    status === 'Received at Inspection Location'
+  ) {
+    return 'bg-[#DBEAFE] text-[#1E40AF] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]';
+  }
+  return 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]';
+}
+
+function formatCustomerSla(deadlineIso: string | null | undefined, nowMs: number): {
+  text: string;
+  overdue: boolean;
+} | null {
+  if (!deadlineIso) return null;
+  const iso = deadlineIso.includes('T') ? deadlineIso : `${deadlineIso.replace(' ', 'T')}Z`;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  const diff = ts - nowMs;
+  if (diff <= 0) {
+    return { text: '12h Refund SLA due — final verification in progress', overdue: true };
+  }
+  const mins = Math.floor(diff / 60000);
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return { text: `12h Refund SLA: ${hours}h ${remMins}m remaining`, overdue: false };
+}
+
+const CANONICAL_RETURN_STEP_MAP: Record<string, string> = {
+  'Request Submitted': 'Return Requested',
+  'Under Review': 'Admin Review',
+  Approved: 'Return Approved',
+  'Product Picked Up': 'Dress Collected',
+  'Product Received': 'Received at Inspection Location',
+  'Quality Check': 'Quality Inspection',
+};
+
+type AccountSection =
+  | 'menu'
+  | 'rewards'
+  | 'coupons'
+  | 'addresses'
+  | 'language'
+  | 'care'
+  | 'settings'
+  | 'notifications'
+  | 'privacy'
+  | 'terms';
+
+function getInitials(name: string): string {
+  const parts = String(name || 'ZK')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'ZK';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders' | 'account' }) {
+  const {
+    route,
+    customerUser,
+    customerToken,
+    setCustomerAuth,
+    setAuthModalOpen,
+    products,
+    wishlistIds,
+    homepageBanners,
+    settings,
+    navigate,
+    navigateBannerDestination,
+    showToast,
+    language,
+    setLanguage,
+  } = useStore();
+
+  const t = ACCOUNT_I18N[language] || ACCOUNT_I18N.en;
+
+  const activeSection: AccountSection = useMemo(() => {
+    const queryPart = route.split('?')[1] || '';
+    const tab = new URLSearchParams(queryPart).get('tab') || '';
+    const valid: AccountSection[] = [
+      'rewards',
+      'coupons',
+      'addresses',
+      'language',
+      'care',
+      'settings',
+      'notifications',
+      'privacy',
+      'terms',
+    ];
+    return valid.includes(tab as AccountSection) ? (tab as AccountSection) : 'menu';
+  }, [route]);
+
+  const setAccountSection = (section: AccountSection) => {
+    if (section === 'menu') {
+      navigate('/account');
+    } else {
+      navigate(`/account?tab=${section}`);
+    }
+  };
+
+  // Orders state
+  const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+  const [cancelConfirmOrder, setCancelConfirmOrder] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [refundConfirmOrder, setRefundConfirmOrder] = useState<string | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [activeReturnModal, setActiveReturnModal] = useState<{
+    orderNumber: string;
+    orderCreatedAt: string;
+    item: CustomerOrderItem;
+    eligibility: ReturnEligibilityInfo;
+    forceStatutoryMode: boolean;
+  } | null>(null);
+  const [expandedReturnIds, setExpandedReturnIds] = useState<Record<number, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
+  const [ticketOrderNumber, setTicketOrderNumber] = useState('');
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketMessage, setTicketMessage] = useState('');
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  // Account overview state
+  const [overview, setOverview] = useState<CustomerAccountOverview | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(false);
+
+  // Profile edit drawer/modal state
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileName, setProfileName] = useState(customerUser?.name || '');
+  const [profilePhone, setProfilePhone] = useState(customerUser?.phone || '');
+  const [profileEmail, setProfileEmail] = useState(customerUser?.email || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Promotional Carousel state
+  const accountBanners = useMemo(
+    () => homepageBanners.filter((b) => b.placement === 'account_carousel'),
+    [homepageBanners]
+  );
+  const [bannerIdx, setBannerIdx] = useState(0);
+
+  // Coupons sub-view tab
+  const [couponTab, setCouponTab] = useState<'available' | 'used'>('available');
+
+  // Address CRUD state
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<number | null>(null);
+  const [addrLabel, setAddrLabel] = useState('Home');
+  const [addrFullName, setAddrFullName] = useState('');
+  const [addrPhone, setAddrPhone] = useState('');
+  const [addrLine1, setAddrLine1] = useState('');
+  const [addrLine2, setAddrLine2] = useState('');
+  const [addrCity, setAddrCity] = useState('');
+  const [addrState, setAddrState] = useState('');
+  const [addrPostalCode, setAddrPostalCode] = useState('');
+  const [addrIsDefault, setAddrIsDefault] = useState(false);
+  const [savingAddress, setSavingAddress] = useState(false);
+
+  // Account Settings / Password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  const loadOrders = useCallback(async () => {
+    if (!customerToken) return;
+    setLoadingOrders(true);
+    try {
+      const res = await apiRequest<{ orders: CustomerOrder[] }>('/api/orders', { token: customerToken });
+      setOrders(res.orders);
+    } catch {
+      // handled silently
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, [customerToken]);
+
+  const loadAccountOverview = useCallback(async () => {
+    if (!customerToken) return;
+    setLoadingOverview(true);
+    try {
+      const data = await apiRequest<CustomerAccountOverview>('/api/account/overview', {
+        token: customerToken,
+      });
+      setOverview(data);
+      if (data.preferences?.preferredLanguage) {
+        setLanguage(data.preferences.preferredLanguage);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load account details.');
+    } finally {
+      setLoadingOverview(false);
+    }
+  }, [customerToken, setLanguage, showToast]);
+
+  const loadSupportTickets = useCallback(async () => {
+    if (!customerToken) return;
+    try {
+      const res = await apiRequest<{ tickets: SupportTicketRecord[] }>('/api/customer/support-tickets', {
+        token: customerToken,
+      });
+      setSupportTickets(res.tickets || []);
+    } catch {
+      // handled silently
+    }
+  }, [customerToken]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (customerUser) {
+      setProfileName(customerUser.name);
+      setProfilePhone(customerUser.phone);
+      setProfileEmail(customerUser.email);
+    }
+    if (view === 'orders' && customerToken) {
+      loadOrders();
+    }
+    if (view === 'account' && customerToken) {
+      loadAccountOverview();
+      loadSupportTickets();
+    }
+  }, [view, customerToken, customerUser, loadOrders, loadAccountOverview, loadSupportTickets]);
+
+  useEffect(() => {
+    if (accountBanners.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setBannerIdx((prev) => (prev + 1) % accountBanners.length);
+    }, 5500);
+    return () => window.clearInterval(timer);
+  }, [accountBanners.length]);
+
+  useEffect(() => {
+    if (bannerIdx >= accountBanners.length && accountBanners.length > 0) {
+      setBannerIdx(0);
+    }
+  }, [accountBanners.length, bannerIdx]);
+
+  const handlePayBalance = async (orderNumber: string) => {
+    if (!customerToken) return;
+    try {
+      const init = await apiRequest<{
+        orderNumber: string;
+        dueNow: number;
+        gatewayOrder: { gatewayOrderId: string; mode: 'live' | 'demo' };
+      }>(`/api/orders/${encodeURIComponent(orderNumber)}/pay-balance`, {
+        method: 'POST',
+        token: customerToken,
+        body: { method: 'upi' },
+      });
+      if (init.gatewayOrder.mode === 'demo') {
+        await apiRequest('/api/payments/verify', {
+          method: 'POST',
+          token: customerToken,
+          body: {
+            orderNumber: init.orderNumber,
+            gatewayOrderId: init.gatewayOrder.gatewayOrderId,
+            method: 'upi',
+          },
+        });
+        showToast(`Remaining balance paid for ${orderNumber}.`);
+        loadOrders();
+      } else {
+        showToast('Remaining balance payment initialized.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to process balance payment.');
+    }
+  };
+
+  const handleCancelOrder = async (orderNumber: string) => {
+    if (!customerToken) return;
+    try {
+      await apiRequest(`/api/orders/${encodeURIComponent(orderNumber)}/cancel`, {
+        method: 'POST',
+        token: customerToken,
+        body: { reason: cancelReason.trim() || 'Cancelled by customer from My Orders.' },
+      });
+      setCancelConfirmOrder(null);
+      setCancelReason('');
+      showToast(`Order ${orderNumber} has been cancelled.`);
+      loadOrders();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to cancel order.');
+    }
+  };
+
+  const handleRefundRequest = async (orderNumber: string) => {
+    if (!customerToken) return;
+    try {
+      await apiRequest(`/api/orders/${encodeURIComponent(orderNumber)}/refund-request`, {
+        method: 'POST',
+        token: customerToken,
+        body: { reason: refundReason.trim() || 'Customer requested return/refund via My Orders.' },
+      });
+      setRefundConfirmOrder(null);
+      setRefundReason('');
+      showToast('Return / refund request submitted for Admin review.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to submit refund request.');
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    setSavingProfile(true);
+    try {
+      const res = await apiRequest<{ user: UserProfile; token?: string }>('/api/account/profile', {
+        method: 'PUT',
+        token: customerToken,
+        body: { name: profileName, phone: profilePhone, email: profileEmail },
+      });
+      if (res.user) {
+        setCustomerAuth(res.user, res.token || customerToken);
+        setEditingProfile(false);
+        showToast('Profile details updated.');
+        loadAccountOverview();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleCopyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast(`${label} copied: ${value}`);
+    } catch {
+      showToast(`${label}: ${value}`);
+    }
+  };
+
+  const handleUpdatePreferences = async (patch: {
+    preferredLanguage?: LanguageCode;
+    preferredPaymentMethod?: PreferredPaymentMethod;
+    notifyOrderUpdates?: boolean;
+    notifyPromotions?: boolean;
+  }) => {
+    if (!customerToken) return;
+    setSavingPrefs(true);
+    try {
+      const res = await apiRequest<{ preferences: CustomerAccountOverview['preferences'] }>(
+        '/api/account/preferences',
+        {
+          method: 'PUT',
+          token: customerToken,
+          body: patch,
+        }
+      );
+      setOverview((prev) => (prev ? { ...prev, preferences: res.preferences } : prev));
+      if (patch.preferredLanguage) {
+        setLanguage(patch.preferredLanguage);
+        showToast('Language updated.');
+      } else {
+        showToast('Preferences saved.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save preferences.');
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    if (newPassword.length < 6) {
+      showToast('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast('New password and confirmation do not match.');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await apiRequest('/api/account/password', {
+        method: 'PUT',
+        token: customerToken,
+        body: { currentPassword, newPassword },
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      showToast('Password updated securely.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const openNewAddressForm = () => {
+    setEditingAddressId(null);
+    setAddrLabel('Home');
+    setAddrFullName(customerUser?.name || '');
+    setAddrPhone(customerUser?.phone || '');
+    setAddrLine1('');
+    setAddrLine2('');
+    setAddrCity('');
+    setAddrState('');
+    setAddrPostalCode('');
+    setAddrIsDefault((overview?.addresses.length || 0) === 0);
+    setShowAddressForm(true);
+  };
+
+  const openEditAddressForm = (addr: Address) => {
+    setEditingAddressId(addr.id);
+    setAddrLabel(addr.label || 'Home');
+    setAddrFullName(addr.fullName);
+    setAddrPhone(addr.phone);
+    setAddrLine1(addr.line1);
+    setAddrLine2(addr.line2 || '');
+    setAddrCity(addr.city);
+    setAddrState(addr.state);
+    setAddrPostalCode(addr.postalCode);
+    setAddrIsDefault(addr.isDefault);
+    setShowAddressForm(true);
+  };
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    setSavingAddress(true);
+    try {
+      const payload = {
+        label: addrLabel,
+        fullName: addrFullName,
+        phone: addrPhone,
+        line1: addrLine1,
+        line2: addrLine2,
+        city: addrCity,
+        state: addrState,
+        postalCode: addrPostalCode,
+        isDefault: addrIsDefault,
+      };
+      if (editingAddressId) {
+        await apiRequest(`/api/account/addresses/${editingAddressId}`, {
+          method: 'PUT',
+          token: customerToken,
+          body: payload,
+        });
+        showToast('Delivery address updated.');
+      } else {
+        await apiRequest('/api/account/addresses', {
+          method: 'POST',
+          token: customerToken,
+          body: payload,
+        });
+        showToast('Delivery address added.');
+      }
+      setShowAddressForm(false);
+      setEditingAddressId(null);
+      loadAccountOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save address.');
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
+  const handleSetDefaultAddress = async (addr: Address) => {
+    if (!customerToken) return;
+    try {
+      await apiRequest(`/api/account/addresses/${addr.id}`, {
+        method: 'PUT',
+        token: customerToken,
+        body: { isDefault: true },
+      });
+      showToast(`${addr.label} set as default delivery address.`);
+      loadAccountOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update default address.');
+    }
+  };
+
+  const handleDeleteAddress = async (addressId: number) => {
+    if (!customerToken) return;
+    try {
+      await apiRequest(`/api/account/addresses/${addressId}`, {
+        method: 'DELETE',
+        token: customerToken,
+      });
+      showToast('Address removed.');
+      loadAccountOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to delete address.');
+    }
+  };
+
+  const handleSubmitSupportTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    setSubmittingTicket(true);
+    try {
+      await apiRequest<{ ticket: SupportTicketRecord }>('/api/customer/support-tickets', {
+        method: 'POST',
+        token: customerToken,
+        body: {
+          orderNumber: ticketOrderNumber.trim() || undefined,
+          category: ticketCategory,
+          subject: ticketSubject.trim(),
+          message: ticketMessage.trim(),
+        },
+      });
+      setTicketOrderNumber('');
+      setTicketSubject('');
+      setTicketMessage('');
+      showToast('Support ticket submitted.');
+      loadSupportTickets();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to submit support ticket.');
+    } finally {
+      setSubmittingTicket(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setCustomerAuth(null, null);
+    showToast('Signed out from ZENZE.');
+    navigate('/customer');
+  };
+
+  if (!customerUser || !customerToken) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 sm:py-20 text-center space-y-5">
+        <div className="w-16 h-16 mx-auto rounded-full bg-[#EFECE6] dark:bg-[#1E1E24] flex items-center justify-center p-3">
+          <BrandLogo variant="submark" imgClassName="h-9" />
+        </div>
+        <h1 className="font-display text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+          {view === 'wishlist'
+            ? 'Your Saved Wishlist'
+            : view === 'orders'
+              ? 'Track Your ZENZE Orders'
+              : t.signInTitle}
+        </h1>
+        <p className="text-sm text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
+          {view === 'account'
+            ? t.signInDesc
+            : 'Sign in or register your customer account to view your saved pieces, track custom-stitching progress, and manage deliveries.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => setAuthModalOpen(true)}
+          className="px-6 py-3 text-xs font-semibold tracking-wide bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-lg transition-colors cursor-pointer"
+        >
+          {t.signInBtn}
+        </button>
+      </div>
+    );
+  }
+
+  if (view === 'wishlist') {
+    const wishlistedProducts: Product[] = products.filter((p) => wishlistIds.includes(p.id));
+    return (
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-10">
+        <div className="pb-5 sm:pb-6 border-b border-[#E8E4DC] dark:border-[#27272C] mb-6 sm:mb-8">
+          <h1 className="font-display text-[clamp(1.6rem,3.5vw,2rem)] leading-[1.15] font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            Saved Wishlist ({wishlistedProducts.length})
+          </h1>
+        </div>
+        {wishlistedProducts.length === 0 ? (
+          <div className="py-16 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A]">
+            <p className="text-sm text-[#6B6862] mb-4">No dresses saved to your wishlist yet.</p>
+            <button
+              type="button"
+              onClick={() => navigate('/shop')}
+              className="min-h-[42px] px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+            >
+              Explore Dresses
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-8">
+            {wishlistedProducts.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === 'account') {
+    const activeBanner = accountBanners[bannerIdx] || accountBanners[0];
+    const prefs = overview?.preferences;
+    const rewards = overview?.rewards;
+
+    const menuRows: Array<{
+      id: string;
+      icon: React.ComponentType<{ className?: string }>;
+      title: string;
+      subtitle: string;
+      accent?: string;
+      badgeText?: string;
+      danger?: boolean;
+      onClick: () => void;
+    }> = [
+      {
+        id: 'style',
+        icon: Sparkles,
+        title: 'Fashion Experience (Boy / Girl)',
+        subtitle:
+          customerUser.preferredFashionSection === 'Mens'
+            ? "Currently set to Men's Fashion · Tap to switch"
+            : customerUser.preferredFashionSection === 'Womens'
+              ? "Currently set to Women's Fashion · Tap to switch"
+              : "Choose Men's or Women's curated shopping experience",
+        badgeText: customerUser.preferredFashionSection || 'Select',
+        onClick: () => navigate('/style-select'),
+      },
+      {
+        id: 'orders',
+        icon: Package,
+        title: t.menuMyOrders,
+        subtitle: t.menuMyOrdersSub,
+        badgeText: rewards && rewards.totalOrdersCount > 0 ? `${rewards.totalOrdersCount}` : undefined,
+        onClick: () => navigate('/orders'),
+      },
+      {
+        id: 'rewards',
+        icon: Award,
+        title: t.menuMyRewards,
+        subtitle: t.menuMyRewardsSub,
+        badgeText: rewards ? rewards.memberTier : undefined,
+        onClick: () => setAccountSection('rewards'),
+      },
+      {
+        id: 'coupons',
+        icon: Tag,
+        title: t.menuMyCoupons,
+        subtitle: t.menuMyCouponsSub,
+        badgeText:
+          overview && overview.availableCoupons.length > 0
+            ? `${overview.availableCoupons.length} live`
+            : undefined,
+        onClick: () => setAccountSection('coupons'),
+      },
+      {
+        id: 'addresses',
+        icon: MapPin,
+        title: t.menuSavedAddresses,
+        subtitle: t.menuSavedAddressesSub,
+        badgeText:
+          overview && overview.addresses.length > 0 ? `${overview.addresses.length}` : undefined,
+        onClick: () => setAccountSection('addresses'),
+      },
+      {
+        id: 'language',
+        icon: Globe,
+        title: t.menuChangeLanguage,
+        subtitle: t.menuChangeLanguageSub,
+        badgeText: LANGUAGE_OPTIONS.find((l) => l.code === language)?.nativeLabel,
+        onClick: () => setAccountSection('language'),
+      },
+      {
+        id: 'care',
+        icon: Headphones,
+        title: t.menuCustomerCare,
+        subtitle: t.menuCustomerCareSub,
+        onClick: () => setAccountSection('care'),
+      },
+      {
+        id: 'settings',
+        icon: Settings,
+        title: t.menuAccountSettings,
+        subtitle: t.menuAccountSettingsSub,
+        onClick: () => setAccountSection('settings'),
+      },
+      {
+        id: 'notifications',
+        icon: Bell,
+        title: t.menuNotifications,
+        subtitle: t.menuNotificationsSub,
+        badgeText:
+          overview && overview.notifications.length > 0
+            ? `${overview.notifications.length}`
+            : undefined,
+        onClick: () => setAccountSection('notifications'),
+      },
+      {
+        id: 'privacy',
+        icon: ShieldCheck,
+        title: t.menuPrivacyPolicy,
+        subtitle: t.menuPrivacyPolicySub,
+        onClick: () => setAccountSection('privacy'),
+      },
+      {
+        id: 'terms',
+        icon: FileText,
+        title: t.menuTermsConditions,
+        subtitle: t.menuTermsConditionsSub,
+        onClick: () => setAccountSection('terms'),
+      },
+      {
+        id: 'logout',
+        icon: LogOut,
+        title: t.menuLogout,
+        subtitle: t.menuLogoutSub,
+        danger: true,
+        onClick: handleLogout,
+      },
+    ];
+
+    return (
+      <div className="max-w-2xl md:max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-4">
+        {/* 1. My Account Top Header Bar */}
+        <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC]/80 dark:border-[#27272C] pb-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {activeSection !== 'menu' && (
+                <button
+                  type="button"
+                  onClick={() => setAccountSection('menu')}
+                  aria-label={t.backToAccount}
+                  className="p-1.5 -ml-1 rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#222228] text-[#141413] dark:text-[#F5F3EE] cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <BrandLogo variant="simplified" imgClassName="h-6" />
+              <span className="text-[#D4CEC4] dark:text-[#33333A]">·</span>
+              <h1 className="text-base sm:text-lg font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
+                {t.myAccount}
+              </h1>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setEditingProfile((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] bg-[#8C1D2F]/8 hover:bg-[#8C1D2F]/15 rounded-lg transition-colors cursor-pointer shrink-0"
+            >
+              {editingProfile ? <X className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+              <span>{editingProfile ? 'Close' : t.editProfile}</span>
+            </button>
+          </div>
+
+          {/* Customer Profile Identity Row */}
+          <div className="flex items-center gap-3.5 sm:gap-4">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-gradient-to-br from-[#8C1D2F] to-[#4A0E19] text-white flex items-center justify-center font-display text-lg sm:text-xl font-bold shrink-0 shadow-sm ring-2 ring-[#8C1D2F]/20">
+              {getInitials(customerUser.name)}
+            </div>
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
+                  {customerUser.name}
+                </h2>
+                {rewards && (
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#C5C0B8]">
+                    {rewards.memberTier}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                <Phone className="w-3 h-3 shrink-0 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                <span className="truncate font-mono-tabular">
+                  {customerUser.phone || 'Add mobile number'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                <Mail className="w-3 h-3 shrink-0" />
+                <span className="truncate">{customerUser.email}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Inline Profile Edit Form */}
+          {editingProfile && (
+            <form
+              onSubmit={handleSaveProfile}
+              className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#A39F97] mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#A39F97] mb-1">
+                    Mobile Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    placeholder="+91 98XXXXXXXX"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#A39F97] mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={profileEmail}
+                  onChange={(e) => setProfileEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingProfile(false)}
+                  className="px-4 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="px-5 py-2 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {savingProfile ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* Main Account Hub vs Active Sub-View */}
+        {activeSection === 'menu' ? (
+          <>
+            {/* 2. Admin-Manageable Promotional Banner Carousel */}
+            {accountBanners.length > 0 && activeBanner && (
+              <div className="relative rounded-2xl overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-white shadow-xs">
+                <div className="relative min-h-[176px] sm:min-h-[192px] p-4 sm:p-5 flex flex-col justify-between gap-4">
+                  <SmartImage
+                    src={activeBanner.bannerImage}
+                    alt={activeBanner.title}
+                    className="absolute inset-0 w-full h-full object-cover opacity-80"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-r from-[#141413]/92 via-[#141413]/72 to-transparent" />
+                  <div className="relative z-10 max-w-full sm:max-w-[78%] space-y-1.5">
+                    {activeBanner.discountType !== 'none' && activeBanner.discountValue > 0 && (
+                      <span className="inline-block px-2 py-0.5 text-[11px] font-semibold bg-[#8C1D2F] text-white rounded">
+                        {activeBanner.discountType === 'percent'
+                          ? `${activeBanner.discountValue}% OFF`
+                          : `${formatINR(activeBanner.discountValue)} OFF`}
+                      </span>
+                    )}
+                    <h3 className="font-display text-lg sm:text-xl font-semibold leading-snug text-white">
+                      {activeBanner.title}
+                    </h3>
+                    {activeBanner.subtitle && (
+                      <p className="text-xs text-[#E8E4DC] line-clamp-2 leading-relaxed">
+                        {activeBanner.subtitle}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigateBannerDestination(activeBanner)}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white text-[#141413] hover:bg-[#FAF9F7] rounded-lg transition-colors cursor-pointer"
+                    >
+                      <span>{activeBanner.offerText || 'Explore'}</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+
+                    {accountBanners.length > 1 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBannerIdx(
+                              (prev) => (prev - 1 + accountBanners.length) % accountBanners.length
+                            )
+                          }
+                          aria-label="Previous banner"
+                          className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-full bg-black/45 hover:bg-black/70 text-white cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <div className="flex items-center gap-1 px-1">
+                          {accountBanners.map((b, i) => (
+                            <button
+                              key={b.id}
+                              type="button"
+                              aria-label={`Slide ${i + 1}`}
+                              onClick={() => setBannerIdx(i)}
+                              className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                                i === bannerIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/45'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setBannerIdx((prev) => (prev + 1) % accountBanners.length)}
+                          aria-label="Next banner"
+                          className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-full bg-black/45 hover:bg-black/70 text-white cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Account Menu Rows (11 Rows) */}
+            <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] divide-y divide-[#EFECE6] dark:divide-[#24242B] overflow-hidden shadow-xs">
+              {menuRows.map((row) => {
+                const Icon = row.icon;
+                return (
+                  <button
+                    key={row.id}
+                    type="button"
+                    onClick={row.onClick}
+                    className="w-full px-4 sm:px-5 py-3.5 flex items-center gap-3.5 text-left hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D22] active:bg-[#EFECE6] transition-colors cursor-pointer"
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        row.danger
+                          ? 'bg-[#DC2626]/10 text-[#DC2626]'
+                          : 'bg-[#8C1D2F]/8 dark:bg-[#8C1D2F]/20 text-[#8C1D2F] dark:text-[#E06D7E]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-sm font-medium truncate ${
+                            row.danger
+                              ? 'text-[#DC2626]'
+                              : 'text-[#141413] dark:text-[#F5F3EE]'
+                          }`}
+                        >
+                          {row.title}
+                        </span>
+                        {row.badgeText && (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#24242B] text-[#57544F] dark:text-[#C5C0B8] shrink-0">
+                            {row.badgeText}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97] truncate mt-0.5">
+                        {row.subtitle}
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#9A958D] shrink-0" />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-6 space-y-5 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setAccountSection('menu')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{t.backToAccount}</span>
+            </button>
+
+            {loadingOverview && !overview ? (
+              <p className="text-sm text-[#6B6862]">Loading your account details...</p>
+            ) : (
+              <>
+                {/* MY REWARDS SUB-VIEW (Genuine Backend Data Only) */}
+                {activeSection === 'rewards' && rewards && (
+                  <div className="space-y-5">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {t.menuMyRewards}
+                      </h2>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                        Verified rewards, savings, and referral privileges earned from your real ZENZE orders.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Total Savings Earned</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E] mt-1">
+                          {formatINR(rewards.totalSavingsEarned)}
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Verified Orders</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#141413] dark:text-[#F5F3EE] mt-1">
+                          {rewards.completedOrdersCount}
+                        </div>
+                      </div>
+                      <div className="min-[360px]:col-span-2 sm:col-span-1 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Current Tier</div>
+                        <div className="text-base font-semibold text-[#141413] dark:text-[#F5F3EE] mt-1 flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                          <span>{rewards.memberTier}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            Your Personal Referral Code
+                          </div>
+                          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                            Share this code when inviting friends to ZENZE Atelier.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(rewards.referralCode, 'Referral code')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono-tabular font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
+                        >
+                          <span>{rewards.referralCode}</span>
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+                      <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Eligible Member Benefits
+                      </div>
+                      <ul className="space-y-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                        <li className="flex items-center justify-between">
+                          <span>First-Order Exclusive Offer Eligibility</span>
+                          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            {rewards.firstOrderEligible ? 'Eligible Now' : 'Completed'}
+                          </span>
+                        </li>
+                        <li className="flex items-center justify-between">
+                          <span>Live Eligible Coupons Available</span>
+                          <button
+                            type="button"
+                            onClick={() => setAccountSection('coupons')}
+                            className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                          >
+                            {rewards.unlockedCouponsCount} coupon{rewards.unlockedCouponsCount === 1 ? '' : 's'} →
+                          </button>
+                        </li>
+                        <li className="flex items-center justify-between">
+                          <span>Atelier Patron Unlock Threshold</span>
+                          <span className="font-mono-tabular">
+                            {Math.min(rewards.completedOrdersCount, 3)} / 3 verified orders
+                          </span>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {/* MY COUPONS SUB-VIEW */}
+                {activeSection === 'coupons' && overview && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          {t.menuMyCoupons}
+                        </h2>
+                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                          Apply eligible coupon codes during Checkout.
+                        </p>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-[#E8E4DC] dark:border-[#27272C] p-0.5 bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                        <button
+                          type="button"
+                          onClick={() => setCouponTab('available')}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                            couponTab === 'available'
+                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                              : 'text-[#6B6862]'
+                          }`}
+                        >
+                          Available ({overview.availableCoupons.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCouponTab('used')}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                            couponTab === 'used'
+                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                              : 'text-[#6B6862]'
+                          }`}
+                        >
+                          Used ({overview.usedCoupons.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {couponTab === 'available' ? (
+                      overview.availableCoupons.length === 0 ? (
+                        <div className="p-8 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl">
+                          <p className="text-sm text-[#6B6862]">No active coupons are currently scheduled.</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {overview.availableCoupons.map((c) => (
+                            <div
+                              key={c.id}
+                              className="p-4 rounded-xl border border-dashed border-[#D6C7C9] dark:border-[#3A282C] bg-[#FAF9F7] dark:bg-[#111114] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono-tabular text-sm font-bold tracking-wider px-2.5 py-0.5 rounded bg-[#8C1D2F] text-white">
+                                    {c.code}
+                                  </span>
+                                  <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                    {c.discountType === 'percent'
+                                      ? `${c.discountValue}% OFF`
+                                      : `${formatINR(c.discountValue)} OFF`}
+                                  </span>
+                                  {c.firstOrderOnly && (
+                                    <span className="text-[11px] text-[#6B6862]">
+                                      {c.isEligible ? '· First order eligible' : '· First order only'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE]">
+                                  {c.title}
+                                </div>
+                                <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                                  {c.minOrderValue > 0
+                                    ? `Min order ${formatINR(c.minOrderValue)}`
+                                    : 'No minimum order'}{' '}
+                                  · Valid until {formatDate(c.endDate)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(c.code, 'Coupon code')}
+                                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] rounded-lg cursor-pointer"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => navigate('/shop')}
+                                  className="px-3 py-2 text-xs font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
+                                >
+                                  Shop Now
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    ) : overview.usedCoupons.length === 0 ? (
+                      <div className="p-8 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl">
+                        <p className="text-sm text-[#6B6862]">You haven't redeemed any coupon codes on orders yet.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {overview.usedCoupons.map((uc, idx) => (
+                          <div
+                            key={`${uc.orderNumber}-${idx}`}
+                            className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3"
+                          >
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-tabular text-xs font-bold px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228]">
+                                  {uc.couponCode}
+                                </span>
+                                <span className="text-xs text-[#6B6862]">Order {uc.orderNumber}</span>
+                              </div>
+                              <div className="text-xs text-[#6B6862] mt-1">
+                                Applied on {formatDate(uc.createdAt)} · {uc.orderStatus}
+                              </div>
+                            </div>
+                            <div className="font-mono-tabular text-sm font-semibold text-[#15803D]">
+                              -{formatINR(uc.couponDiscount)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* SAVED ADDRESSES SUB-VIEW */}
+                {activeSection === 'addresses' && overview && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          {t.menuSavedAddresses}
+                        </h2>
+                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                          Manage delivery addresses for Ready-to-Ship & Custom-Stitched orders.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={openNewAddressForm}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#8C1D2F] text-white rounded-lg cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Address</span>
+                      </button>
+                    </div>
+
+                    {showAddressForm && (
+                      <form
+                        onSubmit={handleSaveAddress}
+                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-semibold">
+                            {editingAddressId ? 'Edit Delivery Address' : 'Add New Delivery Address'}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setShowAddressForm(false)}
+                            className="text-xs text-[#6B6862] hover:text-[#141413] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">Label</label>
+                            <select
+                              value={addrLabel}
+                              onChange={(e) => setAddrLabel(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            >
+                              <option value="Home">Home</option>
+                              <option value="Work">Work</option>
+                              <option value="Studio">Studio</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">Recipient Name</label>
+                            <input
+                              type="text"
+                              required
+                              value={addrFullName}
+                              onChange={(e) => setAddrFullName(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">Phone Number</label>
+                            <input
+                              type="tel"
+                              required
+                              value={addrPhone}
+                              onChange={(e) => setAddrPhone(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#57544F] mb-1">House / Street / Flat</label>
+                          <input
+                            type="text"
+                            required
+                            value={addrLine1}
+                            onChange={(e) => setAddrLine1(e.target.value)}
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#57544F] mb-1">Landmark / Area (Optional)</label>
+                          <input
+                            type="text"
+                            value={addrLine2}
+                            onChange={(e) => setAddrLine2(e.target.value)}
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">City</label>
+                            <input
+                              type="text"
+                              required
+                              value={addrCity}
+                              onChange={(e) => setAddrCity(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">State</label>
+                            <input
+                              type="text"
+                              required
+                              value={addrState}
+                              onChange={(e) => setAddrState(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#57544F] mb-1">PIN Code</label>
+                            <input
+                              type="text"
+                              required
+                              value={addrPostalCode}
+                              onChange={(e) => setAddrPostalCode(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                            />
+                          </div>
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={addrIsDefault}
+                            onChange={(e) => setAddrIsDefault(e.target.checked)}
+                          />
+                          <span>Set as default delivery address</span>
+                        </label>
+                        <div className="flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={savingAddress}
+                            className="px-5 py-2 text-xs font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer disabled:opacity-60"
+                          >
+                            {savingAddress ? 'Saving...' : editingAddressId ? 'Update Address' : 'Save Address'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {overview.addresses.length === 0 ? (
+                      <div className="p-8 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl">
+                        <p className="text-sm text-[#6B6862]">No delivery addresses saved yet.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {overview.addresses.map((addr) => (
+                          <div
+                            key={addr.id}
+                            className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#24242B]">
+                                  {addr.label}
+                                </span>
+                                {addr.isDefault && (
+                                  <span className="text-[11px] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                                    Default
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {!addr.isDefault && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetDefaultAddress(addr)}
+                                    className="text-xs text-[#57544F] hover:text-[#141413] cursor-pointer"
+                                  >
+                                    Make Default
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openEditAddressForm(addr)}
+                                  className="p-1.5 rounded hover:bg-[#EFECE6] dark:hover:bg-[#222228] cursor-pointer"
+                                  aria-label="Edit address"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAddress(addr.id)}
+                                  className="p-1.5 rounded text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer"
+                                  aria-label="Delete address"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE]">
+                              {addr.fullName} · <span className="font-mono-tabular text-xs">{addr.phone}</span>
+                            </div>
+                            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                              {addr.line1}
+                              {addr.line2 ? `, ${addr.line2}` : ''}, {addr.city}, {addr.state} — {addr.postalCode}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* CHANGE LANGUAGE SUB-VIEW */}
+                {activeSection === 'language' && (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {t.menuChangeLanguage}
+                      </h2>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        Select your preferred language for My Account and mobile navigation.
+                      </p>
+                    </div>
+                    <div className="space-y-2.5">
+                      {LANGUAGE_OPTIONS.map((opt) => {
+                        const selected = language === opt.code;
+                        return (
+                          <button
+                            key={opt.code}
+                            type="button"
+                            disabled={savingPrefs}
+                            onClick={() => handleUpdatePreferences({ preferredLanguage: opt.code })}
+                            className={`w-full p-4 rounded-xl border text-left flex items-center justify-between transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#8C1D2F] bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15'
+                                : 'border-[#E8E4DC] dark:border-[#27272C] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D22]'
+                            }`}
+                          >
+                            <div>
+                              <div className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                {opt.nativeLabel} <span className="text-xs font-normal text-[#6B6862]">({opt.label})</span>
+                              </div>
+                              <div className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">{opt.note}</div>
+                            </div>
+                            {selected && (
+                              <span className="w-6 h-6 rounded-full bg-[#8C1D2F] text-white flex items-center justify-center">
+                                <Check className="w-3.5 h-3.5" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* CUSTOMER CARE SUB-VIEW */}
+                {activeSection === 'care' && (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {t.menuCustomerCare}
+                      </h2>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        Direct assistance for orders, custom measurements, alterations, and returns.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <a
+                        href={`mailto:${settings.supportEmail}`}
+                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                          <Mail className="w-4 h-4" />
+                          <span>Email Atelier Concierge</span>
+                        </div>
+                        <div className="text-sm font-medium">{settings.supportEmail}</div>
+                        <div className="text-xs text-[#6B6862]">Replies within 24 business hours</div>
+                      </a>
+
+                      <a
+                        href={`tel:${settings.supportPhone.replace(/\s+/g, '')}`}
+                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                          <Phone className="w-4 h-4" />
+                          <span>Call Client Support</span>
+                        </div>
+                        <div className="text-sm font-medium font-mono-tabular">{settings.supportPhone}</div>
+                        <div className="text-xs text-[#6B6862]">Mon – Sat · 10:00 AM to 7:00 PM IST</div>
+                      </a>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-semibold">Need help with an existing order?</div>
+                        <div className="text-xs text-[#6B6862]">
+                          Submit custom measurements, request a cancellation, or initiate a return directly from My Orders.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/orders')}
+                        className="px-4 py-2 text-xs font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
+                      >
+                        Go to My Orders
+                      </button>
+                    </div>
+
+                    {/* Customer Support Ticket Submission & History */}
+                    <form
+                      onSubmit={handleSubmitSupportTicket}
+                      className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3 text-xs"
+                    >
+                      <div className="text-sm font-semibold">Submit Support Ticket or Cancellation Request</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-medium mb-1">Category</label>
+                          <select
+                            value={ticketCategory}
+                            onChange={(e) => setTicketCategory(e.target.value as SupportTicketCategory)}
+                            className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          >
+                            <option value="query">Order / Sizing Query</option>
+                            <option value="cancellation">Cancel Undelivered Order</option>
+                            <option value="return_help">Return / Exchange Help</option>
+                            <option value="complaint">Complaint / Escalation</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-medium mb-1">Order Number (Optional)</label>
+                          <input
+                            type="text"
+                            value={ticketOrderNumber}
+                            onChange={(e) => setTicketOrderNumber(e.target.value)}
+                            placeholder="e.g. ZK-2026-123456"
+                            className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Subject *</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          value={ticketSubject}
+                          onChange={(e) => setTicketSubject(e.target.value)}
+                          placeholder="Brief topic of your inquiry"
+                          className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Details *</label>
+                        <textarea
+                          rows={3}
+                          required
+                          minLength={5}
+                          value={ticketMessage}
+                          onChange={(e) => setTicketMessage(e.target.value)}
+                          placeholder="Describe how our support specialists can help..."
+                          className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={submittingTicket}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#8C1D2F] text-white rounded-lg cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{submittingTicket ? 'Sending...' : 'Submit Ticket'}</span>
+                        </button>
+                      </div>
+                    </form>
+
+                    {supportTickets.length > 0 && (
+                      <div className="space-y-2.5 text-xs">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-[#6B6862]">
+                          Your Recent Support Tickets ({supportTickets.length})
+                        </div>
+                        {supportTickets.map((st) => (
+                          <div
+                            key={st.id}
+                            className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-tabular font-semibold">
+                                {st.ticketNumber} · {st.status}
+                              </span>
+                              <span className="text-[11px] text-[#6B6862]">{formatDate(st.createdAt)}</span>
+                            </div>
+                            <div className="font-medium">{st.subject}</div>
+                            <p className="text-[#6B6862]">{st.message}</p>
+                            {st.staffReply && (
+                              <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+                                <strong className="text-[#15803D]">Reply:</strong> {st.staffReply}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* ACCOUNT SETTINGS SUB-VIEW */}
+                {activeSection === 'settings' && prefs && (
+                  <div className="space-y-6">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {t.menuAccountSettings}
+                      </h2>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        Manage your preferred online payment mode and account password.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <label className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Preferred Payment Method
+                      </label>
+                      <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-5 gap-2.5">
+                        {(
+                          [
+                            { id: 'upi', label: 'UPI' },
+                            { id: 'card', label: 'Card' },
+                            { id: 'netbanking', label: 'NetBanking' },
+                            { id: 'wallet', label: 'Wallet' },
+                            { id: 'cod', label: 'Cash on Delivery' },
+                          ] as Array<{ id: PreferredPaymentMethod; label: string }>
+                        ).map((pm) => {
+                          const selected = prefs.preferredPaymentMethod === pm.id;
+                          return (
+                            <button
+                              key={pm.id}
+                              type="button"
+                              disabled={savingPrefs}
+                              onClick={() =>
+                                handleUpdatePreferences({ preferredPaymentMethod: pm.id })
+                              }
+                              className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'border-[#8C1D2F] bg-[#8C1D2F] text-white'
+                                  : 'border-[#E8E4DC] dark:border-[#27272C] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D22]'
+                              }`}
+                            >
+                              {pm.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={handleUpdatePassword}
+                      className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3"
+                    >
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        <Lock className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                        <span>Update Account Password</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          type="password"
+                          required
+                          placeholder="Current Password"
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          className="px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          placeholder="New Password (min 6)"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          placeholder="Confirm New Password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          className="px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingPassword}
+                        className="px-4 py-2 text-xs font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer disabled:opacity-60"
+                      >
+                        {savingPassword ? 'Updating...' : 'Change Password'}
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* NOTIFICATIONS SUB-VIEW */}
+                {activeSection === 'notifications' && overview && prefs && (
+                  <div className="space-y-5">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {t.menuNotifications}
+                      </h2>
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        Control order alerts and review your recent ZENZE notifications.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      <label className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="text-sm font-medium">Order, Stitching & Delivery Updates</div>
+                          <div className="text-xs text-[#6B6862]">
+                            Payment receipts, measurement reminders, and dispatch alerts.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={prefs.notifyOrderUpdates}
+                          disabled={savingPrefs}
+                          onChange={(e) =>
+                            handleUpdatePreferences({ notifyOrderUpdates: e.target.checked })
+                          }
+                          className="w-4 h-4 accent-[#8C1D2F]"
+                        />
+                      </label>
+
+                      <label className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="text-sm font-medium">Promotional Offers & New Arrivals</div>
+                          <div className="text-xs text-[#6B6862]">
+                            Festival deals, Grand Sale drops, and newly added coupons.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={prefs.notifyPromotions}
+                          disabled={savingPrefs}
+                          onChange={(e) =>
+                            handleUpdatePreferences({ notifyPromotions: e.target.checked })
+                          }
+                          className="w-4 h-4 accent-[#8C1D2F]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B6862]">
+                        Recent Account Notifications
+                      </h3>
+                      {overview.notifications.length === 0 ? (
+                        <div className="p-6 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl text-xs text-[#6B6862]">
+                          No order notifications yet. Alerts for your orders and bespoke measurements will appear here.
+                        </div>
+                      ) : (
+                        overview.notifications.map((n) => (
+                          <div
+                            key={n.id}
+                            className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-1"
+                          >
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                                {n.orderNumber ? `Order ${n.orderNumber}` : 'ZENZE Update'}
+                              </span>
+                              <span className="text-[#6B6862]">{formatDate(n.createdAt)}</span>
+                            </div>
+                            <p className="text-xs text-[#141413] dark:text-[#F5F3EE]">{n.messageBody}</p>
+                            {n.measurementLink && (
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/measurements/${n.orderNumber}`)}
+                                className="text-xs font-semibold text-[#8C1D2F] hover:underline cursor-pointer"
+                              >
+                                Open Measurement Form →
+                              </button>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* PRIVACY POLICY SUB-VIEW */}
+                {activeSection === 'privacy' && (
+                  <div className="space-y-3 text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                    <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      {t.menuPrivacyPolicy}
+                    </h2>
+                    <p>
+                      ZENZE respects your privacy and collects only the details required to fulfill Ready-to-Ship orders, craft Custom-Stitched garments, and support your deliveries.
+                    </p>
+                    <p>
+                      <strong>1. Account & Contact Information:</strong> Your name, mobile number, email address, and saved delivery addresses are stored securely and are only visible to you and authorized ZENZE order administrators.
+                    </p>
+                    <p>
+                      <strong>2. Custom Measurements:</strong> Body measurements submitted for bespoke outfits are used strictly by our tailoring team to craft your commissioned garment.
+                    </p>
+                    <p>
+                      <strong>3. Payment Security:</strong> Online payments are verified server-side. ZENZE does not store full card numbers or UPI PINs on our servers.
+                    </p>
+                  </div>
+                )}
+
+                {/* TERMS & CONDITIONS SUB-VIEW */}
+                {activeSection === 'terms' && (
+                  <div className="space-y-3 text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                    <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      {t.menuTermsConditions}
+                    </h2>
+                    <p>
+                      <strong>1. Ready-to-Ship & Custom Stitching:</strong> Ready-to-Ship dresses dispatch within published timelines. Custom-Stitched pieces require advance payment ({settings.defaultAdvancePercentage}% default) and accurate measurement submission.
+                    </p>
+                    <p>
+                      <strong>2. Remaining Balance:</strong> {settings.remainingBalancePolicy}
+                    </p>
+                    <p>
+                      <strong>3. Cancellations & Returns:</strong> Orders may be cancelled directly from My Orders prior to dispatch. Ready-to-Ship pieces qualify for exchange/refund requests as noted on each product page.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // MY ORDERS VIEW
+  return (
+    <div className="max-w-5xl 2xl:max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-5 sm:pb-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
+        <div className="min-w-0">
+          <h1 className="font-display text-[clamp(1.6rem,3.5vw,2rem)] leading-[1.15] font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            {t.menuMyOrders}
+          </h1>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-1">
+            Track order status, submit custom measurements, cancel pre-dispatch orders, or request returns.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/account')}
+          className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>{t.myAccount}</span>
+        </button>
+      </div>
+
+      {loadingOrders ? (
+        <p className="text-sm text-[#6B6862]">Loading your orders...</p>
+      ) : orders.length === 0 ? (
+        <div className="py-16 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A]">
+          <p className="text-sm text-[#6B6862] mb-4">You haven't placed any orders yet.</p>
+          <button
+            type="button"
+            onClick={() => navigate('/shop')}
+            className="min-h-[42px] px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+          >
+            Start Shopping
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {orders.map((order) => {
+            const canCancel = !['Cancelled', 'Shipped', 'Out for Delivery', 'Delivered'].includes(
+              order.order_status
+            );
+            return (
+              <div
+                key={order.id}
+                className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                  <div className="min-w-0">
+                    <div className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
+                      Order{' '}
+                      <span className="font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        {order.order_number}
+                      </span>{' '}
+                      · {formatDate(order.created_at)}
+                    </div>
+                    <div className="text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E] mt-0.5">
+                      Status: {order.order_status}
+                      {order.delivered_at && order.order_status === 'Delivered' && (
+                        <span className="ml-2 text-xs font-normal text-[#6B6862] dark:text-[#A39F97]">
+                          · Delivered on {formatDate(order.delivered_at)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-left sm:text-right text-xs space-y-0.5">
+                    {order.payments?.[0]?.method === 'cod' && (
+                      <div className="inline-block px-2 py-0.5 mb-0.5 rounded bg-[#FAF9F7] dark:bg-[#1E1E24] border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Cash on Delivery (₹0 Fee)
+                      </div>
+                    )}
+                    <div className="font-mono-tabular">
+                      Total: <strong>{formatINR(order.total_amount)}</strong> · Paid:{' '}
+                      <strong>{formatINR(order.amount_paid)}</strong>
+                    </div>
+                    {order.remaining_balance > 0 && (
+                      <div className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
+                        {order.payments?.[0]?.method === 'cod' ? 'Pay on Delivery' : 'Remaining Balance'}:{' '}
+                        <strong>{formatINR(order.remaining_balance)}</strong>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {order.items.map((item) => {
+                    const elig = order.returnEligibilityByItemId?.[item.id];
+                    const itemReturnReq = order.returnRequests?.find((r) =>
+                      r.items.some((ri) => ri.orderItemId === item.id)
+                    );
+                    return (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-lg border border-[#E8E4DC]/80 dark:border-[#27272C]/80 bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/50 space-y-2.5"
+                      >
+                        <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-3 sm:gap-4">
+                          <div className="w-20 h-24 min-[380px]:w-16 min-[380px]:h-20 rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
+                            <SmartImage
+                              src={item.color_image_url}
+                              alt={item.product_name}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="flex-1 w-full min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-semibold line-clamp-2 break-words">{item.product_name}</p>
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#C5C0B8] shrink-0">
+                                {item.product_type === 'custom_stitching' ? 'Custom Stitching' : 'Ready-to-Ship'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                              Colour: <strong>{item.color_name}</strong> · Size:{' '}
+                              <strong>{item.size_code}</strong> · Qty:{' '}
+                              <strong className="font-mono-tabular">{item.quantity}</strong>
+                            </p>
+                            {order.order_status === 'Delivered' && elig?.deliveredAt && (
+                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-medium ${
+                                    elig.hasActiveRequest
+                                      ? 'bg-[#DBEAFE] text-[#1E40AF] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                                      : elig.withinStandardWindow
+                                        ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                        : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#24242B] dark:text-[#9CA3AF]'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  <span>
+                                    {elig.hasActiveRequest
+                                      ? `Active Request: ${elig.activeReturnNumber}`
+                                      : formatRemainingWindow(elig.remainingMs)}
+                                  </span>
+                                </span>
+                                {elig.returnDeadlineAt && (
+                                  <span className="text-[#6B6862] dark:text-[#A39F97]">
+                                    3-Day Deadline: {formatDate(elig.returnDeadlineAt)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="w-full min-[380px]:w-auto flex flex-row min-[380px]:flex-col items-center min-[380px]:items-end justify-between gap-2 shrink-0 pt-1 min-[380px]:pt-0">
+                            <div className="text-sm font-mono-tabular font-semibold">
+                              {formatINR(item.unit_price * item.quantity)}
+                            </div>
+
+                            {order.order_status === 'Delivered' && elig && (
+                              <div className="flex flex-col items-end gap-1.5">
+                                {elig.hasActiveRequest && itemReturnReq ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedReturnIds((prev) => ({
+                                        ...prev,
+                                        [itemReturnReq.id]: !prev[itemReturnReq.id],
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Track {itemReturnReq.returnNumber}</span>
+                                  </button>
+                                ) : elig.canSubmitStandardReturn ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setActiveReturnModal({
+                                        orderNumber: order.order_number,
+                                        orderCreatedAt: order.created_at,
+                                        item,
+                                        eligibility: elig,
+                                        forceStatutoryMode: false,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-md cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Return / Exchange</span>
+                                  </button>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled
+                                      className="px-3 py-1.5 text-[11px] font-medium rounded-md border border-[#E8E4DC] dark:border-[#27272C] text-[#9A958D] cursor-not-allowed"
+                                    >
+                                      Return Window Closed
+                                    </button>
+                                    {elig.canSubmitStatutoryComplaint && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setActiveReturnModal({
+                                            orderNumber: order.order_number,
+                                            orderCreatedAt: order.created_at,
+                                            item,
+                                            eligibility: elig,
+                                            forceStatutoryMode: true,
+                                          })
+                                        }
+                                        className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                                      >
+                                        Report Damaged / Wrong / Defective Item
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Return & Exchange Tracking Cards */}
+                {order.returnRequests && order.returnRequests.length > 0 && (
+                  <div className="space-y-3 pt-1">
+                    {order.returnRequests.map((rr) => {
+                      const isExpanded = expandedReturnIds[rr.id] ?? true;
+                      const steps =
+                        rr.requestType === 'exchange'
+                          ? [
+                              'Return Requested',
+                              'Admin Review',
+                              'Return Approved',
+                              'Pickup Assigned',
+                              'Pickup Scheduled',
+                              'Driver On The Way',
+                              'Dress Collected',
+                              'Received at Inspection Location',
+                              'Exchange Processing',
+                              'Exchange Shipped',
+                              'Exchange Delivered',
+                            ]
+                          : [
+                              'Return Requested',
+                              'Admin Review',
+                              'Return Approved',
+                              'Pickup Assigned',
+                              'Pickup Scheduled',
+                              'Driver On The Way',
+                              'Dress Collected',
+                              'Received at Inspection Location',
+                              'Quality Inspection',
+                              'Refund Processing',
+                              'Refund Completed',
+                            ];
+                      const normalizedStatus = CANONICAL_RETURN_STEP_MAP[rr.status] || rr.status;
+                      const currentStepIdx = steps.indexOf(normalizedStatus);
+                      const isRejectedStatus =
+                        rr.status === 'Rejected' || rr.status === 'Return Rejected';
+                      const slaBanner =
+                        !isRejectedStatus && rr.status !== 'Refund Completed'
+                          ? formatCustomerSla(rr.refundDeadlineAt, nowMs)
+                          : null;
+
+                      return (
+                        <div
+                          key={rr.id}
+                          className="p-4 rounded-xl border border-[#D8D1C5] dark:border-[#303038] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono-tabular text-xs font-bold text-[#141413] dark:text-[#F5F3EE]">
+                                {rr.returnNumber}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${getReturnStatusPillClass(
+                                  rr.status
+                                )}`}
+                              >
+                                {rr.status}
+                              </span>
+                              <span className="text-[11px] px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#C5C0B8]">
+                                {rr.requestType === 'exchange' ? 'Exchange' : 'Return'}
+                              </span>
+                              {rr.isStatutoryException && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E]">
+                                  Statutory Consumer Review
+                                </span>
+                              )}
+                              {slaBanner && (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded ${
+                                    slaBanner.overdue
+                                      ? 'bg-[#FEE2E2] text-[#991B1B]'
+                                      : 'bg-[#FEF3C7] text-[#92400E]'
+                                  }`}
+                                >
+                                  <Timer className="w-3 h-3" />
+                                  <span>{slaBanner.text}</span>
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedReturnIds((prev) => ({ ...prev, [rr.id]: !isExpanded }))
+                              }
+                              className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                            >
+                              {isExpanded ? 'Hide Tracking' : 'View Tracking'}
+                            </button>
+                          </div>
+
+                          <div className="text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                            <strong>Reason:</strong> {rr.reasonLabel} · Submitted {formatDate(rr.createdAt)}
+                            {rr.pickupDeadlineAt && !isRejectedStatus && (
+                              <span className="ml-2 text-[#8C1D2F] dark:text-[#E06D7E]">
+                                · 2-Day Pickup Due: {formatDate(rr.pickupDeadlineAt)}
+                              </span>
+                            )}
+                          </div>
+
+                          {(rr.rejectionReason || rr.refundRejectionReason) && isRejectedStatus && (
+                            <div className="p-2.5 rounded-lg bg-[#FEE2E2]/80 dark:bg-[#451A1A] text-xs text-[#991B1B] dark:text-[#FCA5A5]">
+                              <strong>Rejection Explanation:</strong>{' '}
+                              {rr.refundRejectionReason || rr.rejectionReason}
+                            </div>
+                          )}
+
+                          {rr.customerComment && (
+                            <div className="p-2.5 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] text-xs">
+                              <strong>Atelier Admin Update:</strong> {rr.customerComment}
+                            </div>
+                          )}
+
+                          {isExpanded && (
+                            <div className="space-y-3 pt-1">
+                              {/* Lifecycle Stepper */}
+                              {!isRejectedStatus && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {steps.map((st, idx) => {
+                                    const completed = currentStepIdx >= idx;
+                                    return (
+                                      <span
+                                        key={st}
+                                        className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                                          completed
+                                            ? 'border-[#8C1D2F] bg-[#8C1D2F] text-white'
+                                            : 'border-[#E8E4DC] dark:border-[#27272C] text-[#9A958D]'
+                                        }`}
+                                      >
+                                        {idx + 1}. {st}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* Pickup, Refund Calculation, Refund & Exchange Details */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                                {rr.pickup && rr.pickup.pickupStatus !== 'not_scheduled' && (
+                                  <div className="p-3 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
+                                    <div className="font-semibold flex items-center gap-1.5 text-[#141413] dark:text-[#F5F3EE]">
+                                      <Truck className="w-3.5 h-3.5 text-[#8C1D2F]" />
+                                      <span>Reverse Pickup Details</span>
+                                    </div>
+                                    <div className="text-[#6B6862] dark:text-[#A39F97]">
+                                      Status:{' '}
+                                      <strong className="capitalize">
+                                        {rr.pickup.pickupStatus.replace(/_/g, ' ')}
+                                      </strong>
+                                    </div>
+                                    {rr.pickup.assignedStaffName && (
+                                      <div>
+                                        Driver: <strong>{rr.pickup.assignedStaffName}</strong>
+                                      </div>
+                                    )}
+                                    {rr.pickup.pickupDate && (
+                                      <div>
+                                        Scheduled: {rr.pickup.pickupDate}{' '}
+                                        {rr.pickup.pickupSlot ? `(${rr.pickup.pickupSlot})` : ''}
+                                      </div>
+                                    )}
+                                    {rr.pickup.collectedDate && (
+                                      <div className="text-[#15803D] dark:text-[#86EFAC] font-medium">
+                                        Collected on {rr.pickup.collectedDate}{' '}
+                                        {rr.pickup.collectedTime ? `at ${rr.pickup.collectedTime}` : ''}
+                                      </div>
+                                    )}
+                                    {rr.pickup.confirmationPhotoUrl && (
+                                      <a
+                                        href={rr.pickup.confirmationPhotoUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline"
+                                      >
+                                        <Camera className="w-3 h-3" />
+                                        <span>View Driver Collection Photo</span>
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+
+                                {rr.refundCalculation && rr.requestType === 'return' && (
+                                  <div className="p-3 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Refund Breakdown
+                                    </div>
+                                    <div>
+                                      Customer Paid:{' '}
+                                      <strong className="font-mono-tabular">
+                                        {formatINR(rr.refundCalculation.customerPaidAmount)}
+                                      </strong>
+                                    </div>
+                                    <div>
+                                      Disclosed Deductions:{' '}
+                                      <strong className="font-mono-tabular text-[#D97706]">
+                                        -{formatINR(rr.refundCalculation.applicableDeductions)}
+                                      </strong>
+                                    </div>
+                                    <div>
+                                      Final Refund Amount:{' '}
+                                      <strong className="font-mono-tabular text-[#15803D]">
+                                        {formatINR(rr.refundCalculation.finalRefundAmount)}
+                                      </strong>
+                                    </div>
+                                    {(rr.refundCalculation.deductionReason || rr.refundCalculation.policyNotice) && (
+                                      <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] pt-1">
+                                        {rr.refundCalculation.deductionReason || rr.refundCalculation.policyNotice}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {rr.refund && (
+                                  <div className="p-3 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Refund Payment Status
+                                    </div>
+                                    <div>
+                                      Amount:{' '}
+                                      <strong className="font-mono-tabular">
+                                        {formatINR(rr.refund.amount)}
+                                      </strong>{' '}
+                                      · Status: <strong className="capitalize">{rr.refund.status}</strong>
+                                    </div>
+                                    <div className="text-[#6B6862] dark:text-[#A39F97] capitalize">
+                                      Mode: {rr.refund.refundMode.replace(/_/g, ' ')}
+                                    </div>
+                                    {rr.refund.transactionReference && (
+                                      <div className="font-mono-tabular text-[11px]">
+                                        Ref / UTR ID: <strong>{rr.refund.transactionReference}</strong>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {rr.exchange && (
+                                  <div className="p-3 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Exchange Replacement
+                                    </div>
+                                    <div>
+                                      {rr.exchange.replacementColorName} · Size{' '}
+                                      <strong>{rr.exchange.replacementSizeCode}</strong>
+                                    </div>
+                                    <div className="text-[#6B6862] dark:text-[#A39F97] capitalize">
+                                      Status: {rr.exchange.status.replace(/_/g, ' ')}
+                                    </div>
+                                    {(rr.exchange.courierName || rr.exchange.trackingNumber) && (
+                                      <div className="font-mono-tabular text-[11px]">
+                                        {rr.exchange.courierName}{' '}
+                                        {rr.exchange.trackingNumber
+                                          ? `· Tracking: ${rr.exchange.trackingNumber}`
+                                          : ''}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Proof Photos */}
+                              {rr.images.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {rr.images.map((im) => (
+                                    <a
+                                      key={im.id}
+                                      href={im.imageUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="w-12 h-14 rounded overflow-hidden border border-[#E8E4DC] dark:border-[#27272C]"
+                                    >
+                                      <SmartImage
+                                        src={im.imageUrl}
+                                        alt="Return proof"
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Public Status History */}
+                              {rr.history.length > 0 && (
+                                <div className="space-y-1.5 border-t border-[#E8E4DC]/70 dark:border-[#27272C]/70 pt-2">
+                                  <div className="text-[11px] font-semibold text-[#6B6862]">
+                                    Timeline Updates
+                                  </div>
+                                  <ul className="space-y-1 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                                    {rr.history.map((h) => (
+                                      <li key={h.id} className="flex flex-wrap justify-between gap-2">
+                                        <span>
+                                          <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                                            {h.status}:
+                                          </strong>{' '}
+                                          {h.note}
+                                        </span>
+                                        <span className="font-mono-tabular text-[10px] text-[#9A958D]">
+                                          {formatDate(h.createdAt)}
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  {order.product_type_summary !== 'ready_to_ship' && order.order_status !== 'Cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/measurements/${order.order_number}`)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+                    >
+                      <Ruler className="w-3.5 h-3.5" />
+                      <span>
+                        {order.measurements[0]?.status === 'submitted'
+                          ? 'View / Update Measurements'
+                          : 'Submit Measurements'}
+                      </span>
+                    </button>
+                  )}
+
+                  {order.notifications[0]?.manualWhatsAppUrl && (
+                    <a
+                      href={order.notifications[0].manualWhatsAppUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md"
+                    >
+                      <span>WhatsApp Link</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+
+                  {order.remaining_balance > 0 &&
+                    order.payment_status === 'advance_paid' &&
+                    order.order_status !== 'Cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => handlePayBalance(order.order_number)}
+                        className="px-4 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md cursor-pointer"
+                      >
+                        Pay Remaining Balance ({formatINR(order.remaining_balance)})
+                      </button>
+                    )}
+
+                  {canCancel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRefundConfirmOrder(null);
+                        setCancelConfirmOrder(
+                          cancelConfirmOrder === order.order_number ? null : order.order_number
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] border border-[#DC2626]/30 rounded-md hover:bg-[#DC2626]/10 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Cancel Order</span>
+                    </button>
+                  )}
+
+                  {order.amount_paid > 0 &&
+                    order.order_status !== 'Cancelled' &&
+                    order.order_status !== 'Delivered' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelConfirmOrder(null);
+                          setRefundConfirmOrder(
+                            refundConfirmOrder === order.order_number ? null : order.order_number
+                          );
+                        }}
+                        className="px-3 py-2 text-xs text-[#6B6862] hover:text-[#DC2626] cursor-pointer"
+                      >
+                        Request Pre-Delivery Refund
+                      </button>
+                    )}
+                </div>
+
+                {cancelConfirmOrder === order.order_number && (
+                  <div className="p-3.5 rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 space-y-2.5">
+                    <div className="text-xs font-semibold text-[#DC2626]">
+                      Confirm Order Cancellation ({order.order_number})
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Optional reason for cancellation..."
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCancelOrder(order.order_number)}
+                        className="px-3.5 py-1.5 text-xs font-semibold bg-[#DC2626] text-white rounded-md cursor-pointer"
+                      >
+                        Confirm Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCancelConfirmOrder(null)}
+                        className="px-3 py-1.5 text-xs border border-[#E8E4DC] rounded-md cursor-pointer"
+                      >
+                        Keep Order
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {refundConfirmOrder === order.order_number && (
+                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
+                    <div className="text-xs font-semibold">
+                      Submit Pre-Delivery Refund Request ({order.order_number})
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Reason for refund..."
+                      value={refundReason}
+                      onChange={(e) => setRefundReason(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleRefundRequest(order.order_number)}
+                        className="px-3.5 py-1.5 text-xs font-semibold bg-[#8C1D2F] text-white rounded-md cursor-pointer"
+                      >
+                        Submit Request
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRefundConfirmOrder(null)}
+                        className="px-3 py-1.5 text-xs border border-[#E8E4DC] rounded-md cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {activeReturnModal && customerToken && (
+        <CustomerReturnModal
+          orderNumber={activeReturnModal.orderNumber}
+          orderCreatedAt={activeReturnModal.orderCreatedAt}
+          item={activeReturnModal.item}
+          eligibility={activeReturnModal.eligibility}
+          customerToken={customerToken}
+          forceStatutoryMode={activeReturnModal.forceStatutoryMode}
+          onClose={() => setActiveReturnModal(null)}
+          onSubmitted={() => {
+            setActiveReturnModal(null);
+            loadOrders();
+          }}
+        />
+      )}
+    </div>
+  );
+}

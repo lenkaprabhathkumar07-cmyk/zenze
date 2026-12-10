@@ -1,0 +1,26 @@
+{
+  "name": "ZENZE",
+  "short_name": "ZENZE",
+  "description": "ZENZE Atelier — Your Vision, Our Creation. Luxury Ready-to-Ship and Custom-Stitched Fashion Platform.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F7",
+  "theme_color": "#141413",
+  "icons": [
+    {
+      "src": "/brand/favicon-64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/zenze-submark-black.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

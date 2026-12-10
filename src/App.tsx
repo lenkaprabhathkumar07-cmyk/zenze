@@ -1,0 +1,145 @@
+import React, { useCallback } from 'react';
+import { CinematicSplashIntro } from './components/CinematicSplashIntro';
+import { CustomerAuthModal } from './components/CustomerAuthModal';
+import { CustomerFooter } from './components/CustomerFooter';
+import { CustomerHeader } from './components/CustomerHeader';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { StoreProvider, useStore } from './context/StoreContext';
+import { AdminPanel } from './pages/admin/AdminPanel';
+import { AboutPage } from './pages/AboutPage';
+import { CartCheckoutPage } from './pages/CartCheckoutPage';
+import { ContactPage } from './pages/ContactPage';
+import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
+import { CustomerPortalPage } from './pages/CustomerPortalPage';
+import { DriverPickupDashboard } from './pages/DriverPickupDashboard';
+import { MeasurementFormPage } from './pages/MeasurementFormPage';
+import { MensFashionPage } from './pages/MensFashionPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
+import { ShopPage } from './pages/ShopPage';
+import { StaffPortal } from './pages/StaffPortal';
+import { StitchMyDressPage } from './pages/StitchMyDressPage';
+import { StyleSelectionPage } from './pages/StyleSelectionPage';
+import { WomensFashionLandingPage } from './pages/WomensFashionLandingPage';
+import { WomensInstantPage } from './pages/WomensInstantPage';
+
+function ToastBanner({ toast }: { toast: string | null }) {
+  if (!toast) return null;
+  return (
+    <div className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 px-4 py-2.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-medium shadow-lg break-words">
+      {toast}
+    </div>
+  );
+}
+
+function RouterView() {
+  const { route, toast, introCompleted, completeIntro, customerUser, customerToken, navigate } = useStore();
+  const path = route.split('?')[0] || '/';
+
+  const handleIntroComplete = useCallback(() => {
+    completeIntro();
+    if (path === '/' || path === '/customer' || path === '/style-select') {
+      if (customerUser && customerToken) {
+        navigate('/style-select');
+      } else {
+        navigate('/customer');
+      }
+    }
+  }, [completeIntro, customerToken, customerUser, navigate, path]);
+
+  // Separate Admin Portal (/admin) — never linked from customer navigation
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    return (
+      <>
+        <AdminPanel />
+        <ToastBanner toast={toast} />
+      </>
+    );
+  }
+
+  // Separate Employee / Staff Portal (/staff) — never linked from customer navigation
+  if (path === '/staff' || path.startsWith('/staff/')) {
+    return (
+      <>
+        <StaffPortal />
+        <ToastBanner toast={toast} />
+      </>
+    );
+  }
+
+  // Separate Delivery Person Portal (/driver) — never linked from customer navigation
+  if (path === '/driver' || path.startsWith('/driver/')) {
+    return (
+      <>
+        <DriverPickupDashboard />
+        <ToastBanner toast={toast} />
+      </>
+    );
+  }
+
+  // Dedicated measurement intake links bypass intro overlay
+  if (!introCompleted && !path.startsWith('/measurements/')) {
+    return <CinematicSplashIntro onComplete={handleIntroComplete} />;
+  }
+
+  let content: React.ReactNode = <StyleSelectionPage />;
+  if (path === '/style-select') {
+    content = <StyleSelectionPage />;
+  } else if (path === '/mens') {
+    content = <MensFashionPage />;
+  } else if (path === '/womens') {
+    content = <WomensFashionLandingPage />;
+  } else if (path === '/womens/instant') {
+    content = <WomensInstantPage />;
+  } else if (path === '/womens/stitch') {
+    content = <StitchMyDressPage />;
+  } else if (path === '/about') {
+    content = <AboutPage />;
+  } else if (path === '/contact') {
+    content = <ContactPage />;
+  } else if (path === '/shop') {
+    content = <ShopPage mode="shop" />;
+  } else if (path === '/explore' || path === '/categories') {
+    content = <ShopPage mode="explore" />;
+  } else if (path === '/new-in' || path === '/new-arrivals') {
+    content = <ShopPage mode="new_in" />;
+  } else if (path.startsWith('/product/')) {
+    const slug = decodeURIComponent(path.slice('/product/'.length));
+    content = <ProductDetailPage slug={slug} />;
+  } else if (path === '/cart' || path === '/checkout') {
+    content = <CartCheckoutPage />;
+  } else if (path === '/wishlist') {
+    content = <CustomerAccountOrdersPage view="wishlist" />;
+  } else if (path === '/orders') {
+    content = <CustomerAccountOrdersPage view="orders" />;
+  } else if (path === '/account') {
+    content = <CustomerAccountOrdersPage view="account" />;
+  } else if (path === '/customer' || path.startsWith('/customer/')) {
+    content = <CustomerPortalPage />;
+  } else if (path.startsWith('/measurements/')) {
+    const orderNumber = decodeURIComponent(path.slice('/measurements/'.length));
+    content = <MeasurementFormPage orderNumber={orderNumber} />;
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0 overflow-x-clip">
+      <CustomerHeader />
+      <main className="flex-1 min-w-0">{content}</main>
+      <CustomerFooter />
+      <MobileBottomNav />
+      <CustomerAuthModal />
+      {toast && (
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 px-4 py-2.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-medium shadow-lg break-words">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <StoreProvider>
+      <RouterView />
+    </StoreProvider>
+  );
+}

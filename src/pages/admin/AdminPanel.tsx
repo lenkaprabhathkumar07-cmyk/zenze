@@ -1,0 +1,562 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bot,
+  Edit3,
+  Gamepad2,
+  LogOut,
+  Menu,
+  Moon,
+  Package,
+  Plus,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
+import { BrandLogo } from '../../components/BrandLogo';
+import { SmartImage } from '../../components/SmartImage';
+import { useStore } from '../../context/StoreContext';
+import { apiRequest } from '../../lib/api';
+import { formatINR } from '../../lib/format';
+import type { Category, Product, UserProfile } from '../../shared/types';
+import { AdminAiAssistant } from './AdminAiAssistant';
+import { AdminProductEditor } from './AdminProductEditor';
+import { AdminSimpleOrders } from './AdminSimpleOrders';
+import { AdminTasksGames } from './AdminTasksGames';
+
+type AdminNavId =
+  | 'ai_assistant'
+  | 'products'
+  | 'add_product'
+  | 'tasks_games'
+  | 'orders';
+
+const NAV_ITEMS: Array<{
+  id: Exclude<AdminNavId, 'add_product'>;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'ai_assistant', label: 'AI Admin Assistant', icon: Bot },
+  { id: 'products', label: 'Products', icon: ShoppingBag },
+  { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
+  { id: 'orders', label: 'Orders', icon: Package },
+];
+
+interface AdminOverviewData {
+  kpis: {
+    totalProducts: number;
+    totalOrders: number;
+    pendingOrders: number;
+    taskCompletedOrders?: number;
+    returnRequests: number;
+  };
+}
+
+export function AdminPanel() {
+  const { adminUser, adminToken, setAdminAuth, theme, toggleTheme, refreshStorefront } = useStore();
+  const [activeNav, setActiveNav] = useState<AdminNavId>('ai_assistant');
+  const [productFilter, setProductFilter] = useState<'all' | 'ready_to_ship' | 'custom_stitching'>('all');
+  const [setupState, setSetupState] = useState<{ requiresSetup: boolean; hasEnvAdmin: boolean } | null>(null);
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [ownerName, setOwnerName] = useState('ZENZE Owner');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [overview, setOverview] = useState<AdminOverviewData | null>(null);
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [adminCategories, setAdminCategories] = useState<Category[]>([]);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean }>('/api/auth/admin/status')
+      .then(setSetupState)
+      .catch(() => setSetupState({ requiresSetup: false, hasEnvAdmin: false }));
+  }, []);
+
+  const loadAdminData = useCallback(async () => {
+    if (!adminToken) return;
+    const [ov, pr, ca] = await Promise.all([
+      apiRequest<AdminOverviewData>('/api/admin/overview', { token: adminToken }),
+      apiRequest<{ products: Product[] }>('/api/admin/products', { token: adminToken }),
+      apiRequest<{ categories: Array<Record<string, unknown>> }>('/api/admin/categories', { token: adminToken }),
+    ]);
+    setOverview(ov);
+    setAdminProducts(pr.products);
+    setAdminCategories(
+      ca.categories.map((c) => ({
+        id: Number(c.id),
+        name: String(c.name),
+        slug: String(c.slug),
+        description: String(c.description),
+        parentSection: c.parent_section as Category['parentSection'],
+        imageUrl: String(c.image_url || ''),
+        displayOrder: Number(c.display_order),
+        isActive: Boolean(c.is_active),
+      }))
+    );
+  }, [adminToken]);
+
+  useEffect(() => {
+    if (adminToken) {
+      loadAdminData().catch(() => {});
+    }
+  }, [adminToken, loadAdminData]);
+
+  const handleAdminAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const endpoint = setupState?.requiresSetup ? '/api/auth/admin/claim' : '/api/auth/admin/login';
+      const body = setupState?.requiresSetup ? { email, password, name: ownerName } : { email, password };
+      const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
+        method: 'POST',
+        body,
+      });
+      setAdminAuth(res.user, res.token);
+      setSetupState({ requiresSetup: false, hasEnvAdmin: Boolean(setupState?.hasEnvAdmin) });
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  if (!adminUser || !adminToken) {
+    return (
+      <div className="min-h-dvh py-6 flex items-center justify-center bg-[#FAF9F7] dark:bg-[#0E0E10] px-4">
+        <div className="w-full max-w-md p-5 sm:p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-6">
+          <div className="space-y-3">
+            <BrandLogo variant="simplified" imgClassName="h-8" />
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                <ShieldCheck className="w-4 h-4" />
+                <span>ZENZE Private Administration</span>
+              </div>
+              <h1 className="font-display text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                {setupState?.requiresSetup ? 'Claim Owner Admin Access' : 'Owner Sign In'}
+              </h1>
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                {setupState?.requiresSetup
+                  ? 'Set your private administrator email and password to lock and initialize the ZENZE Owner Console.'
+                  : 'Restricted to the sole ZENZE owner and administrator.'}
+              </p>
+            </div>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleAdminAuthSubmit} className="space-y-4">
+            {setupState?.requiresSetup && (
+              <div>
+                <label className="block text-xs font-medium mb-1">Owner Display Name</label>
+                <input
+                  type="text"
+                  required
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium mb-1">Admin Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="owner@zenze.fashion"
+                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Admin Password</label>
+              <input
+                type="password"
+                required
+                minLength={setupState?.requiresSetup ? 8 : 1}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={setupState?.requiresSetup ? 'Minimum 8 characters' : 'Enter password'}
+                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {authLoading
+                ? 'Authenticating...'
+                : setupState?.requiresSetup
+                  ? 'Initialize Admin Account'
+                  : 'Enter Admin Panel'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const refreshAll = async () => {
+    await Promise.all([loadAdminData(), refreshStorefront()]);
+  };
+
+  const filteredProducts =
+    productFilter === 'all'
+      ? adminProducts
+      : adminProducts.filter((p) => p.productType === productFilter);
+
+  const activeTitle =
+    activeNav === 'add_product'
+      ? editingProduct
+        ? 'Edit Dress'
+        : 'Upload New Dress'
+      : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'AI Admin Assistant';
+
+  return (
+    <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/50 md:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Clean 4-Module Admin Sidebar */}
+      <aside
+        aria-label="Admin sidebar navigation"
+        className={`fixed inset-y-0 left-0 z-50 h-screen supports-[height:100dvh]:h-dvh w-[min(17rem,85vw)] md:w-64 shrink-0 border-r border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141417] flex flex-col overflow-hidden transform transition-transform md:static md:h-full md:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-16 shrink-0 px-5 border-b border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between">
+          <BrandLogo variant="simplified" imgClassName="h-7" />
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium">Smart Admin</span>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close admin menu"
+              className="md:hidden p-1 rounded hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active =
+              activeNav === item.id || (item.id === 'products' && activeNav === 'add_product');
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveNav(item.id);
+                  setMobileNavOpen(false);
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+                className={`w-full min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
+                  active
+                    ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                    : 'text-[#57544F] dark:text-[#A39F97] hover:bg-[#F2EFE9] dark:hover:bg-[#1E1E24]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="shrink-0 p-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+          <div className="px-2 text-[11px] text-[#6B6862] truncate">{adminUser.email}</div>
+          <button
+            type="button"
+            onClick={() => setAdminAuth(null, null)}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
+        <header className="h-16 shrink-0 sticky top-0 z-20 px-3 sm:px-6 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141417] flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97] min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open admin menu"
+              className="md:hidden min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <span className="truncate">
+              <span className="hidden sm:inline">ZENZE Smart Admin / </span>
+              <strong className="text-[#141413] dark:text-[#F5F3EE]">{activeTitle}</strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveNav('ai_assistant');
+                mainScrollRef.current?.scrollTo({ top: 0 });
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer hover:border-[#8C1D2F]"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#8C1D2F]" />
+              <span>AI Upload</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingProduct(null);
+                setActiveNav('add_product');
+                mainScrollRef.current?.scrollTo({ top: 0 });
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden min-[360px]:inline">Manual Upload</span>
+            </button>
+          </div>
+        </header>
+
+        <main
+          ref={mainScrollRef}
+          aria-label="Admin main content"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain"
+        >
+          <div className="p-4 sm:p-6 lg:p-8 max-w-6xl 2xl:max-w-7xl mx-auto w-full space-y-6">
+            {/* 5 Focused KPI Cards */}
+            {overview && activeNav !== 'add_product' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {[
+                  ['Total Products', overview.kpis.totalProducts],
+                  ['Total Orders', overview.kpis.totalOrders],
+                  ['Pending Orders', overview.kpis.pendingOrders],
+                  ['Task-Completed Orders', overview.kpis.taskCompletedOrders ?? 0],
+                  ['Return Requests', overview.kpis.returnRequests],
+                ].map(([label, val]) => (
+                  <div
+                    key={String(label)}
+                    className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  >
+                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mb-1 truncate">{label}</p>
+                    <p className="text-lg font-semibold font-mono-tabular">{val}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activeNav === 'ai_assistant' && (
+              <AdminAiAssistant token={adminToken} onProductPublished={refreshAll} />
+            )}
+
+            {activeNav === 'products' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold mr-2">
+                      Products Catalog
+                    </h2>
+                    {(['all', 'ready_to_ship', 'custom_stitching'] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setProductFilter(key)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                          productFilter === key
+                            ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                            : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
+                        }`}
+                      >
+                        {key === 'all'
+                          ? `All (${adminProducts.length})`
+                          : key === 'ready_to_ship'
+                            ? 'Ready-to-Ship'
+                            : 'Custom Stitching'}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav('ai_assistant')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] rounded-md cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Upload with AI</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProduct(null);
+                        setActiveNav('add_product');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Dress Manually</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
+                  <table className="w-full min-w-[700px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
+                        <th className="py-2 pr-4">Dress</th>
+                        <th className="py-2 pr-4">Type</th>
+                        <th className="py-2 pr-4">Normal Price</th>
+                        <th className="py-2 pr-4">Task Special</th>
+                        <th className="py-2 pr-4">Status</th>
+                        <th className="py-2 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E8E4DC]/60 dark:divide-[#27272C]/60">
+                      {filteredProducts.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-3 pr-4">
+                            <div className="flex items-center gap-3">
+                              <div className="w-10 h-12 rounded overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
+                                <SmartImage
+                                  src={p.variants[0]?.images[0] || p.primaryImages[0]}
+                                  alt={p.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div>
+                                <div className="font-semibold">{p.name}</div>
+                                <div className="text-[11px] text-[#6B6862]">
+                                  <span className="font-mono-tabular">{p.productCode}</span> · {p.categoryName} · {p.variants.length} shades
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4">
+                            {p.productType === 'custom_stitching'
+                              ? `Custom (${p.advancePercentage}% adv)`
+                              : 'Ready-to-Ship'}
+                          </td>
+                          <td className="py-3 pr-4 font-mono-tabular font-semibold">
+                            {formatINR(p.adminPricing?.sellingPrice || 0)}
+                          </td>
+                          <td className="py-3 pr-4 font-mono-tabular text-[#8C1D2F]">
+                            {p.taskCompletionPrice != null ? formatINR(p.taskCompletionPrice) : '—'}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiRequest(`/api/admin/products/${p.id}`, {
+                                  method: 'PUT',
+                                  token: adminToken,
+                                  body: { isPublished: !p.isPublished },
+                                });
+                                await refreshAll();
+                              }}
+                              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                                p.isPublished
+                                  ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                  : 'bg-[#F3F4F6] text-[#4B5563]'
+                              }`}
+                            >
+                              {p.isPublished ? 'Published' : 'Hidden'}
+                            </button>
+                          </td>
+                          <td className="py-3 text-right space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProduct(p);
+                                setActiveNav('add_product');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8E4DC] dark:border-[#27272C] rounded cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiRequest(`/api/admin/products/${p.id}`, {
+                                  method: 'DELETE',
+                                  token: adminToken,
+                                });
+                                await refreshAll();
+                              }}
+                              className="px-2.5 py-1 text-[#DC2626] cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {activeNav === 'add_product' && (
+              <AdminProductEditor
+                adminToken={adminToken}
+                categories={adminCategories}
+                initialProduct={editingProduct}
+                onSaved={async () => {
+                  await refreshAll();
+                  setEditingProduct(null);
+                  setActiveNav('products');
+                }}
+                onCancel={() => {
+                  setEditingProduct(null);
+                  setActiveNav('products');
+                }}
+              />
+            )}
+
+            {activeNav === 'tasks_games' && (
+              <AdminTasksGames
+                token={adminToken}
+                products={adminProducts}
+                onRefresh={refreshAll}
+              />
+            )}
+
+            {activeNav === 'orders' && (
+              <AdminSimpleOrders token={adminToken} onRefresh={refreshAll} />
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+

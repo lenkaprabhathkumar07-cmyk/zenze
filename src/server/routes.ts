@@ -1,0 +1,8450 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type Express, type Request, type Response } from 'express';
+import { db, UPLOAD_ROOT } from './db.ts';
+import {
+  getAdminSetupState,
+  hashPassword,
+  optionalAuth,
+  requireAdmin,
+  requireAuth,
+  requireDriver,
+  requirePermission,
+  signAuthToken,
+  signPasswordResetToken,
+  verifyMeasurementToken,
+  verifyPassword,
+  verifyPasswordResetToken,
+  type AuthenticatedRequest,
+} from './auth.ts';
+import { hydrateProduct, slugify } from './catalog.ts';
+import {
+  calculateCustomerPriceBreakdown,
+  calculateReturnRefundBreakdown,
+  computeProductCostSummary,
+  DEFAULT_PRICING_STRUCTURE,
+  evaluateCouponDiscount,
+  getAllPricingRules,
+  getTaxRegistrationConfig,
+  saveTaxRegistrationConfig,
+} from './pricing.ts';
+import { hashSignal } from './gameEngine.ts';
+import {
+  buildCustomerTaskSessionResponse,
+  qualifyReferralVisitOrSignup,
+  registerSmartAdminAndTaskRoutes,
+} from './smartRoutes.ts';
+import {
+  addSalaryAdjustment,
+  ALLOWED_JOB_ROLES,
+  ALLOWED_PARCEL_STATUSES,
+  assignParcelToStaff,
+  createBusinessExpense,
+  createOrSyncParcelForOrder,
+  createStaff,
+  createSupplier,
+  generateUniqueProductCode,
+  getCompanyFinancialSummary,
+  getMonthlyEmployeeReports,
+  getParcelDetail,
+  getStaffById,
+  getStaffByUserId,
+  listBusinessAuditLogs,
+  listDeliveryAssignments,
+  listParcels,
+  listSalaryRecords,
+  listStaff,
+  listSuppliers,
+  logBusinessAudit,
+  markBusinessExpensePaid,
+  recalculateAllStaffSalaries,
+  recalculateSalaryRecord,
+  recordSalaryPayment,
+  resetStaffPassword,
+  resolveOrCreateSupplierForProduct,
+  StaffValidationError,
+  updateParcelStatus,
+  updateStaff,
+  updateSupplier,
+} from './business.ts';
+import {
+  ALL_PERMISSION_KEYS,
+  createSupportTicket,
+  getEmployeeMonitoringSummaries,
+  getRoleDisplayName,
+  listRolePermissions,
+  listStaffActivityLogs,
+  listStitchingTasks,
+  listSupportTickets,
+  logStaffActivity,
+  PERMISSION_METADATA,
+  STAFF_PORTAL_ROLE_KEYS,
+  updateRolePermissions,
+  updateStitchingTask,
+  updateSupportTicket,
+} from './rbac.ts';
+import {
+  createGatewayOrder,
+  getRazorpayConfig,
+  verifyRazorpaySignature,
+  verifyWebhookSignature,
+} from './payments.ts';
+import {
+  buildManualWhatsAppUrl,
+  dispatchCustomMeasurementWhatsApp,
+  getWhatsAppConfigStatus,
+} from './whatsapp.ts';
+import {
+  getResendConfigStatus,
+  sendAdminOrderEmailNotification,
+  type AdminEmailEventType,
+} from './email.ts';
+import {
+  buildDynamicHomepageSections,
+  getAllBannersForAdmin,
+  getAllCouponsForAdmin,
+  getAllOffersForAdmin,
+  getBannerById,
+  getCouponById,
+  getLiveBannersForStorefront,
+  getLiveCouponsForStorefront,
+  getOfferById,
+  getPriceCapForOffer,
+  isSafeBannerUrl,
+  parseOfferDateMs,
+  previewOfferProductPrice,
+  validateBannerInput,
+  validateCouponInput,
+  validateOfferInput,
+} from './offers.ts';
+import {
+  computeOrderItemEligibility,
+  generateReturnNumber,
+  getAdminReturnsDashboard,
+  getCustomerReturnRequests,
+  getDriverPickupDashboard,
+  getExchangeStockOptionsForOrderItem,
+  hydrateReturnRequest,
+  isSafeReturnImageUrl,
+  recordCustomerReturnNotification,
+  RETURN_REASON_CATALOG,
+} from './returns.ts';
+import {
+  generateCustomDesignRequestNumber,
+  generateTailorBookingNumber,
+  generateTailorDesignCode,
+  getFashionExperienceConfig,
+  isSafeAssetOrUploadUrl,
+  listFashionSections,
+  mapCustomDesignRequest,
+  mapTailorDesign,
+  mapTailorDesignBooking,
+  saveFashionExperienceConfig,
+} from './fashion.ts';
+import type {
+  Address,
+  BrandIdentityConfig,
+  CartItemInput,
+  CustomerNotificationItem,
+  CustomerPreferences,
+  CustomerRewardsSummary,
+  CustomerUsedCoupon,
+  CustomDesignRequestStatus,
+  LanguageCode,
+  ParcelStatus,
+  PermissionKey,
+  PreferredPaymentMethod,
+  ProductType,
+  ReturnReasonCode,
+  ReturnRequestType,
+  SalaryPaymentMethod,
+  StaffJobRole,
+  StaffPaymentType,
+  StaffPortalRoleKey,
+  StitchingTaskStatus,
+  SupportTicketCategory,
+  SupportTicketStatus,
+} from '../shared/types.ts';
+
+function generateCustomerReferralCode(userId: number): string {
+  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `ZK${String(userId).padStart(4, '0')}${suffix}`;
+}
+
+function mapAddressRow(row: Record<string, unknown>): Address {
+  return {
+    id: Number(row.id),
+    label: String(row.label || 'Home'),
+    fullName: String(row.full_name || ''),
+    phone: String(row.phone || ''),
+    line1: String(row.line1 || ''),
+    line2: String(row.line2 || ''),
+    city: String(row.city || ''),
+    state: String(row.state || ''),
+    postalCode: String(row.postal_code || ''),
+    country: String(row.country || 'India'),
+    distanceKm: Number(row.distance_km ?? 12),
+    isDefault: Boolean(row.is_default),
+  };
+}
+
+function ensureCustomerPreferences(userId: number, fullName: string, phone: string): CustomerPreferences {
+  let row = db
+    .prepare(
+      `SELECT preferred_language, preferred_payment_method, notify_order_updates, notify_promotions, referral_code
+       FROM customers WHERE user_id = ?`
+    )
+    .get(userId) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    const code = generateCustomerReferralCode(userId);
+    db.prepare(
+      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
+    ).run(userId, fullName, phone, phone, code);
+    return {
+      preferredLanguage: 'en',
+      preferredPaymentMethod: 'upi',
+      notifyOrderUpdates: true,
+      notifyPromotions: true,
+      referralCode: code,
+    };
+  }
+
+  let referralCode = String(row.referral_code || '').trim();
+  if (!referralCode) {
+    referralCode = generateCustomerReferralCode(userId);
+    db.prepare(`UPDATE customers SET referral_code = ? WHERE user_id = ?`).run(referralCode, userId);
+  }
+
+  const lang = String(row.preferred_language || 'en');
+  const pay = String(row.preferred_payment_method || 'upi');
+
+  return {
+    preferredLanguage: (['en', 'te', 'hi'].includes(lang) ? lang : 'en') as LanguageCode,
+    preferredPaymentMethod: (['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(pay)
+      ? pay
+      : 'upi') as PreferredPaymentMethod,
+    notifyOrderUpdates: row.notify_order_updates === undefined ? true : Boolean(row.notify_order_updates),
+    notifyPromotions: row.notify_promotions === undefined ? true : Boolean(row.notify_promotions),
+    referralCode,
+  };
+}
+
+function getAppBaseUrl(req: Request): string {
+  const envUrl = (process.env.APP_URL || '').trim();
+  if (envUrl && envUrl !== 'MY_APP_URL') return envUrl;
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+  const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || 'localhost:3000';
+  return `${proto}://${host}`;
+}
+
+function getWebsiteSettings(): Record<string, unknown> {
+  const row = db
+    .prepare(`SELECT value_json FROM admin_settings WHERE key = 'website_settings'`)
+    .get() as { value_json: string } | undefined;
+  if (!row) return { brandName: 'ZENZE', tagline: 'Your Vision, Our Creation.' };
+  try {
+    return JSON.parse(row.value_json) as Record<string, unknown>;
+  } catch {
+    return { brandName: 'ZENZE', tagline: 'Your Vision, Our Creation.' };
+  }
+}
+
+const DEFAULT_BRAND_IDENTITY_CONFIG: BrandIdentityConfig = {
+  brandName: 'ZENZE',
+  tagline: 'Your Vision, Our Creation.',
+  subTagline: 'Crafted Couture & Modern Ready-to-Wear',
+  logoVersion: 'zenze-v1-monochrome',
+  primaryLogoLight: '/brand/zenze-primary-black.svg',
+  primaryLogoDark: '/brand/zenze-primary-white.svg',
+  secondaryLogoLight: '/brand/zenze-secondary-black.svg',
+  secondaryLogoDark: '/brand/zenze-secondary-white.svg',
+  simplifiedLogoLight: '/brand/zenze-simplified-black.svg',
+  simplifiedLogoDark: '/brand/zenze-simplified-white.svg',
+  submarkLogoLight: '/brand/zenze-submark-black.svg',
+  submarkLogoDark: '/brand/zenze-submark-white.svg',
+  faviconUrl: '/brand/favicon.svg',
+  supportEmail: 'concierge@zenze.fashion',
+  footerHeritageLine: 'ZENZE Atelier · Modern Black & White Couture',
+};
+
+function getBrandIdentityConfig(): BrandIdentityConfig {
+  const row = db
+    .prepare(`SELECT value_json, updated_at FROM admin_settings WHERE key = 'brand_identity'`)
+    .get() as { value_json: string; updated_at?: string } | undefined;
+  if (!row) return { ...DEFAULT_BRAND_IDENTITY_CONFIG };
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<BrandIdentityConfig>;
+    return {
+      ...DEFAULT_BRAND_IDENTITY_CONFIG,
+      ...parsed,
+      updatedAt: row.updated_at || parsed.updatedAt,
+    };
+  } catch {
+    return { ...DEFAULT_BRAND_IDENTITY_CONFIG };
+  }
+}
+
+function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIdentityConfig {
+  const current = getBrandIdentityConfig();
+  const safeLogo = (val: unknown, fallback: string): string => {
+    if (typeof val !== 'string') return fallback;
+    const clean = val.trim();
+    if (!clean) return fallback;
+    return isSafeAssetOrUploadUrl(clean) ? clean : fallback;
+  };
+  const nextVersion =
+    input.logoVersion === 'zenze-v1-inverted' ||
+    input.logoVersion === 'custom' ||
+    input.logoVersion === 'zenze-v1-monochrome'
+      ? input.logoVersion
+      : current.logoVersion;
+
+  const merged: BrandIdentityConfig = {
+    brandName: String(input.brandName ?? current.brandName).trim().slice(0, 48) || 'ZENZE',
+    tagline: String(input.tagline ?? current.tagline).trim().slice(0, 120) || 'Your Vision, Our Creation.',
+    subTagline: String(input.subTagline ?? current.subTagline).trim().slice(0, 140),
+    logoVersion: nextVersion,
+    primaryLogoLight: safeLogo(input.primaryLogoLight, current.primaryLogoLight),
+    primaryLogoDark: safeLogo(input.primaryLogoDark, current.primaryLogoDark),
+    secondaryLogoLight: safeLogo(input.secondaryLogoLight, current.secondaryLogoLight),
+    secondaryLogoDark: safeLogo(input.secondaryLogoDark, current.secondaryLogoDark),
+    simplifiedLogoLight: safeLogo(input.simplifiedLogoLight, current.simplifiedLogoLight),
+    simplifiedLogoDark: safeLogo(input.simplifiedLogoDark, current.simplifiedLogoDark),
+    submarkLogoLight: safeLogo(input.submarkLogoLight, current.submarkLogoLight),
+    submarkLogoDark: safeLogo(input.submarkLogoDark, current.submarkLogoDark),
+    faviconUrl: safeLogo(input.faviconUrl, current.faviconUrl),
+    supportEmail: String(input.supportEmail ?? current.supportEmail).trim().slice(0, 100) || 'concierge@zenze.fashion',
+    footerHeritageLine:
+      String(input.footerHeritageLine ?? current.footerHeritageLine).trim().slice(0, 140) ||
+      'ZENZE Atelier · Modern Black & White Couture',
+    updatedAt: new Date().toISOString(),
+  };
+
+  db.prepare(
+    `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES ('brand_identity', ?, datetime('now'))`
+  ).run(JSON.stringify(merged));
+
+  const ws = getWebsiteSettings();
+  const syncedWs = {
+    ...ws,
+    brandName: merged.brandName,
+    tagline: merged.tagline,
+    supportEmail: merged.supportEmail,
+  };
+  db.prepare(
+    `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES ('website_settings', ?, datetime('now'))`
+  ).run(JSON.stringify(syncedWs));
+
+  return merged;
+}
+
+export function registerApiRoutes(app: Express): void {
+  // Raw body capture for Razorpay Webhook verification
+  app.post(
+    '/api/webhooks/razorpay',
+    express.raw({ type: 'application/json' }),
+    async (req: Request, res: Response) => {
+      const signature = String(req.headers['x-razorpay-signature'] || '');
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body);
+      if (!verifyWebhookSignature(raw, signature)) {
+        res.status(400).json({ error: 'Invalid webhook signature' });
+        return;
+      }
+      try {
+        const event = JSON.parse(raw) as {
+          event?: string;
+          payload?: { payment?: { entity?: { order_id?: string; id?: string; method?: string } } };
+        };
+        if (event.event === 'payment.captured') {
+          const entity = event.payload?.payment?.entity;
+          if (entity?.order_id && entity?.id) {
+            db.prepare(
+              `UPDATE payments SET status = 'verified', gateway_payment_id = ?, verified_at = datetime('now') WHERE gateway_order_id = ?`
+            ).run(entity.id, entity.order_id);
+            const payRow = db
+              .prepare(`SELECT order_id, amount, payment_stage FROM payments WHERE gateway_order_id = ?`)
+              .get(entity.order_id) as { order_id: number; amount: number; payment_stage: string } | undefined;
+            if (payRow) {
+              await sendAdminOrderEmailNotification({
+                orderId: Number(payRow.order_id),
+                eventType: 'payment_update',
+                eventContext: `Razorpay webhook captured payment ${entity.id} (INR ${Number(payRow.amount)}, stage: ${payRow.payment_stage}).`,
+              });
+            }
+          }
+        } else if (event.event === 'payment.failed') {
+          const entity = event.payload?.payment?.entity;
+          if (entity?.order_id) {
+            db.prepare(
+              `UPDATE payments SET status = 'failed' WHERE gateway_order_id = ? AND status = 'created'`
+            ).run(entity.order_id);
+            const payRow = db
+              .prepare(`SELECT order_id, amount, payment_stage FROM payments WHERE gateway_order_id = ?`)
+              .get(entity.order_id) as { order_id: number; amount: number; payment_stage: string } | undefined;
+            if (payRow) {
+              await sendAdminOrderEmailNotification({
+                orderId: Number(payRow.order_id),
+                eventType: 'payment_update',
+                eventContext: `Razorpay webhook reported payment failure for gateway order ${entity.order_id} (INR ${Number(payRow.amount)}).`,
+              });
+            }
+          }
+        }
+        res.json({ received: true });
+      } catch {
+        res.status(400).json({ error: 'Malformed webhook payload' });
+      }
+    }
+  );
+
+  app.use(express.json({ limit: '20mb' }));
+  app.use('/uploads', express.static(UPLOAD_ROOT));
+
+  // ==================== PUBLIC STOREFRONT ====================
+  app.get('/api/storefront/init', optionalAuth, (_req: Request, res: Response) => {
+    const settings = getWebsiteSettings();
+    const categories = db
+      .prepare(`SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC, id ASC`)
+      .all()
+      .map((c) => ({
+        id: Number(c.id),
+        name: String(c.name),
+        slug: String(c.slug),
+        description: String(c.description),
+        parentSection: String(c.parent_section),
+        imageUrl: String(c.image_url || ''),
+        displayOrder: Number(c.display_order),
+        isActive: Boolean(c.is_active),
+      }));
+
+    const sizes = db.prepare(`SELECT * FROM sizes ORDER BY sort_order ASC`).all().map((s) => ({
+      code: String(s.code),
+      label: String(s.label),
+      chestIn: String(s.chest_in),
+      waistIn: String(s.waist_in),
+      hipIn: String(s.hip_in),
+    }));
+
+    const prodRows = db
+      .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
+      .all();
+    const products = prodRows.map((r) => hydrateProduct(r, false));
+    const razorpay = getRazorpayConfig();
+    const { sections: offerSections, activeOffers, promoBanners } = buildDynamicHomepageSections(products);
+    const homepageBanners = getLiveBannersForStorefront();
+    const activeCoupons = getLiveCouponsForStorefront();
+    const fashionConfig = getFashionExperienceConfig();
+    const brandIdentity = getBrandIdentityConfig();
+    const fashionSections = listFashionSections(true);
+    const tailorDesignRows = db
+      .prepare(
+        `SELECT * FROM tailor_designs WHERE approval_status = 'approved' AND is_active = 1 ORDER BY id DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const tailorDesigns = tailorDesignRows.map(mapTailorDesign);
+    const taxConfig = getTaxRegistrationConfig();
+    const activeRules = getAllPricingRules().filter((r) => r.isEnabled && r.amount > 0);
+    const pricingAddons = {
+      hasPremiumPackaging: activeRules.some((r) => r.ruleType === 'premium_packaging' || r.ruleType === 'packaging'),
+      hasUrgentStitching: activeRules.some((r) => r.ruleType === 'urgent_stitching'),
+    };
+
+    res.json({
+      settings,
+      brandIdentity,
+      categories,
+      sizes,
+      products,
+      offerSections,
+      activeOffers,
+      promoBanners,
+      homepageBanners,
+      activeCoupons,
+      fashionConfig,
+      fashionSections,
+      tailorDesigns,
+      taxConfig,
+      pricingAddons,
+      paymentGateway: {
+        mode: razorpay.mode,
+        keyId: razorpay.keyId,
+      },
+    });
+  });
+
+  app.get('/api/offers/active', (_req: Request, res: Response) => {
+    const prodRows = db
+      .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
+      .all();
+    const products = prodRows.map((r) => hydrateProduct(r, false));
+    const data = buildDynamicHomepageSections(products);
+    res.json(data);
+  });
+
+  app.get('/api/products', (req: Request, res: Response) => {
+    const type = typeof req.query.type === 'string' ? req.query.type : '';
+    const categorySlug = typeof req.query.category === 'string' ? req.query.category : '';
+    const section = typeof req.query.section === 'string' ? req.query.section : '';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const color = typeof req.query.color === 'string' ? req.query.color.trim().toLowerCase() : '';
+    const tag = typeof req.query.tag === 'string' ? req.query.tag.trim().toLowerCase() : '';
+    const size = typeof req.query.size === 'string' ? req.query.size.trim().toUpperCase() : '';
+    const minPrice = req.query.minPrice ? Number(req.query.minPrice) : null;
+    const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : null;
+    const sort = typeof req.query.sort === 'string' ? req.query.sort : 'featured';
+
+    let rows = db
+      .prepare(`SELECT p.* FROM products p JOIN categories c ON c.id = p.category_id WHERE p.is_published = 1`)
+      .all();
+
+    if (type === 'ready_to_ship' || type === 'custom_stitching') {
+      rows = rows.filter((r) => r.product_type === type);
+    }
+    if (categorySlug) {
+      const cat = db.prepare(`SELECT id FROM categories WHERE slug = ?`).get(categorySlug) as
+        | { id: number }
+        | undefined;
+      if (cat) rows = rows.filter((r) => Number(r.category_id) === cat.id);
+    }
+    if (section) {
+      const matchingCats = db
+        .prepare(`SELECT id FROM categories WHERE LOWER(parent_section) = LOWER(?)`)
+        .all(section) as Array<{ id: number }>;
+      const idSet = new Set(matchingCats.map((c) => c.id));
+      rows = rows.filter((r) => idSet.has(Number(r.category_id)));
+    }
+
+    let products = rows.map((r) => hydrateProduct(r, false));
+
+    if (search) {
+      products = products.filter(
+        (p) =>
+          p.name.toLowerCase().includes(search) ||
+          p.description.toLowerCase().includes(search) ||
+          p.collectionName.toLowerCase().includes(search) ||
+          p.fabricName.toLowerCase().includes(search) ||
+          p.categoryName.toLowerCase().includes(search) ||
+          (p.styleTags || []).some((t) => t.toLowerCase().includes(search))
+      );
+    }
+    if (color) {
+      products = products.filter((p) =>
+        p.variants.some((v) => v.colorName.toLowerCase().includes(color))
+      );
+    }
+    if (tag) {
+      products = products.filter((p) => (p.styleTags || []).some((t) => t.toLowerCase() === tag));
+    }
+    if (size) {
+      products = products.filter((p) =>
+        p.variants.some((v) => v.inventory.some((inv) => inv.sizeCode.toUpperCase() === size && inv.stockQty > 0))
+      );
+    }
+    if (minPrice !== null && Number.isFinite(minPrice)) {
+      products = products.filter((p) => p.priceBreakdown.unitTotal >= minPrice);
+    }
+    if (maxPrice !== null && Number.isFinite(maxPrice)) {
+      products = products.filter((p) => p.priceBreakdown.unitTotal <= maxPrice);
+    }
+
+    if (sort === 'price_asc') {
+      products.sort((a, b) => a.priceBreakdown.unitTotal - b.priceBreakdown.unitTotal);
+    } else if (sort === 'price_desc') {
+      products.sort((a, b) => b.priceBreakdown.unitTotal - a.priceBreakdown.unitTotal);
+    } else if (sort === 'newest') {
+      products.sort((a, b) => (a.isNewArrival === b.isNewArrival ? 0 : a.isNewArrival ? -1 : 1));
+    }
+
+    res.json({ products });
+  });
+
+  app.get('/api/products/:slug', (req: Request, res: Response) => {
+    const slug = String(req.params.slug || '');
+    const row = db
+      .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
+      .get(slug) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json({ product: hydrateProduct(row, false) });
+  });
+
+  app.post('/api/pricing/preview', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as {
+      items?: CartItemInput[];
+      deliveryMode?: 'standard' | 'express';
+      distanceKm?: number;
+      couponCode?: string;
+    };
+    const items = Array.isArray(body.items) ? body.items : [];
+    const deliveryMode = body.deliveryMode === 'express' ? 'express' : 'standard';
+    const distanceKm = Number(body.distanceKm) || 10;
+    const couponCode = String(body.couponCode || '').trim();
+
+    if (items.length === 0) {
+      res.json({
+        items: [],
+        subtotal: 0,
+        discountTotal: 0,
+        couponDiscountTotal: 0,
+        couponCode: '',
+        couponTitle: '',
+        couponError: '',
+        packagingTotal: 0,
+        convenienceTotal: 0,
+        urgentStitchingTotal: 0,
+        deliveryTotal: 0,
+        taxTotal: 0,
+        grandTotal: 0,
+        dueNow: 0,
+        remainingBalance: 0,
+      });
+      return;
+    }
+
+    let subtotal = 0;
+    let discountTotal = 0;
+    let packagingTotal = 0;
+    let convenienceTotal = 0;
+    let urgentStitchingTotal = 0;
+    let deliveryTotal = 0;
+    let taxTotal = 0;
+    let grandTotal = 0;
+    let dueNow = 0;
+    let remainingBalance = 0;
+
+    const itemBreakdowns = items.map((item, idx) => {
+      const prod = db
+        .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
+        .get(item.productId) as Record<string, unknown> | undefined;
+      if (!prod) {
+        throw new Error(`Product ${item.productId} not found`);
+      }
+      const variant = db
+        .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
+        .get(item.variantId, item.productId) as Record<string, unknown> | undefined;
+
+      const taskKey = String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim();
+      const taskUnlocked =
+        Boolean(taskKey) &&
+        Boolean(
+          buildCustomerTaskSessionResponse({
+            productRow: prod,
+            sessionKey: taskKey,
+            userId: req.user?.id ?? null,
+          }).unlockedSpecialPrice
+        );
+
+      const breakdown = calculateCustomerPriceBreakdown({
+        productId: Number(prod.id),
+        productType: prod.product_type as ProductType,
+        categoryId: Number(prod.category_id),
+        advancePercentage: Number(prod.advance_percentage),
+        variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
+        quantity: Math.max(1, Number(item.quantity) || 1),
+        deliveryMode,
+        distanceKm,
+        urgentStitching: Boolean(item.urgentStitching),
+        premiumPackaging: Boolean(item.premiumPackaging),
+        includeDelivery: idx === 0,
+        userId: req.user?.id ?? null,
+        taskUnlockedSpecialPrice: taskUnlocked,
+      });
+
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      subtotal += (breakdown.baseDressPrice + breakdown.fabricPrice + breakdown.stitchingFee + breakdown.embroideryFee + breakdown.customizationFee) * qty;
+      discountTotal += breakdown.discountAmount * qty;
+      packagingTotal += breakdown.packagingCharge * qty;
+      convenienceTotal += breakdown.convenienceCharge * qty;
+      urgentStitchingTotal += breakdown.urgentStitchingCharge * qty;
+      deliveryTotal += breakdown.deliveryCharge;
+      taxTotal += breakdown.taxAmount;
+      grandTotal += breakdown.lineTotal;
+      dueNow += breakdown.advanceAmount;
+      remainingBalance += breakdown.remainingBalance;
+
+      return {
+        productId: item.productId,
+        variantId: item.variantId,
+        sizeCode: item.sizeCode,
+        quantity: qty,
+        taskUnlocked,
+        breakdown,
+      };
+    });
+
+    let couponDiscountTotal = 0;
+    let appliedCouponCode = '';
+    let couponTitle = '';
+    let couponError = '';
+
+    if (couponCode) {
+      const evalRes = evaluateCouponDiscount({
+        code: couponCode,
+        userId: req.user?.id ?? null,
+        items: itemBreakdowns.map((ib) => ({
+          productId: ib.productId,
+          lineTotal: ib.breakdown.lineTotal,
+        })),
+      });
+      if (evalRes.valid) {
+        couponDiscountTotal = Math.min(grandTotal, evalRes.discountAmount);
+        appliedCouponCode = evalRes.code;
+        couponTitle = evalRes.title || evalRes.code;
+        const origGrand = grandTotal;
+        grandTotal = Math.max(0, grandTotal - couponDiscountTotal);
+        if (origGrand > 0) {
+          const ratio = grandTotal / origGrand;
+          dueNow = Math.round(dueNow * ratio);
+          remainingBalance = Math.max(0, grandTotal - dueNow);
+        }
+      } else {
+        couponError = evalRes.error || 'Coupon not applicable.';
+      }
+    }
+
+    res.json({
+      items: itemBreakdowns,
+      subtotal,
+      discountTotal,
+      couponDiscountTotal,
+      couponCode: appliedCouponCode,
+      couponTitle,
+      couponError,
+      packagingTotal,
+      convenienceTotal,
+      urgentStitchingTotal,
+      deliveryTotal,
+      taxTotal,
+      grandTotal,
+      dueNow,
+      remainingBalance,
+    });
+  });
+
+  app.post('/api/coupons/validate', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as {
+      code?: string;
+      items?: Array<{ productId: number; variantId?: number; quantity?: number }>;
+    };
+    const items = Array.isArray(body.items) ? body.items : [];
+    const evalItems = items
+      .map((item) => {
+        const prod = db
+          .prepare(`SELECT id, product_type, category_id, advance_percentage FROM products WHERE id = ? AND is_published = 1`)
+          .get(Number(item.productId)) as Record<string, unknown> | undefined;
+        if (!prod) return null;
+        const variant = item.variantId
+          ? (db
+              .prepare(`SELECT price_adjustment FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
+              .get(Number(item.variantId), Number(item.productId)) as { price_adjustment: number } | undefined)
+          : undefined;
+        const breakdown = calculateCustomerPriceBreakdown({
+          productId: Number(prod.id),
+          productType: prod.product_type as ProductType,
+          categoryId: Number(prod.category_id),
+          advancePercentage: Number(prod.advance_percentage),
+          variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
+          quantity: Math.max(1, Number(item.quantity) || 1),
+          includeDelivery: false,
+          userId: req.user?.id ?? null,
+        });
+        return { productId: Number(prod.id), lineTotal: breakdown.lineTotal };
+      })
+      .filter((x): x is { productId: number; lineTotal: number } => Boolean(x));
+
+    const result = evaluateCouponDiscount({
+      code: String(body.code || ''),
+      userId: req.user?.id ?? null,
+      items: evalItems,
+    });
+    res.json(result);
+  });
+
+  // ==================== AUTHENTICATION ====================
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    const { email, password, name, phone, referralCode: inviteReferralCode, visitorKey } = req.body as {
+      email?: string;
+      password?: string;
+      name?: string;
+      phone?: string;
+      referralCode?: string;
+      visitorKey?: string;
+    };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(name || '').trim();
+    const cleanPhone = String(phone || '').trim();
+    const rawPass = String(password || '');
+
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanName || rawPass.length < 6) {
+      res.status(400).json({ error: 'Valid name, email, and password (min 6 characters) are required.' });
+      return;
+    }
+
+    const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const hash = hashPassword(rawPass);
+    // Role is strictly hardcoded to 'customer' for public registration
+    const info = db
+      .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, ?, ?, ?, 'customer')`)
+      .run(cleanEmail, cleanName, cleanPhone, hash);
+    const userId = Number(info.lastInsertRowid);
+
+    const referralCode = generateCustomerReferralCode(userId);
+    db.prepare(
+      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
+    ).run(userId, cleanName, cleanPhone, cleanPhone, referralCode);
+
+    if (inviteReferralCode && String(inviteReferralCode).trim().toUpperCase().startsWith('ZENZE-')) {
+      qualifyReferralVisitOrSignup({
+        referralCode: String(inviteReferralCode).trim(),
+        visitorKey: String(visitorKey || req.headers['x-zenze-task-session'] || '').trim(),
+        visitorUserId: userId,
+        visitorEmail: cleanEmail,
+        ipHash: hashSignal(req.ip || req.socket.remoteAddress || 'unknown'),
+        uaHash: hashSignal(String(req.headers['user-agent'] || 'ua')),
+        isSignup: true,
+      });
+    }
+
+    const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    res.status(201).json({
+      token,
+      user: {
+        id: userId,
+        email: cleanEmail,
+        name: cleanName,
+        phone: cleanPhone,
+        role: 'customer',
+        preferredFashionSection: '',
+      },
+      preferences: {
+        preferredLanguage: 'en',
+        preferredPaymentMethod: 'upi',
+        notifyOrderUpdates: true,
+        notifyPromotions: true,
+        referralCode,
+      },
+    });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const { email, password } = req.body as { email?: string; password?: string };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPass = String(password || '');
+
+    const userRow = db
+      .prepare(`SELECT * FROM users WHERE email = ? AND role = 'customer'`)
+      .get(cleanEmail) as Record<string, unknown> | undefined;
+
+    if (!userRow || !verifyPassword(rawPass, String(userRow.password_hash))) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const userId = Number(userRow.id);
+    const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    const prefSec =
+      userRow.preferred_fashion_section === 'Mens' || userRow.preferred_fashion_section === 'Womens'
+        ? userRow.preferred_fashion_section
+        : '';
+    res.json({
+      token,
+      user: {
+        id: userId,
+        email: cleanEmail,
+        name: String(userRow.name),
+        phone: String(userRow.phone),
+        role: 'customer',
+        preferredFashionSection: prefSec,
+      },
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ user: req.user });
+  });
+
+  app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+    const { email, phone } = req.body as { email?: string; phone?: string };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPhoneDigits = String(phone || '').replace(/\D/g, '');
+    if (!cleanEmail || !cleanEmail.includes('@') || rawPhoneDigits.length < 6) {
+      res.status(400).json({ error: 'Enter your registered email address and mobile number.' });
+      return;
+    }
+
+    const userRow = db
+      .prepare(
+        `SELECT id, email, name, phone, password_hash, is_active FROM users WHERE email = ? AND role = 'customer'`
+      )
+      .get(cleanEmail) as
+      | {
+          id: number;
+          email: string;
+          name: string;
+          phone: string;
+          password_hash: string;
+          is_active: number;
+        }
+      | undefined;
+
+    if (!userRow || !userRow.is_active) {
+      res.status(404).json({ error: 'No matching customer account was found for that email and mobile number.' });
+      return;
+    }
+
+    const storedDigits = String(userRow.phone || '').replace(/\D/g, '');
+    const phoneMatches =
+      storedDigits.length >= 6 &&
+      (storedDigits === rawPhoneDigits ||
+        (storedDigits.length >= 10 &&
+          rawPhoneDigits.length >= 10 &&
+          storedDigits.slice(-10) === rawPhoneDigits.slice(-10)));
+
+    if (!phoneMatches) {
+      res.status(400).json({ error: 'Email and registered mobile number do not match our records.' });
+      return;
+    }
+
+    const fingerprint = String(userRow.password_hash).slice(0, 16);
+    const resetToken = signPasswordResetToken(userRow.id, userRow.email, fingerprint);
+    res.json({
+      verified: true,
+      resetToken,
+      accountName: userRow.name,
+      email: userRow.email,
+    });
+  });
+
+  app.post('/api/auth/reset-password', (req: Request, res: Response) => {
+    const { resetToken, newPassword } = req.body as { resetToken?: string; newPassword?: string };
+    const rawNew = String(newPassword || '');
+    if (!resetToken || rawNew.length < 6) {
+      res.status(400).json({ error: 'Valid reset session and a new password (min 6 characters) are required.' });
+      return;
+    }
+
+    const verified = verifyPasswordResetToken(String(resetToken));
+    if (!verified) {
+      res.status(400).json({ error: 'Your password reset session has expired. Please verify your details again.' });
+      return;
+    }
+
+    const userRow = db
+      .prepare(`SELECT id, email, password_hash, is_active FROM users WHERE id = ? AND role = 'customer'`)
+      .get(verified.userId) as
+      | { id: number; email: string; password_hash: string; is_active: number }
+      | undefined;
+
+    if (
+      !userRow ||
+      !userRow.is_active ||
+      userRow.email !== verified.email ||
+      String(userRow.password_hash).slice(0, 16) !== verified.fp
+    ) {
+      res.status(400).json({ error: 'This reset session is no longer valid. Please verify your details again.' });
+      return;
+    }
+
+    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      hashPassword(rawNew),
+      userRow.id
+    );
+    res.json({ reset: true, email: userRow.email });
+  });
+
+  // Admin auth status & first-run claim
+  app.get('/api/auth/admin/status', (_req: Request, res: Response) => {
+    res.json(getAdminSetupState());
+  });
+
+  app.post('/api/auth/admin/claim', (req: Request, res: Response) => {
+    const state = getAdminSetupState();
+    if (!state.requiresSetup) {
+      res.status(403).json({ error: 'Admin account is already configured.' });
+      return;
+    }
+
+    const { email, password, name } = req.body as {
+      email?: string;
+      password?: string;
+      name?: string;
+    };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPass = String(password || '');
+    const cleanName = String(name || 'ZENZE Owner').trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@') || rawPass.length < 8) {
+      res.status(400).json({ error: 'Provide a valid admin email and strong password (min 8 characters).' });
+      return;
+    }
+
+    const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+    if (existing) {
+      res.status(409).json({ error: 'Email is already registered as a customer account.' });
+      return;
+    }
+
+    const hash = hashPassword(rawPass);
+    const info = db
+      .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, ?, '', ?, 'admin')`)
+      .run(cleanEmail, cleanName, hash);
+    const adminId = Number(info.lastInsertRowid);
+    const token = signAuthToken({ id: adminId, email: cleanEmail, role: 'admin' });
+
+    res.status(201).json({
+      token,
+      user: { id: adminId, email: cleanEmail, name: cleanName, phone: '', role: 'admin' },
+    });
+  });
+
+  app.post('/api/auth/admin/login', (req: Request, res: Response) => {
+    const { email, password } = req.body as { email?: string; password?: string };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPass = String(password || '');
+
+    const envEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+
+    if (envPass) {
+      const emailMatches = !envEmail || envEmail === cleanEmail;
+      const passBuf = Buffer.from(rawPass);
+      const envBuf = Buffer.from(envPass);
+      const passMatches = passBuf.length === envBuf.length && crypto.timingSafeEqual(passBuf, envBuf);
+      if (!emailMatches || !passMatches) {
+        res.status(401).json({ error: 'Invalid administrator credentials.' });
+        return;
+      }
+      let adminRow = db
+        .prepare(`SELECT * FROM users WHERE role = 'admin' LIMIT 1`)
+        .get() as Record<string, unknown> | undefined;
+      if (!adminRow) {
+        const targetEmail = cleanEmail || envEmail || 'admin@zenze.fashion';
+        const info = db
+          .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, 'ZENZE Owner', '', ?, 'admin')`)
+          .run(targetEmail, hashPassword(envPass));
+        adminRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(Number(info.lastInsertRowid));
+      }
+      const adminId = Number(adminRow!.id);
+      const adminEmail = String(adminRow!.email);
+      const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
+      res.json({
+        token,
+        user: { id: adminId, email: adminEmail, name: String(adminRow!.name), phone: '', role: 'admin' },
+      });
+      return;
+    }
+
+    const adminRow = db
+      .prepare(`SELECT * FROM users WHERE email = ? AND role = 'admin'`)
+      .get(cleanEmail) as Record<string, unknown> | undefined;
+
+    if (!adminRow || !verifyPassword(rawPass, String(adminRow.password_hash))) {
+      res.status(401).json({ error: 'Invalid administrator email or password.' });
+      return;
+    }
+
+    const adminId = Number(adminRow.id);
+    const token = signAuthToken({ id: adminId, email: cleanEmail, role: 'admin' });
+    res.json({
+      token,
+      user: {
+        id: adminId,
+        email: cleanEmail,
+        name: String(adminRow.name),
+        phone: String(adminRow.phone),
+        role: 'admin',
+      },
+    });
+  });
+
+  // Staff Portal Authentication (Staff ID ZKS-XXXX or Registered Email + Password)
+  app.post('/api/auth/staff/login', (req: Request, res: Response) => {
+    const { identifier, email, password } = req.body as {
+      identifier?: string;
+      email?: string;
+      password?: string;
+    };
+    const rawIdentifier = String(identifier || email || '').trim();
+    const rawPass = String(password || '');
+    if (!rawIdentifier || !rawPass) {
+      res.status(400).json({ error: 'Staff ID or Email and Password are required.' });
+      return;
+    }
+
+    const upperCode = rawIdentifier.toUpperCase();
+    const lowerEmail = rawIdentifier.toLowerCase();
+
+    const row = db
+      .prepare(
+        `SELECT u.id AS uid, u.email, u.name, u.phone, u.password_hash, u.role, u.is_active AS user_is_active,
+                s.id AS sid, s.staff_code, s.job_role, s.is_active AS staff_is_active
+         FROM staff s
+         JOIN users u ON u.id = s.user_id
+         WHERE UPPER(s.staff_code) = ? OR LOWER(u.email) = ?
+         LIMIT 1`
+      )
+      .get(upperCode, lowerEmail) as Record<string, unknown> | undefined;
+
+    if (!row || row.role !== 'staff') {
+      res.status(401).json({ error: 'Invalid staff credentials.' });
+      return;
+    }
+    if (!row.user_is_active || !row.staff_is_active) {
+      res.status(403).json({
+        error: 'Your staff account is currently deactivated. Contact the Main Admin.',
+      });
+      return;
+    }
+    if (!verifyPassword(rawPass, String(row.password_hash))) {
+      res.status(401).json({ error: 'Invalid staff credentials.' });
+      return;
+    }
+
+    const userId = Number(row.uid);
+    const staffId = Number(row.sid);
+    const staffObj = getStaffById(staffId)!;
+    const rolePerm = listRolePermissions().find((r) => r.roleKey === staffObj.jobRole);
+    const permissions = Array.isArray(staffObj.customPermissions)
+      ? staffObj.customPermissions
+      : rolePerm && rolePerm.isActive
+        ? rolePerm.permissions
+        : [];
+
+    db.prepare(`UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+      userId
+    );
+    db.prepare(`UPDATE staff SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+      staffId
+    );
+    logStaffActivity({
+      staffId,
+      userId,
+      staffCode: staffObj.staffCode,
+      roleKey: staffObj.jobRole,
+      eventType: 'login',
+      summary: `${staffObj.fullName} signed into the Staff Portal (${getRoleDisplayName(staffObj.jobRole)}).`,
+    });
+
+    const token = signAuthToken({ id: userId, email: String(row.email), role: 'staff' });
+    res.json({
+      token,
+      user: {
+        id: userId,
+        email: String(row.email),
+        name: staffObj.fullName,
+        phone: staffObj.phone,
+        role: 'staff',
+        isActive: true,
+        staffId: staffObj.id,
+        staffCode: staffObj.staffCode,
+        jobRole: staffObj.jobRole,
+        permissions,
+      },
+      staff: staffObj,
+      permissions,
+    });
+  });
+
+  // Delivery Driver Portal Authentication (Driver Staff ID ZKS-XXXX or Registered Email + Password)
+  app.post('/api/auth/driver/login', (req: Request, res: Response) => {
+    const { identifier, email, password } = req.body as {
+      identifier?: string;
+      email?: string;
+      password?: string;
+    };
+    const rawIdentifier = String(identifier || email || '').trim();
+    const rawPass = String(password || '');
+    if (!rawIdentifier || !rawPass) {
+      res.status(400).json({ error: 'Driver ID or Email and Password are required.' });
+      return;
+    }
+
+    const upperCode = rawIdentifier.toUpperCase();
+    const lowerEmail = rawIdentifier.toLowerCase();
+
+    const row = db
+      .prepare(
+        `SELECT u.id AS uid, u.email, u.name, u.phone, u.password_hash, u.role, u.is_active AS user_is_active,
+                s.id AS sid, s.staff_code, s.job_role, s.is_active AS staff_is_active
+         FROM staff s
+         JOIN users u ON u.id = s.user_id
+         WHERE UPPER(s.staff_code) = ? OR LOWER(u.email) = ?
+         LIMIT 1`
+      )
+      .get(upperCode, lowerEmail) as Record<string, unknown> | undefined;
+
+    const isDriverRow = row && (row.role === 'driver' || row.job_role === 'delivery_person');
+    if (!row || !isDriverRow) {
+      res.status(401).json({ error: 'Invalid delivery driver credentials.' });
+      return;
+    }
+    if (!row.user_is_active || !row.staff_is_active) {
+      res.status(403).json({
+        error: 'Your driver account is currently deactivated. Contact ZENZE Dispatch Admin.',
+      });
+      return;
+    }
+    if (!verifyPassword(rawPass, String(row.password_hash))) {
+      res.status(401).json({ error: 'Invalid delivery driver credentials.' });
+      return;
+    }
+
+    const userId = Number(row.uid);
+    const staffId = Number(row.sid);
+    const staffObj = getStaffById(staffId)!;
+
+    db.prepare(`UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+      userId
+    );
+    db.prepare(`UPDATE staff SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+      staffId
+    );
+    logStaffActivity({
+      staffId,
+      userId,
+      staffCode: staffObj.staffCode,
+      roleKey: staffObj.jobRole,
+      eventType: 'login',
+      summary: `Driver ${staffObj.fullName} signed into the Delivery Driver Portal.`,
+    });
+
+    const tokenRole = row.role === 'driver' ? 'driver' : 'staff';
+    const token = signAuthToken({ id: userId, email: String(row.email), role: tokenRole });
+    res.json({
+      token,
+      user: {
+        id: userId,
+        email: String(row.email),
+        name: staffObj.fullName,
+        phone: staffObj.phone,
+        role: tokenRole,
+        isActive: true,
+        staffId: staffObj.id,
+        staffCode: staffObj.staffCode,
+        jobRole: staffObj.jobRole,
+      },
+      staff: staffObj,
+    });
+  });
+
+  // ==================== CUSTOMER ACCOUNT & WISHLIST ====================
+  app.get('/api/account/profile', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const addresses = (
+      db
+        .prepare(`SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC`)
+        .all(user.id) as Array<Record<string, unknown>>
+    ).map(mapAddressRow);
+    const preferences = ensureCustomerPreferences(user.id, user.name, user.phone);
+    res.json({ user, addresses, preferences });
+  });
+
+  app.put('/api/account/profile', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const { name, phone, email } = req.body as { name?: string; phone?: string; email?: string };
+    const cleanName = String(name ?? user.name).trim();
+    const cleanPhone = String(phone ?? user.phone).trim();
+    const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : user.email;
+
+    if (!cleanName || cleanName.length < 2) {
+      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (cleanEmail !== user.email) {
+      const duplicate = db
+        .prepare(`SELECT id FROM users WHERE email = ? AND id != ?`)
+        .get(cleanEmail, user.id);
+      if (duplicate) {
+        res.status(409).json({ error: 'This email address is already registered to another account.' });
+        return;
+      }
+    }
+
+    db.prepare(`UPDATE users SET name = ?, phone = ?, email = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      cleanName,
+      cleanPhone,
+      cleanEmail,
+      user.id
+    );
+    ensureCustomerPreferences(user.id, cleanName, cleanPhone);
+    db.prepare(`UPDATE customers SET full_name = ?, phone = ?, whatsapp_number = ? WHERE user_id = ?`).run(
+      cleanName,
+      cleanPhone,
+      cleanPhone,
+      user.id
+    );
+
+    const updatedUser = {
+      ...user,
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+    };
+    const nextToken =
+      cleanEmail !== user.email
+        ? signAuthToken({ id: user.id, email: cleanEmail, role: user.role })
+        : undefined;
+
+    res.json({ user: updatedUser, token: nextToken });
+  });
+
+  app.put('/api/account/preferences', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const current = ensureCustomerPreferences(user.id, user.name, user.phone);
+    const body = req.body as Partial<CustomerPreferences>;
+
+    const nextLang =
+      body.preferredLanguage !== undefined
+        ? String(body.preferredLanguage)
+        : current.preferredLanguage;
+    if (!['en', 'te', 'hi'].includes(nextLang)) {
+      res.status(400).json({ error: 'Unsupported language selection. Choose English, Telugu, or Hindi.' });
+      return;
+    }
+
+    const nextPay =
+      body.preferredPaymentMethod !== undefined
+        ? String(body.preferredPaymentMethod)
+        : current.preferredPaymentMethod;
+    if (!['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(nextPay)) {
+      res.status(400).json({ error: 'Unsupported preferred payment method.' });
+      return;
+    }
+
+    const nextNotifyOrder =
+      body.notifyOrderUpdates !== undefined ? Boolean(body.notifyOrderUpdates) : current.notifyOrderUpdates;
+    const nextNotifyPromo =
+      body.notifyPromotions !== undefined ? Boolean(body.notifyPromotions) : current.notifyPromotions;
+
+    db.prepare(
+      `UPDATE customers
+       SET preferred_language = ?, preferred_payment_method = ?, notify_order_updates = ?, notify_promotions = ?
+       WHERE user_id = ?`
+    ).run(nextLang, nextPay, nextNotifyOrder ? 1 : 0, nextNotifyPromo ? 1 : 0, user.id);
+
+    res.json({
+      preferences: {
+        preferredLanguage: nextLang as LanguageCode,
+        preferredPaymentMethod: nextPay as PreferredPaymentMethod,
+        notifyOrderUpdates: nextNotifyOrder,
+        notifyPromotions: nextNotifyPromo,
+        referralCode: current.referralCode,
+      },
+    });
+  });
+
+  app.put('/api/account/fashion-preference', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const rawSection = String((req.body as { preferredFashionSection?: string })?.preferredFashionSection || '').trim();
+    if (!['Mens', 'Womens', ''].includes(rawSection)) {
+      res.status(400).json({ error: 'Preferred fashion section must be Mens, Womens, or empty.' });
+      return;
+    }
+    db.prepare(`UPDATE users SET preferred_fashion_section = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      rawSection,
+      req.user!.id
+    );
+    res.json({ preferredFashionSection: rawSection as 'Mens' | 'Womens' | '' });
+  });
+
+  app.put('/api/account/password', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    const rawCurr = String(currentPassword || '');
+    const rawNew = String(newPassword || '');
+
+    if (!rawCurr || rawNew.length < 6) {
+      res.status(400).json({ error: 'Current password is required and new password must be at least 6 characters.' });
+      return;
+    }
+    const userRow = db
+      .prepare(`SELECT password_hash FROM users WHERE id = ?`)
+      .get(user.id) as { password_hash: string } | undefined;
+    if (!userRow || !verifyPassword(rawCurr, userRow.password_hash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      hashPassword(rawNew),
+      user.id
+    );
+    res.json({ updated: true });
+  });
+
+  app.get('/api/account/overview', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const preferences = ensureCustomerPreferences(user.id, user.name, user.phone);
+    const addresses = (
+      db
+        .prepare(`SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC`)
+        .all(user.id) as Array<Record<string, unknown>>
+    ).map(mapAddressRow);
+
+    const orderRows = db
+      .prepare(
+        `SELECT id, order_number, amount_paid, discount_total, coupon_code, coupon_discount, payment_status, order_status, created_at
+         FROM orders WHERE user_id = ? ORDER BY id DESC`
+      )
+      .all(user.id) as Array<Record<string, unknown>>;
+
+    let completedOrdersCount = 0;
+    let totalSpent = 0;
+    let totalSavingsEarned = 0;
+    const usedCoupons: CustomerUsedCoupon[] = [];
+
+    for (const o of orderRows) {
+      const status = String(o.order_status || '');
+      const payStatus = String(o.payment_status || '');
+      const paid = Number(o.amount_paid || 0);
+      const disc = Number(o.discount_total || 0);
+      const cDisc = Number(o.coupon_discount || 0);
+      const couponCode = String(o.coupon_code || '').trim();
+
+      if (status !== 'Cancelled' && (payStatus === 'paid' || payStatus === 'advance_paid')) {
+        completedOrdersCount++;
+        totalSpent += paid;
+        totalSavingsEarned += disc + cDisc;
+      }
+
+      if (couponCode) {
+        usedCoupons.push({
+          orderNumber: String(o.order_number),
+          couponCode,
+          couponDiscount: cDisc,
+          orderStatus: status,
+          createdAt: String(o.created_at),
+        });
+      }
+    }
+
+    const totalOrdersCount = orderRows.length;
+    const firstOrderEligible = totalOrdersCount === 0;
+    const liveCoupons = getLiveCouponsForStorefront();
+    const availableCoupons = liveCoupons.map((c) => ({
+      ...c,
+      isEligible: !c.firstOrderOnly || firstOrderEligible,
+    }));
+
+    const memberTier: CustomerRewardsSummary['memberTier'] =
+      completedOrdersCount >= 3
+        ? 'Atelier Patron'
+        : completedOrdersCount >= 1
+          ? 'Style Insider'
+          : 'Member';
+
+    const rewards: CustomerRewardsSummary = {
+      completedOrdersCount,
+      totalOrdersCount,
+      totalSpent: Number(totalSpent.toFixed(2)),
+      totalSavingsEarned: Number(totalSavingsEarned.toFixed(2)),
+      firstOrderEligible,
+      memberTier,
+      unlockedCouponsCount: availableCoupons.filter((c) => c.isEligible).length,
+      referralCode: preferences.referralCode,
+    };
+
+    const notifRows = db
+      .prepare(
+        `SELECT n.id, n.order_id, COALESCE(o.order_number, '') AS order_number,
+                n.channel, n.template_name, n.message_body, n.measurement_link, n.api_status, n.created_at
+         FROM notifications n
+         LEFT JOIN orders o ON o.id = n.order_id
+         WHERE n.user_id = ?
+         ORDER BY n.id DESC LIMIT 50`
+      )
+      .all(user.id) as Array<Record<string, unknown>>;
+
+    const notifications: CustomerNotificationItem[] = notifRows.map((n) => ({
+      id: Number(n.id),
+      orderId: n.order_id === null || n.order_id === undefined ? null : Number(n.order_id),
+      orderNumber: String(n.order_number || ''),
+      channel: String(n.channel) === 'system' ? 'system' : 'whatsapp',
+      templateName: String(n.template_name || ''),
+      messageBody: String(n.message_body || ''),
+      measurementLink: String(n.measurement_link || ''),
+      apiStatus: String(n.api_status || ''),
+      createdAt: String(n.created_at || ''),
+    }));
+
+    res.json({
+      user,
+      preferences,
+      addresses,
+      rewards,
+      availableCoupons,
+      usedCoupons,
+      notifications,
+    });
+  });
+
+  app.post('/api/account/addresses', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const a = req.body as Record<string, unknown>;
+    const fullName = String(a.fullName || req.user!.name).trim();
+    const phone = String(a.phone || req.user!.phone).trim();
+    const line1 = String(a.line1 || '').trim();
+    const city = String(a.city || '').trim();
+    const state = String(a.state || '').trim();
+    const postalCode = String(a.postalCode || '').trim();
+
+    if (!fullName || !phone || !line1 || !city || !state || !postalCode) {
+      res.status(400).json({ error: 'Full name, phone, street address, city, state, and postal code are required.' });
+      return;
+    }
+
+    const existingCount = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM addresses WHERE user_id = ?`)
+      .get(req.user!.id) as { cnt: number };
+    const makeDefault = Boolean(a.isDefault) || existingCount.cnt === 0;
+
+    db.exec('BEGIN');
+    try {
+      if (makeDefault) {
+        db.prepare(`UPDATE addresses SET is_default = 0 WHERE user_id = ?`).run(req.user!.id);
+      }
+      const info = db
+        .prepare(
+          `INSERT INTO addresses (user_id, label, full_name, phone, line1, line2, city, state, postal_code, country, distance_km, is_default)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          req.user!.id,
+          String(a.label || 'Home').trim() || 'Home',
+          fullName,
+          phone,
+          line1,
+          String(a.line2 || '').trim(),
+          city,
+          state,
+          postalCode,
+          String(a.country || 'India').trim() || 'India',
+          Number(a.distanceKm) || 12,
+          makeDefault ? 1 : 0
+        );
+      db.exec('COMMIT');
+      const created = db
+        .prepare(`SELECT * FROM addresses WHERE id = ? AND user_id = ?`)
+        .get(Number(info.lastInsertRowid), req.user!.id) as Record<string, unknown>;
+      res.status(201).json({ address: mapAddressRow(created) });
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to save address.' });
+    }
+  });
+
+  app.put('/api/account/addresses/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const addrId = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM addresses WHERE id = ? AND user_id = ?`)
+      .get(addrId, req.user!.id) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Delivery address not found.' });
+      return;
+    }
+
+    const a = req.body as Record<string, unknown>;
+    const fullName = String(a.fullName ?? existing.full_name).trim();
+    const phone = String(a.phone ?? existing.phone).trim();
+    const line1 = String(a.line1 ?? existing.line1).trim();
+    const city = String(a.city ?? existing.city).trim();
+    const state = String(a.state ?? existing.state).trim();
+    const postalCode = String(a.postalCode ?? existing.postal_code).trim();
+
+    if (!fullName || !phone || !line1 || !city || !state || !postalCode) {
+      res.status(400).json({ error: 'Full name, phone, street address, city, state, and postal code are required.' });
+      return;
+    }
+
+    const makeDefault = a.isDefault !== undefined ? Boolean(a.isDefault) : Boolean(existing.is_default);
+
+    db.exec('BEGIN');
+    try {
+      if (makeDefault) {
+        db.prepare(`UPDATE addresses SET is_default = 0 WHERE user_id = ?`).run(req.user!.id);
+      }
+      db.prepare(
+        `UPDATE addresses
+         SET label = ?, full_name = ?, phone = ?, line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?, country = ?, distance_km = ?, is_default = ?
+         WHERE id = ? AND user_id = ?`
+      ).run(
+        String(a.label ?? existing.label ?? 'Home').trim() || 'Home',
+        fullName,
+        phone,
+        line1,
+        String(a.line2 ?? existing.line2 ?? '').trim(),
+        city,
+        state,
+        postalCode,
+        String(a.country ?? existing.country ?? 'India').trim() || 'India',
+        a.distanceKm !== undefined ? Number(a.distanceKm) || 12 : Number(existing.distance_km) || 12,
+        makeDefault ? 1 : 0,
+        addrId,
+        req.user!.id
+      );
+      db.exec('COMMIT');
+      const updated = db
+        .prepare(`SELECT * FROM addresses WHERE id = ? AND user_id = ?`)
+        .get(addrId, req.user!.id) as Record<string, unknown>;
+      res.json({ address: mapAddressRow(updated) });
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to update address.' });
+    }
+  });
+
+  app.delete('/api/account/addresses/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const addrId = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT id, is_default FROM addresses WHERE id = ? AND user_id = ?`)
+      .get(addrId, req.user!.id) as { id: number; is_default: number } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Delivery address not found.' });
+      return;
+    }
+    db.prepare(`DELETE FROM addresses WHERE id = ? AND user_id = ?`).run(addrId, req.user!.id);
+    if (existing.is_default) {
+      const nextDefault = db
+        .prepare(`SELECT id FROM addresses WHERE user_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(req.user!.id) as { id: number } | undefined;
+      if (nextDefault) {
+        db.prepare(`UPDATE addresses SET is_default = 1 WHERE id = ?`).run(nextDefault.id);
+      }
+    }
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT p.* FROM wishlist w JOIN products p ON p.id = w.product_id WHERE w.user_id = ? AND p.is_published = 1 ORDER BY w.created_at DESC`
+      )
+      .all(req.user!.id);
+    res.json({ products: rows.map((r) => hydrateProduct(r, false)) });
+  });
+
+  app.post('/api/wishlist/toggle', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number((req.body as { productId?: number }).productId);
+    const exists = db
+      .prepare(`SELECT id FROM wishlist WHERE user_id = ? AND product_id = ?`)
+      .get(req.user!.id, productId);
+    if (exists) {
+      db.prepare(`DELETE FROM wishlist WHERE user_id = ? AND product_id = ?`).run(req.user!.id, productId);
+      res.json({ saved: false });
+    } else {
+      db.prepare(`INSERT INTO wishlist (user_id, product_id) VALUES (?, ?)`).run(req.user!.id, productId);
+      res.json({ saved: true });
+    }
+  });
+
+  // ==================== CHECKOUT & PAYMENTS ====================
+  app.post('/api/orders/checkout', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as {
+        items: CartItemInput[];
+        address: {
+          fullName: string;
+          phone: string;
+          line1: string;
+          line2?: string;
+          city: string;
+          state: string;
+          postalCode: string;
+          country?: string;
+          distanceKm?: number;
+        };
+        deliveryMode?: 'standard' | 'express';
+        paymentMethod?: 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
+      };
+
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        res.status(400).json({ error: 'Your shopping cart is empty.' });
+        return;
+      }
+      if (!body.address?.fullName || !body.address?.phone || !body.address?.line1 || !body.address?.city || !body.address?.postalCode) {
+        res.status(400).json({ error: 'Complete delivery address and phone number are required.' });
+        return;
+      }
+
+      const deliveryMode = body.deliveryMode === 'express' ? 'express' : 'standard';
+      const paymentMethod = ['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(String(body.paymentMethod))
+        ? (body.paymentMethod as 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod')
+        : 'upi';
+      const isCodOrder = paymentMethod === 'cod';
+      const distanceKm = Number(body.address.distanceKm) || 12;
+
+      let subtotal = 0;
+      let discountTotal = 0;
+      let taxTotal = 0;
+      let deliveryCharge = 0;
+      let packagingCharge = 0;
+      let totalAmount = 0;
+      let dueNow = 0;
+      let remainingBalance = 0;
+      let hasReady = false;
+      let hasCustom = false;
+
+      const preparedItems: Array<{
+        product: Record<string, unknown>;
+        variant: Record<string, unknown>;
+        variantImage: string;
+        input: CartItemInput;
+        breakdown: ReturnType<typeof calculateCustomerPriceBreakdown>;
+      }> = [];
+
+      for (let idx = 0; idx < body.items.length; idx++) {
+        const item = body.items[idx];
+        const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+        const prod = db
+          .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
+          .get(item.productId) as Record<string, unknown> | undefined;
+        if (!prod) {
+          res.status(400).json({ error: 'One or more products are no longer available.' });
+          return;
+        }
+        const variant = db
+          .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
+          .get(item.variantId, item.productId) as Record<string, unknown> | undefined;
+        if (!variant) {
+          res.status(400).json({ error: `Selected colour variant is unavailable for ${String(prod.name)}.` });
+          return;
+        }
+
+        if (prod.product_type === 'ready_to_ship') {
+          hasReady = true;
+          const inv = db
+            .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+            .get(variant.id, item.sizeCode) as { stock_qty: number } | undefined;
+          if (!inv || inv.stock_qty < qty) {
+            res.status(400).json({
+              error: `Insufficient stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${item.sizeCode}).`,
+            });
+            return;
+          }
+        } else {
+          hasCustom = true;
+        }
+
+        const vImg = db
+          .prepare(`SELECT image_url FROM variant_images WHERE variant_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
+          .get(variant.id) as { image_url: string } | undefined;
+        const pImg = db
+          .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
+          .get(prod.id) as { image_url: string } | undefined;
+
+        const taskKey = String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim();
+        const taskUnlocked =
+          Boolean(taskKey) &&
+          Boolean(
+            buildCustomerTaskSessionResponse({
+              productRow: prod,
+              sessionKey: taskKey,
+              userId: req.user!.id,
+            }).unlockedSpecialPrice
+          );
+
+        const normalBreakdown = calculateCustomerPriceBreakdown({
+          productId: Number(prod.id),
+          productType: prod.product_type as ProductType,
+          categoryId: Number(prod.category_id),
+          advancePercentage: Number(prod.advance_percentage),
+          variantPriceAdjustment: Number(variant.price_adjustment),
+          quantity: qty,
+          deliveryMode,
+          distanceKm,
+          urgentStitching: Boolean(item.urgentStitching),
+          premiumPackaging: Boolean(item.premiumPackaging),
+          includeDelivery: idx === 0,
+          userId: req.user!.id,
+          taskUnlockedSpecialPrice: false,
+        });
+
+        const breakdown = taskUnlocked
+          ? calculateCustomerPriceBreakdown({
+              productId: Number(prod.id),
+              productType: prod.product_type as ProductType,
+              categoryId: Number(prod.category_id),
+              advancePercentage: Number(prod.advance_percentage),
+              variantPriceAdjustment: Number(variant.price_adjustment),
+              quantity: qty,
+              deliveryMode,
+              distanceKm,
+              urgentStitching: Boolean(item.urgentStitching),
+              premiumPackaging: Boolean(item.premiumPackaging),
+              includeDelivery: idx === 0,
+              userId: req.user!.id,
+              taskUnlockedSpecialPrice: true,
+            })
+          : normalBreakdown;
+
+        subtotal +=
+          (breakdown.baseDressPrice +
+            breakdown.fabricPrice +
+            breakdown.stitchingFee +
+            breakdown.embroideryFee +
+            breakdown.customizationFee) *
+          qty;
+        discountTotal += breakdown.discountAmount * qty;
+        taxTotal += breakdown.taxAmount;
+        deliveryCharge += breakdown.deliveryCharge;
+        packagingCharge += breakdown.packagingCharge * qty;
+        totalAmount += breakdown.lineTotal;
+        dueNow += breakdown.advanceAmount;
+        remainingBalance += breakdown.remainingBalance;
+
+        preparedItems.push({
+          product: prod,
+          variant,
+          variantImage: vImg?.image_url || pImg?.image_url || '',
+          input: { ...item, quantity: qty },
+          breakdown,
+          pricingMode: taskUnlocked ? ('task_completion' as const) : ('normal' as const),
+          normalUnitPrice: normalBreakdown.unitTotal,
+          specialUnitPrice: taskUnlocked ? breakdown.unitTotal : null,
+          taskKey,
+        } as unknown as (typeof preparedItems)[number]);
+      }
+
+      const rawCouponCode = String((body as { couponCode?: string }).couponCode || '').trim();
+      let appliedCouponCode = '';
+      let appliedCouponId: number | null = null;
+      let couponDiscountAmount = 0;
+
+      if (rawCouponCode) {
+        const evalRes = evaluateCouponDiscount({
+          code: rawCouponCode,
+          userId: req.user!.id,
+          items: preparedItems.map((pi) => ({
+            productId: Number(pi.product.id),
+            lineTotal: pi.breakdown.lineTotal,
+          })),
+        });
+        if (!evalRes.valid) {
+          res.status(400).json({ error: evalRes.error || 'Invalid coupon code.' });
+          return;
+        }
+        couponDiscountAmount = Math.min(totalAmount, evalRes.discountAmount);
+        appliedCouponCode = evalRes.code;
+        appliedCouponId = evalRes.couponId ?? null;
+        const origTotal = totalAmount;
+        totalAmount = Math.max(0, totalAmount - couponDiscountAmount);
+        discountTotal += couponDiscountAmount;
+        if (origTotal > 0) {
+          const ratio = totalAmount / origTotal;
+          dueNow = Math.round(dueNow * ratio);
+          remainingBalance = Math.max(0, totalAmount - dueNow);
+        }
+      }
+
+      const summaryType =
+        hasReady && hasCustom ? 'mixed' : hasCustom ? 'custom_stitching' : 'ready_to_ship';
+      const orderNumber = `ZK-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+      const overallAdvPct = totalAmount > 0 ? Math.round((dueNow / totalAmount) * 100) : 100;
+      const extendedPrepared = preparedItems as unknown as Array<{
+        product: Record<string, unknown>;
+        variant: Record<string, unknown>;
+        variantImage: string;
+        input: CartItemInput;
+        breakdown: ReturnType<typeof calculateCustomerPriceBreakdown>;
+        pricingMode: 'normal' | 'task_completion';
+        normalUnitPrice: number;
+        specialUnitPrice: number | null;
+        taskKey: string;
+      }>;
+      const anyTaskCompleted = extendedPrepared.some((pi) => pi.pricingMode === 'task_completion');
+      const firstTaskKey = extendedPrepared.find((pi) => pi.taskKey)?.taskKey || '';
+
+      const initialOrderStatus = isCodOrder ? 'Order Confirmed' : 'Payment Pending';
+      const effectiveDueNow = isCodOrder ? 0 : dueNow;
+      const effectiveRemainingBalance = isCodOrder ? totalAmount : remainingBalance;
+
+      const orderRes = db
+        .prepare(
+          `INSERT INTO orders (
+            order_number, user_id, customer_name, customer_email, customer_phone,
+            delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
+            discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
+            advance_percentage, amount_paid, remaining_balance, payment_status,
+            order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
+            order_pricing_type, task_session_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          orderNumber,
+          req.user!.id,
+          body.address.fullName,
+          req.user!.email,
+          body.address.phone,
+          JSON.stringify(body.address),
+          summaryType,
+          subtotal,
+          JSON.stringify(preparedItems.map((i) => i.breakdown)),
+          discountTotal,
+          taxTotal,
+          deliveryCharge,
+          packagingCharge,
+          totalAmount,
+          overallAdvPct,
+          totalAmount,
+          initialOrderStatus,
+          deliveryMode,
+          hasCustom ? 'pending' : 'not_applicable',
+          appliedCouponCode,
+          couponDiscountAmount,
+          anyTaskCompleted ? 'task_completion' : 'normal',
+          firstTaskKey
+        );
+
+      if (appliedCouponId) {
+        db.prepare(`UPDATE coupons SET used_count = used_count + 1, updated_at = datetime('now') WHERE id = ?`).run(
+          appliedCouponId
+        );
+      }
+
+      const orderId = Number(orderRes.lastInsertRowid);
+
+      const insertItem = db.prepare(
+        `INSERT INTO order_items (
+          order_id, product_id, variant_id, product_name, product_type,
+          color_name, color_image_url, size_code, fabric_selected, quantity,
+          unit_price, advance_percentage, advance_amount, remaining_amount,
+          price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const item of extendedPrepared) {
+        const itemRes = insertItem.run(
+          orderId,
+          Number(item.product.id),
+          Number(item.variant.id),
+          String(item.product.name),
+          String(item.product.product_type),
+          String(item.variant.color_name),
+          item.variantImage,
+          item.input.sizeCode,
+          item.input.fabricSelected || String(item.product.fabric_name),
+          item.input.quantity,
+          item.breakdown.unitTotal,
+          item.breakdown.advancePercentage,
+          item.breakdown.advanceAmount,
+          item.breakdown.remainingBalance,
+          JSON.stringify(item.breakdown),
+          item.input.customizationNotes || '',
+          item.pricingMode,
+          item.normalUnitPrice,
+          item.specialUnitPrice
+        );
+        const orderItemId = Number(itemRes.lastInsertRowid);
+
+        if (isCodOrder && item.product.product_type === 'ready_to_ship') {
+          db.prepare(
+            `UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
+          ).run(Number(item.input.quantity), Number(item.variant.id), String(item.input.sizeCode));
+        }
+
+        if (item.product.product_type === 'custom_stitching') {
+          db.prepare(
+            `INSERT INTO measurements (order_id, order_item_id, user_id, size_mode, standard_size, status)
+             VALUES (?, ?, ?, ?, ?, 'pending')`
+          ).run(
+            orderId,
+            orderItemId,
+            req.user!.id,
+            item.input.sizeCode === 'Custom' ? 'custom' : 'standard',
+            item.input.sizeCode === 'Custom' ? '' : item.input.sizeCode
+          );
+          db.prepare(
+            `INSERT INTO customization_requests (order_id, order_item_id, user_id, special_instructions, status)
+             VALUES (?, ?, ?, ?, 'requested')`
+          ).run(orderId, orderItemId, req.user!.id, item.input.customizationNotes || '');
+        }
+      }
+
+      createOrSyncParcelForOrder(orderId, req.user!.email, 'Order Confirmed');
+
+      let whatsappResult = null;
+      if (isCodOrder && hasCustom) {
+        const customItem = db
+          .prepare(`SELECT * FROM order_items WHERE order_id = ? AND product_type = 'custom_stitching' LIMIT 1`)
+          .get(orderId) as Record<string, unknown> | undefined;
+        if (customItem) {
+          whatsappResult = await dispatchCustomMeasurementWhatsApp({
+            orderId,
+            orderNumber,
+            userId: req.user!.id,
+            customerPhone: body.address.phone,
+            customerName: body.address.fullName,
+            designName: String(customItem.product_name),
+            colorName: String(customItem.color_name),
+            fabricSelected: String(customItem.fabric_selected),
+            appBaseUrl: getAppBaseUrl(req),
+          });
+          db.prepare(`UPDATE orders SET order_status = 'Measurement Pending' WHERE id = ?`).run(orderId);
+        }
+      }
+
+      const gatewayOrder = isCodOrder
+        ? {
+            gateway: 'demo_verified' as const,
+            gatewayOrderId: `cod_${crypto.randomBytes(6).toString('hex')}`,
+            amountPaise: Math.round(totalAmount * 100),
+            currency: 'INR',
+            keyId: '',
+            mode: 'demo' as const,
+          }
+        : await createGatewayOrder({
+            amountInr: dueNow,
+            receipt: orderNumber,
+          });
+
+      const paymentStage = !isCodOrder && hasCustom && remainingBalance > 0 ? 'advance' : 'full';
+      const payRes = db
+        .prepare(
+          `INSERT INTO payments (
+            order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'created')`
+        )
+        .run(
+          orderId,
+          req.user!.id,
+          gatewayOrder.gateway,
+          gatewayOrder.gatewayOrderId,
+          paymentMethod,
+          paymentStage,
+          isCodOrder ? totalAmount : effectiveDueNow
+        );
+
+      const emailNotification = await sendAdminOrderEmailNotification({
+        orderId,
+        eventType: 'new_order',
+        eventContext: `New order placed (${isCodOrder ? 'Cash on Delivery · ₹0 fee' : paymentMethod.toUpperCase()}, ${deliveryMode} delivery).`,
+      });
+
+      res.status(201).json({
+        orderId,
+        orderNumber,
+        totalAmount,
+        dueNow: effectiveDueNow,
+        remainingBalance: effectiveRemainingBalance,
+        paymentMethod,
+        paymentStatus: 'pending',
+        amountPaid: 0,
+        codConfirmed: isCodOrder,
+        paymentId: Number(payRes.lastInsertRowid),
+        gatewayOrder,
+        whatsapp: whatsappResult,
+        emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Checkout initialization failed.' });
+    }
+  });
+
+  app.post('/api/payments/verify', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as {
+      orderNumber: string;
+      gatewayOrderId: string;
+      razorpayPaymentId?: string;
+      razorpaySignature?: string;
+      method?: 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
+    };
+
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(body.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const payment = db
+      .prepare(`SELECT * FROM payments WHERE order_id = ? AND gateway_order_id = ?`)
+      .get(Number(order.id), String(body.gatewayOrderId || '')) as Record<string, unknown> | undefined;
+    if (!payment) {
+      res.status(404).json({ error: 'Payment transaction record not found.' });
+      return;
+    }
+
+    if (String(payment.method) === 'cod') {
+      res.json({
+        verified: true,
+        orderNumber: String(order.order_number),
+        paymentStatus: String(order.payment_status),
+        amountPaid: Number(order.amount_paid),
+        remainingBalance: Number(order.remaining_balance),
+        paymentMethod: 'cod',
+        codConfirmed: true,
+      });
+      return;
+    }
+
+    if (payment.gateway === 'razorpay') {
+      const ok = verifyRazorpaySignature({
+        razorpayOrderId: String(body.gatewayOrderId),
+        razorpayPaymentId: String(body.razorpayPaymentId || ''),
+        razorpaySignature: String(body.razorpaySignature || ''),
+      });
+      if (!ok) {
+        db.prepare(`UPDATE payments SET status = 'failed' WHERE id = ?`).run(Number(payment.id));
+        await sendAdminOrderEmailNotification({
+          orderId: Number(order.id),
+          eventType: 'payment_update',
+          eventContext: 'Payment verification failed due to invalid gateway signature.',
+        });
+        res.status(400).json({ error: 'Payment signature verification failed.' });
+        return;
+      }
+    }
+
+    const gatewayPaymentId =
+      body.razorpayPaymentId || `demo_pay_${crypto.randomBytes(6).toString('hex')}`;
+    const chosenMethod = ['upi', 'card', 'netbanking', 'wallet'].includes(String(body.method))
+      ? String(body.method)
+      : String(payment.method);
+
+    db.prepare(
+      `UPDATE payments SET status = 'verified', gateway_payment_id = ?, gateway_signature = ?, method = ?, verified_at = datetime('now') WHERE id = ?`
+    ).run(gatewayPaymentId, String(body.razorpaySignature || 'demo_verified'), chosenMethod, Number(payment.id));
+
+    const paidAmount = Number(payment.amount);
+    const prevPaid = Number(order.amount_paid);
+    const newPaid = prevPaid + paidAmount;
+    const totalAmount = Number(order.total_amount);
+    const newRemaining = Math.max(0, totalAmount - newPaid);
+
+    const paymentStage = String(payment.payment_stage);
+    const isCustom = order.product_type_summary !== 'ready_to_ship';
+
+    let newPaymentStatus = 'paid';
+    let newOrderStatus = 'Order Confirmed';
+
+    if (paymentStage === 'advance' || newRemaining > 0) {
+      newPaymentStatus = 'advance_paid';
+      newOrderStatus = 'Advance Payment Received';
+    } else if (paymentStage === 'remaining_balance') {
+      newPaymentStatus = 'paid';
+      newOrderStatus =
+        String(order.order_status) === 'Payment Pending' ? 'Order Confirmed' : String(order.order_status);
+    }
+
+    db.prepare(
+      `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, order_status = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(newPaid, newRemaining, newPaymentStatus, newOrderStatus, Number(order.id));
+
+    // Deduct Ready-to-Ship inventory after verified payment
+    if (paymentStage !== 'remaining_balance') {
+      const items = db
+        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+        .all(Number(order.id)) as Array<Record<string, unknown>>;
+      for (const item of items) {
+        if (item.product_type === 'ready_to_ship') {
+          db.prepare(
+            `UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
+          ).run(Number(item.quantity), Number(item.variant_id), String(item.size_code));
+        }
+      }
+    }
+
+    // Dispatch WhatsApp measurement link for Custom-Stitching orders after advance payment
+    let whatsappResult = null;
+    if (isCustom && paymentStage !== 'remaining_balance') {
+      const customItem = db
+        .prepare(`SELECT * FROM order_items WHERE order_id = ? AND product_type = 'custom_stitching' LIMIT 1`)
+        .get(Number(order.id)) as Record<string, unknown> | undefined;
+      if (customItem) {
+        whatsappResult = await dispatchCustomMeasurementWhatsApp({
+          orderId: Number(order.id),
+          orderNumber: String(order.order_number),
+          userId: req.user!.id,
+          customerPhone: String(order.customer_phone),
+          customerName: String(order.customer_name),
+          designName: String(customItem.product_name),
+          colorName: String(customItem.color_name),
+          fabricSelected: String(customItem.fabric_selected),
+          appBaseUrl: getAppBaseUrl(req),
+        });
+        db.prepare(`UPDATE orders SET order_status = 'Measurement Pending' WHERE id = ?`).run(Number(order.id));
+      }
+    }
+
+    createOrSyncParcelForOrder(
+      Number(order.id),
+      req.user!.email,
+      isCustom ? 'Preparing' : 'Order Confirmed'
+    );
+
+    await sendAdminOrderEmailNotification({
+      orderId: Number(order.id),
+      eventType: 'payment_update',
+      eventContext: `Payment verified (${chosenMethod.toUpperCase()}, stage: ${paymentStage}, paid now: INR ${paidAmount}, total paid: INR ${newPaid}).`,
+    });
+
+    res.json({
+      verified: true,
+      orderNumber: String(order.order_number),
+      paymentStatus: newPaymentStatus,
+      amountPaid: newPaid,
+      remainingBalance: newRemaining,
+      whatsapp: whatsappResult,
+    });
+  });
+
+  app.post('/api/orders/:orderNumber/pay-balance', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const remaining = Number(order.remaining_balance);
+    if (remaining <= 0) {
+      res.status(400).json({ error: 'No remaining balance due on this order.' });
+      return;
+    }
+
+    const gatewayOrder = await createGatewayOrder({
+      amountInr: remaining,
+      receipt: `${String(order.order_number)}-BAL`,
+    });
+    const method = (req.body as { method?: string }).method || 'upi';
+    db.prepare(
+      `INSERT INTO payments (order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status)
+       VALUES (?, ?, ?, ?, ?, 'remaining_balance', ?, 'INR', 'created')`
+    ).run(
+      Number(order.id),
+      req.user!.id,
+      gatewayOrder.gateway,
+      gatewayOrder.gatewayOrderId,
+      ['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(method) ? method : 'upi',
+      remaining
+    );
+
+    res.json({
+      orderNumber: String(order.order_number),
+      dueNow: remaining,
+      gatewayOrder,
+    });
+  });
+
+  // ==================== CUSTOMER ORDERS & MEASUREMENTS ====================
+  app.get('/api/orders', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orders = db
+      .prepare(`SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC`)
+      .all(req.user!.id) as Array<Record<string, unknown>>;
+    const hydrated = orders.map((o) => {
+      const orderId = Number(o.id);
+      const items = db
+        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+        .all(orderId) as Array<Record<string, unknown>>;
+      const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(orderId);
+      const notifications = db.prepare(`SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC`).all(orderId);
+      const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(orderId);
+      const returnRows = db
+        .prepare(`SELECT * FROM return_requests WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC`)
+        .all(orderId, req.user!.id) as Array<Record<string, unknown>>;
+      const returnRequests = returnRows.map((rr) => hydrateReturnRequest(rr, false));
+      const returnEligibilityByItemId: Record<number, ReturnType<typeof computeOrderItemEligibility>> = {};
+      for (const item of items) {
+        const itemId = Number(item.id);
+        returnEligibilityByItemId[itemId] = computeOrderItemEligibility({
+          orderStatus: String(o.order_status),
+          deliveredAt: o.delivered_at ? String(o.delivered_at) : null,
+          orderItemId: itemId,
+          productType: item.product_type as ProductType,
+        });
+      }
+      return {
+        ...o,
+        deliveryAddress: JSON.parse(String(o.delivery_address_json)),
+        items,
+        measurements,
+        payments,
+        returnEligibilityByItemId,
+        returnRequests,
+        notifications: notifications.map((n) => ({
+          ...n,
+          manualWhatsAppUrl: buildManualWhatsAppUrl(String(n.recipient_phone), String(n.message_body)),
+        })),
+      };
+    });
+    res.json({ orders: hydrated });
+  });
+
+  app.get('/api/orders/:orderNumber', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const items = db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(order.id));
+    const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(order.id));
+    const customizations = db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(order.id));
+    const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
+    const refunds = db.prepare(`SELECT * FROM refunds WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
+    const notifications = db
+      .prepare(`SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC`)
+      .all(Number(order.id))
+      .map((n) => ({
+        ...n,
+        manualWhatsAppUrl: buildManualWhatsAppUrl(String(n.recipient_phone), String(n.message_body)),
+      }));
+
+    res.json({
+      order: {
+        ...order,
+        deliveryAddress: JSON.parse(String(order.delivery_address_json)),
+        items,
+        measurements,
+        customizations,
+        payments,
+        refunds,
+        notifications,
+      },
+    });
+  });
+
+  app.post('/api/orders/:orderNumber/refund-request', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const reason = String((req.body as { reason?: string }).reason || '').trim();
+    if (!reason) {
+      res.status(400).json({ error: 'Please provide a reason for your refund request.' });
+      return;
+    }
+    const paid = Number(order.amount_paid);
+    if (paid <= 0) {
+      res.status(400).json({ error: 'No verified payment found to refund.' });
+      return;
+    }
+    const lastPayment = db
+      .prepare(`SELECT id FROM payments WHERE order_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1`)
+      .get(Number(order.id)) as { id: number } | undefined;
+
+    db.prepare(
+      `INSERT INTO refunds (order_id, payment_id, amount, reason, status) VALUES (?, ?, ?, ?, 'requested')`
+    ).run(Number(order.id), lastPayment?.id ?? null, paid, reason);
+
+    await sendAdminOrderEmailNotification({
+      orderId: Number(order.id),
+      eventType: 'payment_update',
+      eventContext: `Customer submitted a refund request (INR ${paid}): ${reason}`,
+    });
+
+    res.status(201).json({ submitted: true });
+  });
+
+  app.post('/api/orders/:orderNumber/cancel', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const currentStatus = String(order.order_status || '');
+    if (currentStatus === 'Cancelled') {
+      res.status(400).json({ error: 'Order is already cancelled.' });
+      return;
+    }
+    if (['Shipped', 'Out for Delivery', 'Delivered'].includes(currentStatus)) {
+      res.status(400).json({ error: 'Dispatched or delivered orders cannot be cancelled directly.' });
+      return;
+    }
+    const reason = String((req.body as { reason?: string }).reason || '').trim();
+    db.prepare(`UPDATE orders SET order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
+      Number(order.id)
+    );
+
+    const emailNotification = await sendAdminOrderEmailNotification({
+      orderId: Number(order.id),
+      eventType: 'order_cancellation',
+      eventContext: reason
+        ? `Order cancelled by customer. Reason: ${reason}`
+        : 'Order cancelled by customer.',
+    });
+
+    res.json({
+      cancelled: true,
+      orderNumber: String(order.order_number),
+      orderStatus: 'Cancelled',
+      emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
+    });
+  });
+
+  // ==================== CUSTOMER SUPPORT TICKETS ====================
+  app.get('/api/customer/support-tickets', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ tickets: listSupportTickets({ userId: req.user!.id }) });
+  });
+
+  app.post('/api/customer/support-tickets', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as {
+      orderNumber?: string;
+      category?: SupportTicketCategory;
+      subject?: string;
+      message?: string;
+    };
+    const subject = String(b.subject || '').trim();
+    const message = String(b.message || '').trim();
+    if (subject.length < 3 || message.length < 5) {
+      res.status(400).json({ error: 'Please provide a clear subject and detailed message (min 5 characters).' });
+      return;
+    }
+
+    let orderId: number | null = null;
+    let resolvedOrderNumber = '';
+    if (b.orderNumber && String(b.orderNumber).trim()) {
+      const ord = db
+        .prepare(`SELECT id, order_number FROM orders WHERE order_number = ? AND user_id = ?`)
+        .get(String(b.orderNumber).trim(), req.user!.id) as { id: number; order_number: string } | undefined;
+      if (!ord) {
+        res.status(404).json({ error: 'Selected order number was not found under your account.' });
+        return;
+      }
+      orderId = Number(ord.id);
+      resolvedOrderNumber = ord.order_number;
+    }
+
+    const created = createSupportTicket({
+      userId: req.user!.id,
+      customerName: req.user!.name,
+      customerEmail: req.user!.email,
+      customerPhone: req.user!.phone,
+      orderId,
+      orderNumber: resolvedOrderNumber,
+      category: b.category || 'query',
+      subject,
+      message,
+    });
+    res.status(201).json({ ticket: created });
+  });
+
+  // ==================== CUSTOMER 3-DAY RETURN & EXCHANGE SYSTEM ====================
+  app.post('/api/returns/upload-image', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP proof photos are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'return')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 18) || 'return';
+    const targetName = `ret-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  app.get('/api/returns/exchange-options/:orderItemId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orderItemId = Number(req.params.orderItemId);
+    if (!Number.isInteger(orderItemId) || orderItemId <= 0) {
+      res.status(400).json({ error: 'Valid order item ID is required.' });
+      return;
+    }
+    const row = db
+      .prepare(
+        `SELECT oi.id, oi.quantity, oi.product_type, o.user_id
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE oi.id = ? AND o.user_id = ?`
+      )
+      .get(orderItemId, req.user!.id) as
+      | { id: number; quantity: number; product_type: string; user_id: number }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Order item not found for your account.' });
+      return;
+    }
+    res.json({
+      isCustomStitching: row.product_type === 'custom_stitching',
+      options: getExchangeStockOptionsForOrderItem(orderItemId, Number(row.quantity)),
+    });
+  });
+
+  app.get('/api/returns/refund-preview', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orderNumber = String(req.query.orderNumber || '').trim();
+    const orderItemId = Number(req.query.orderItemId);
+    const reasonCode = typeof req.query.reasonCode === 'string' ? req.query.reasonCode.trim() : undefined;
+    if (!orderNumber || !Number.isInteger(orderItemId) || orderItemId <= 0) {
+      res.status(400).json({ error: 'Valid orderNumber and orderItemId are required.' });
+      return;
+    }
+    const order = db
+      .prepare(`SELECT id FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(orderNumber, req.user!.id) as { id: number } | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found for your account.' });
+      return;
+    }
+    const breakdown = calculateReturnRefundBreakdown({
+      orderId: Number(order.id),
+      orderItemId,
+      reasonCode,
+    });
+    if (!breakdown) {
+      res.status(404).json({ error: 'Order item not found inside this order.' });
+      return;
+    }
+    res.json({ refundCalculation: breakdown });
+  });
+
+  app.get('/api/returns', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ requests: getCustomerReturnRequests(req.user!.id) });
+  });
+
+  app.post('/api/returns', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as {
+      orderNumber?: string;
+      orderItemId?: number;
+      requestType?: ReturnRequestType;
+      reasonCode?: ReturnReasonCode;
+      customerExplanation?: string;
+      imageUrls?: string[];
+      replacementVariantId?: number;
+      replacementSizeCode?: string;
+    };
+
+    const orderNumber = String(body.orderNumber || '').trim();
+    const orderItemId = Number(body.orderItemId);
+    const requestType: ReturnRequestType = body.requestType === 'exchange' ? 'exchange' : 'return';
+    const reasonCode = String(body.reasonCode || '') as ReturnReasonCode;
+    const customerExplanation = String(body.customerExplanation || '').trim();
+
+    if (!orderNumber || !Number.isInteger(orderItemId) || orderItemId <= 0) {
+      res.status(400).json({ error: 'Valid order number and order item are required.' });
+      return;
+    }
+    const reasonMeta = RETURN_REASON_CATALOG[reasonCode];
+    if (!reasonMeta) {
+      res.status(400).json({ error: 'Please select a valid return or exchange reason.' });
+      return;
+    }
+    if (customerExplanation.length < 10) {
+      res.status(400).json({ error: 'Please provide a detailed explanation (at least 10 characters).' });
+      return;
+    }
+
+    const rawImages = Array.isArray(body.imageUrls) ? body.imageUrls : [];
+    const imageUrls = Array.from(
+      new Set(rawImages.map((u) => String(u || '').trim()).filter(isSafeReturnImageUrl))
+    ).slice(0, 5);
+    if (rawImages.length > 0 && imageUrls.length === 0) {
+      res.status(400).json({ error: 'Uploaded return photos must use valid server upload URLs.' });
+      return;
+    }
+
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(orderNumber, req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found for your account.' });
+      return;
+    }
+
+    const orderId = Number(order.id);
+    const item = db
+      .prepare(`SELECT * FROM order_items WHERE id = ? AND order_id = ?`)
+      .get(orderItemId, orderId) as Record<string, unknown> | undefined;
+    if (!item) {
+      res.status(404).json({ error: 'Order item not found inside this order.' });
+      return;
+    }
+
+    const productType = item.product_type as ProductType;
+    const isCustomStitching = productType === 'custom_stitching';
+
+    if (isCustomStitching && !reasonMeta.customStitchingAllowed) {
+      res.status(400).json({
+        error:
+          'Ordinary change-of-mind or standard size returns are not permitted for custom-stitched garments. Please select Defective stitching, Incorrect measurements against confirmed specifications, Damaged product, Wrong product, Different from product description, or Quality issue for Admin review.',
+      });
+      return;
+    }
+    if (!isCustomStitching && !reasonMeta.readyToShipAllowed) {
+      res.status(400).json({ error: 'Selected reason is specific to custom-stitched items.' });
+      return;
+    }
+    if (isCustomStitching && requestType === 'exchange') {
+      res.status(400).json({
+        error:
+          'Instant ready-stock exchanges are not available for bespoke custom-stitched garments. Please submit a Return / Defect Review request so our Atelier Admin can resolve it manually.',
+      });
+      return;
+    }
+
+    const eligibility = computeOrderItemEligibility({
+      orderStatus: String(order.order_status),
+      deliveredAt: order.delivered_at ? String(order.delivered_at) : null,
+      orderItemId,
+      productType,
+    });
+
+    if (!eligibility.isDelivered || !eligibility.deliveredAt || !eligibility.returnDeadlineAt) {
+      res.status(400).json({ error: 'Return & exchange requests are only permitted after delivery.' });
+      return;
+    }
+    if (eligibility.hasActiveRequest) {
+      res.status(409).json({
+        error: `An active return/exchange request (${eligibility.activeReturnNumber}) already exists for this order item.`,
+      });
+      return;
+    }
+
+    const isStatutoryException = !eligibility.withinStandardWindow && reasonMeta.isStatutory;
+    if (!eligibility.withinStandardWindow && !reasonMeta.isStatutory) {
+      res.status(400).json({
+        error:
+          'Return Window Closed: standard 3-day return period has expired. Wrong, defective, damaged, or misdescribed items remain covered under statutory consumer rights.',
+      });
+      return;
+    }
+
+    let replacementVariant: { id: number; color_name: string } | undefined;
+    let replacementSizeCode = '';
+    let replacementStockQty = 0;
+
+    if (requestType === 'exchange') {
+      const repVarId = Number(body.replacementVariantId);
+      replacementSizeCode = String(body.replacementSizeCode || '').trim();
+      if (!Number.isInteger(repVarId) || repVarId <= 0 || !replacementSizeCode) {
+        res.status(400).json({ error: 'Please select an available replacement colour and size.' });
+        return;
+      }
+      replacementVariant = db
+        .prepare(
+          `SELECT id, color_name FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`
+        )
+        .get(repVarId, Number(item.product_id)) as { id: number; color_name: string } | undefined;
+      if (!replacementVariant) {
+        res.status(400).json({ error: 'Selected replacement colour variant is unavailable.' });
+        return;
+      }
+      const inv = db
+        .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+        .get(repVarId, replacementSizeCode) as { stock_qty: number } | undefined;
+      replacementStockQty = inv ? Number(inv.stock_qty) : 0;
+      if (replacementStockQty < Number(item.quantity)) {
+        res.status(400).json({
+          error: `Selected replacement (${replacementVariant.color_name}, Size ${replacementSizeCode}) is out of stock (available: ${replacementStockQty}).`,
+        });
+        return;
+      }
+    }
+
+    const returnNumber = generateReturnNumber();
+    let createdReturnId = 0;
+    const refundBreakdown = calculateReturnRefundBreakdown({
+      orderId,
+      orderItemId,
+      reasonCode,
+    });
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const duplicateCheck = db
+        .prepare(
+          `SELECT rr.return_number
+           FROM return_request_items rri
+           JOIN return_requests rr ON rr.id = rri.return_request_id
+           WHERE rri.order_item_id = ? AND rr.status NOT IN ('Rejected', 'Return Rejected')
+           LIMIT 1`
+        )
+        .get(orderItemId) as { return_number: string } | undefined;
+      if (duplicateCheck) {
+        throw new Error(`DUPLICATE:${duplicateCheck.return_number}`);
+      }
+
+      const qty = Number(item.quantity);
+      const unitPrice = Number(item.unit_price);
+      const lineTotal = unitPrice * qty;
+
+      const reqInsert = db
+        .prepare(
+          `INSERT INTO return_requests (
+            return_number, order_id, user_id, request_type, reason_code, reason_label,
+            customer_explanation, is_statutory_exception, is_custom_stitching,
+            delivered_at_snapshot, return_deadline_at, status, customer_comment
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?)`
+        )
+        .run(
+          returnNumber,
+          orderId,
+          req.user!.id,
+          requestType,
+          reasonCode,
+          reasonMeta.label,
+          customerExplanation,
+          isStatutoryException ? 1 : 0,
+          isCustomStitching ? 1 : 0,
+          eligibility.deliveredAt,
+          eligibility.returnDeadlineAt,
+          isCustomStitching || reasonMeta.isStatutory
+            ? 'Received and queued for Atelier Admin review.'
+            : 'Return requested and awaiting Admin review.'
+        );
+      createdReturnId = Number(reqInsert.lastInsertRowid);
+
+      db.prepare(
+        `INSERT INTO return_request_items (
+          return_request_id, order_item_id, product_id, variant_id, product_name,
+          product_type, color_name, color_image_url, size_code, quantity,
+          purchase_unit_price, purchase_line_total
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        createdReturnId,
+        orderItemId,
+        Number(item.product_id),
+        Number(item.variant_id),
+        String(item.product_name),
+        productType,
+        String(item.color_name),
+        String(item.color_image_url),
+        String(item.size_code),
+        qty,
+        unitPrice,
+        lineTotal
+      );
+
+      if (refundBreakdown && requestType === 'return') {
+        db.prepare(
+          `INSERT INTO refund_calculations (
+            return_request_id, order_id, order_item_id, product_id,
+            customer_paid_amount, product_selling_price, return_pickup_charge,
+            other_disclosed_deductions, applicable_deductions, deduction_disclosed,
+            deduction_reason, final_refund_amount, calculation_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          createdReturnId,
+          orderId,
+          orderItemId,
+          Number(item.product_id),
+          refundBreakdown.customerPaidAmount,
+          refundBreakdown.productSellingPrice,
+          refundBreakdown.returnPickupCharge,
+          refundBreakdown.otherDisclosedDeductions,
+          refundBreakdown.applicableDeductions,
+          refundBreakdown.deductionDisclosed ? 1 : 0,
+          refundBreakdown.deductionReason,
+          refundBreakdown.finalRefundAmount,
+          JSON.stringify(refundBreakdown)
+        );
+      }
+
+      const insertImgStmt = db.prepare(
+        `INSERT INTO return_images (return_request_id, image_url, caption, uploaded_by_user_id) VALUES (?, ?, ?, ?)`
+      );
+      for (const imgUrl of imageUrls) {
+        insertImgStmt.run(createdReturnId, imgUrl, 'Customer uploaded proof photo', req.user!.id);
+      }
+
+      db.prepare(`INSERT INTO return_pickups (return_request_id, pickup_status) VALUES (?, 'not_scheduled')`).run(
+        createdReturnId
+      );
+
+      if (requestType === 'exchange' && replacementVariant) {
+        db.prepare(
+          `INSERT INTO exchange_records (
+            return_request_id, order_id, original_order_item_id, replacement_product_id,
+            replacement_variant_id, replacement_color_name, replacement_size_code,
+            stock_verified, stock_qty_snapshot, status, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'requested', ?)`
+        ).run(
+          createdReturnId,
+          orderId,
+          orderItemId,
+          Number(item.product_id),
+          replacementVariant.id,
+          replacementVariant.color_name,
+          replacementSizeCode,
+          replacementStockQty,
+          `Customer requested exchange to ${replacementVariant.color_name} / Size ${replacementSizeCode} (stock verified at submission: ${replacementStockQty}).`
+        );
+      }
+
+      const historyNoteParts = [`Submitted ${requestType} request for ${String(item.product_name)} (${reasonMeta.label}).`];
+      if (isCustomStitching) {
+        historyNoteParts.push('Custom-stitched item defect/specification complaint routed for manual Admin review.');
+      } else if (isStatutoryException) {
+        historyNoteParts.push('Submitted beyond standard 3-day window under statutory consumer protection review.');
+      }
+      db.prepare(
+        `INSERT INTO return_status_history (
+          return_request_id, status, note, internal_only, actor_role, actor_email
+        ) VALUES (?, 'Return Requested', ?, 0, 'customer', ?)`
+      ).run(createdReturnId, historyNoteParts.join(' '), req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId,
+        userId: req.user!.id,
+        customerPhone: String(order.customer_phone),
+        returnNumber,
+        status: 'Return Requested',
+        message: `Your ${requestType} request for ${String(item.product_name)} has been received and will be reviewed shortly.`,
+      });
+
+      db.exec('COMMIT;');
+
+      const linkedParcel = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(orderId) as
+        | { id: number }
+        | undefined;
+      if (linkedParcel) {
+        updateParcelStatus({
+          parcelId: Number(linkedParcel.id),
+          status: 'Return Requested',
+          note: `Customer submitted ${requestType} request (${returnNumber}).`,
+          actorEmail: req.user!.email,
+        });
+      }
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      if (err instanceof Error && err.message.startsWith('DUPLICATE:')) {
+        res.status(409).json({
+          error: `An active return request (${err.message.slice('DUPLICATE:'.length)}) already exists for this order item.`,
+        });
+        return;
+      }
+      throw err;
+    }
+
+    await sendAdminOrderEmailNotification({
+      orderId,
+      eventType: 'payment_update',
+      eventContext: `[Return & Exchange ${returnNumber}] Customer submitted a ${requestType} request (${reasonMeta.label})${isCustomStitching ? ' [Custom-Stitched Manual Review]' : ''}${isStatutoryException ? ' [Statutory Consumer Rights Review]' : ''}.`,
+    });
+
+    const createdRow = db
+      .prepare(`SELECT * FROM return_requests WHERE id = ?`)
+      .get(createdReturnId) as Record<string, unknown>;
+    res.status(201).json({ request: hydrateReturnRequest(createdRow, false) });
+  });
+
+  // Measurement access via auth OR signed WhatsApp token
+  app.get('/api/measurements/access/:orderNumber', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orderNumber = String(req.params.orderNumber || '');
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const tokenPayload = token ? verifyMeasurementToken(token) : null;
+
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ?`)
+      .get(orderNumber) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const authorizedByUser = req.user && (req.user.id === Number(order.user_id) || req.user.role === 'admin');
+    const authorizedByToken =
+      tokenPayload && tokenPayload.orderNumber === orderNumber && tokenPayload.userId === Number(order.user_id);
+
+    if (!authorizedByUser && !authorizedByToken) {
+      res.status(401).json({ error: 'Valid account sign-in or secure measurement link required.' });
+      return;
+    }
+
+    const items = db
+      .prepare(`SELECT * FROM order_items WHERE order_id = ? AND product_type = 'custom_stitching'`)
+      .all(Number(order.id));
+    const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(order.id));
+    const customizations = db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(order.id));
+
+    res.json({
+      order: {
+        id: Number(order.id),
+        orderNumber: String(order.order_number),
+        customerName: String(order.customer_name),
+        orderStatus: String(order.order_status),
+      },
+      items,
+      measurements,
+      customizations,
+    });
+  });
+
+  app.post('/api/measurements/:orderNumber', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orderNumber = String(req.params.orderNumber || '');
+    const body = req.body as Record<string, unknown>;
+    const token = String(body.token || '');
+    const tokenPayload = token ? verifyMeasurementToken(token) : null;
+
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE order_number = ?`)
+      .get(orderNumber) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const authorizedByUser = req.user && (req.user.id === Number(order.user_id) || req.user.role === 'admin');
+    const authorizedByToken =
+      tokenPayload && tokenPayload.orderNumber === orderNumber && tokenPayload.userId === Number(order.user_id);
+
+    if (!authorizedByUser && !authorizedByToken) {
+      res.status(401).json({ error: 'Unauthorized measurement submission.' });
+      return;
+    }
+
+    const orderItemId = Number(body.orderItemId);
+    const sizeMode = body.sizeMode === 'standard' ? 'standard' : 'custom';
+
+    db.prepare(
+      `UPDATE measurements SET
+        size_mode = ?, standard_size = ?, chest = ?, waist = ?, hips = ?,
+        shoulder = ?, sleeve_length = ?, dress_length = ?, neck_depth = ?,
+        armhole = ?, other_measurements = ?, custom_notes = ?, status = 'submitted',
+        updated_at = datetime('now')
+       WHERE order_id = ? AND order_item_id = ?`
+    ).run(
+      sizeMode,
+      String(body.standardSize || ''),
+      String(body.chest || ''),
+      String(body.waist || ''),
+      String(body.hips || ''),
+      String(body.shoulder || ''),
+      String(body.sleeveLength || ''),
+      String(body.dressLength || ''),
+      String(body.neckDepth || ''),
+      String(body.armhole || ''),
+      String(body.otherMeasurements || ''),
+      String(body.customNotes || ''),
+      Number(order.id),
+      orderItemId
+    );
+
+    db.prepare(
+      `UPDATE customization_requests SET
+        neck_change = ?, sleeve_change = ?, length_change = ?,
+        fabric_preference = ?, special_instructions = ?, status = 'under_review',
+        updated_at = datetime('now')
+       WHERE order_id = ? AND order_item_id = ?`
+    ).run(
+      String(body.neckChange || ''),
+      String(body.sleeveChange || ''),
+      String(body.lengthChange || ''),
+      String(body.fabricPreference || ''),
+      String(body.specialInstructions || ''),
+      Number(order.id),
+      orderItemId
+    );
+
+    db.prepare(
+      `UPDATE orders SET order_status = 'Measurements Received', updated_at = datetime('now') WHERE id = ?`
+    ).run(Number(order.id));
+
+    res.json({ saved: true, orderStatus: 'Measurements Received' });
+  });
+
+  // ==================== ADMIN PROTECTED ROUTES ====================
+  app.get('/api/admin/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const totalEmployees = (db.prepare(`SELECT COUNT(*) AS c FROM staff`).get() as { c: number }).c;
+    const activeEmployees = (db.prepare(`SELECT COUNT(*) AS c FROM staff WHERE is_active = 1`).get() as { c: number }).c;
+    const totalCustomers = (
+      db.prepare(`SELECT COUNT(*) AS c FROM users WHERE role = 'customer'`).get() as { c: number }
+    ).c;
+    const totalProducts = (db.prepare(`SELECT COUNT(*) AS c FROM products`).get() as { c: number }).c;
+    const pendingApprovalProducts = (
+      db.prepare(`SELECT COUNT(*) AS c FROM products WHERE approval_status = 'pending_approval'`).get() as { c: number }
+    ).c;
+    const totalOrders = (db.prepare(`SELECT COUNT(*) AS c FROM orders`).get() as { c: number }).c;
+    const readyOrders = (
+      db.prepare(`SELECT COUNT(*) AS c FROM orders WHERE product_type_summary = 'ready_to_ship'`).get() as { c: number }
+    ).c;
+    const customOrders = (
+      db.prepare(`SELECT COUNT(*) AS c FROM orders WHERE product_type_summary != 'ready_to_ship'`).get() as { c: number }
+    ).c;
+    const pendingOrders = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM orders WHERE order_status NOT IN ('Delivered', 'Cancelled')`)
+        .get() as { c: number }
+    ).c;
+    const completedOrders = (
+      db.prepare(`SELECT COUNT(*) AS c FROM orders WHERE order_status = 'Delivered'`).get() as { c: number }
+    ).c;
+    const taskCompletedOrders = (
+      db.prepare(`SELECT COUNT(*) AS c FROM orders WHERE order_pricing_type = 'task_completion'`).get() as { c: number }
+    ).c;
+    const deliveredParcels = (
+      db.prepare(`SELECT COUNT(*) AS c FROM parcels WHERE parcel_status = 'Delivered'`).get() as { c: number }
+    ).c;
+    const returnRequests = (
+      db.prepare(`SELECT COUNT(*) AS c FROM return_requests`).get() as { c: number }
+    ).c;
+    const pendingRefunds = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM return_requests
+           WHERE request_type = 'return'
+             AND status NOT IN ('Rejected', 'Return Rejected', 'Refund Completed')`
+        )
+        .get() as { c: number }
+    ).c;
+    const financials = db
+      .prepare(
+        `SELECT
+          COALESCE(SUM(total_amount), 0) AS totalSales,
+          COALESCE(SUM(amount_paid), 0) AS paymentReceived,
+          COALESCE(SUM(remaining_balance), 0) AS remainingBalances
+         FROM orders WHERE order_status != 'Cancelled'`
+      )
+      .get() as { totalSales: number; paymentReceived: number; remainingBalances: number };
+    const companyFinSummary = getCompanyFinancialSummary();
+    const advanceReceived = (
+      db
+        .prepare(`SELECT COALESCE(SUM(amount), 0) AS a FROM payments WHERE payment_stage = 'advance' AND status = 'verified'`)
+        .get() as { a: number }
+    ).a;
+    const refundsTotal = (
+      db
+        .prepare(`SELECT COALESCE(SUM(amount), 0) AS r FROM refunds WHERE status IN ('completed', 'processing', 'requested')`)
+        .get() as { r: number }
+    ).r;
+
+    const now = new Date();
+    const salaryAgg = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(final_salary), 0) AS totalPayable,
+           COALESCE(SUM(total_paid), 0) AS totalPaid,
+           COALESCE(SUM(remaining_salary), 0) AS totalRemaining
+         FROM salary_records
+         WHERE month = ? AND year = ?`
+      )
+      .get(now.getUTCMonth() + 1, now.getUTCFullYear()) as {
+      totalPayable: number;
+      totalPaid: number;
+      totalRemaining: number;
+    };
+
+    const openStitchingProblems = (
+      db.prepare(`SELECT COUNT(*) AS c FROM stitching_tasks WHERE stitching_status = 'Problem Reported'`).get() as {
+        c: number;
+      }
+    ).c;
+    const escalatedSupportTickets = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM customer_support_tickets WHERE escalated_to_admin = 1 AND status NOT IN ('Resolved', 'Closed')`
+        )
+        .get() as { c: number }
+    ).c;
+
+    const recentOrders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC LIMIT 8`).all();
+    const whatsappStatus = getWhatsAppConfigStatus();
+    const razorpayStatus = getRazorpayConfig();
+    const resendStatus = getResendConfigStatus();
+
+    res.json({
+      kpis: {
+        totalEmployees,
+        activeEmployees,
+        totalCustomers,
+        totalProducts,
+        pendingApprovalProducts,
+        totalOrders,
+        readyOrders,
+        customOrders,
+        pendingOrders,
+        completedOrders,
+        taskCompletedOrders,
+        deliveredParcels,
+        returnRequests,
+        pendingRefunds,
+        companyRevenue: companyFinSummary.totalCompanyRevenue || financials.paymentReceived,
+        companyExpenses: Number(
+          (
+            companyFinSummary.totalDressPurchaseCosts +
+            companyFinSummary.totalTailorPayments +
+            companyFinSummary.totalDeliveryExpenses +
+            companyFinSummary.totalPackagingExpenses +
+            companyFinSummary.totalOtherBusinessExpenses +
+            companyFinSummary.totalStaffSalariesEarned
+          ).toFixed(2)
+        ),
+        staffSalarySummary: {
+          month: now.getUTCMonth() + 1,
+          year: now.getUTCFullYear(),
+          totalPayable: Number(salaryAgg.totalPayable || 0),
+          totalPaid: Number(salaryAgg.totalPaid || 0),
+          totalRemaining: Number(salaryAgg.totalRemaining || 0),
+        },
+        openStitchingProblems,
+        escalatedSupportTickets,
+        totalSales: financials.totalSales,
+        paymentReceived: financials.paymentReceived,
+        advancePaymentsReceived: advanceReceived,
+        remainingBalances: financials.remainingBalances,
+        refundsTotal,
+      },
+      recentOrders,
+      integrations: {
+        razorpayConfigured: razorpayStatus.isConfigured,
+        whatsappConfigured: whatsappStatus.isConfigured,
+        resendConfigured: resendStatus.isReady,
+      },
+    });
+  });
+
+  // Image Upload Endpoint (confinement + MIME allowlist)
+  app.post(
+    '/api/admin/upload-image',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP images are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image exceeds 8MB maximum size.' });
+      return;
+    }
+    const safePrefix = String(fileName || 'dress')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 20) || 'dress';
+    const targetName = `${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  // Admin & Product Manager Products CRUD
+  app.get(
+    '/api/admin/products',
+    requirePermission(['products.create', 'products.edit', 'products.submit_approval', 'payments.reports', 'parcels.view']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const approvalStatus = typeof req.query.approvalStatus === 'string' ? req.query.approvalStatus : '';
+      const rows = approvalStatus
+        ? db
+            .prepare(`SELECT * FROM products WHERE approval_status = ? ORDER BY created_at DESC, id DESC`)
+            .all(approvalStatus)
+        : db.prepare(`SELECT * FROM products ORDER BY created_at DESC, id DESC`).all();
+      res.json({ products: rows.map((r) => hydrateProduct(r, true)) });
+    }
+  );
+
+  app.post(
+    '/api/admin/products',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const b = req.body as Record<string, unknown>;
+      const name = String(b.name || '').trim();
+      if (!name) {
+        res.status(400).json({ error: 'Dress name is required.' });
+        return;
+      }
+      const productType = b.productType === 'custom_stitching' ? 'custom_stitching' : 'ready_to_ship';
+      const advancePct = Math.min(40, Math.max(20, Math.round(Number(b.advancePercentage) || 30)));
+      const slug = `${slugify(name)}-${crypto.randomBytes(2).toString('hex')}`;
+      const productCode = generateUniqueProductCode();
+      const supplierInfo = resolveOrCreateSupplierForProduct({
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        supplierName: String(b.supplierName || ''),
+        supplierContact: String(b.supplierContact || ''),
+      });
+
+      const canDirectPublish =
+        req.user!.role === 'admin' || Boolean(req.user!.permissions?.includes('products.publish'));
+      const effectivePublished = canDirectPublish ? (b.isPublished === false ? 0 : 1) : 0;
+      const approvalStatus = canDirectPublish
+        ? effectivePublished
+          ? 'approved'
+          : 'draft'
+        : b.submitForApproval === false
+          ? 'draft'
+          : 'pending_approval';
+      const submittedByStaffId = req.user!.staffId ?? null;
+      const submittedAt = approvalStatus === 'pending_approval' ? new Date().toISOString() : null;
+      const approvedBy = approvalStatus === 'approved' ? req.user!.email : '';
+      const approvedAt = approvalStatus === 'approved' ? new Date().toISOString() : null;
+
+      const cleanStyleTags = Array.isArray(b.styleTags)
+        ? b.styleTags.map((t) => String(t).trim()).filter(Boolean)
+        : [];
+      const estStitchingDays = Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || (productType === 'custom_stitching' ? 10 : 5))));
+
+      const rawCreateTaskPrice =
+        b.taskCompletionPrice !== undefined
+          ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
+            ? Math.round(Number(b.taskCompletionPrice))
+            : null
+          : DEFAULT_PRICING_STRUCTURE.taskCompletionPrice;
+
+      const info = db
+        .prepare(
+          `INSERT INTO products (
+            slug, product_code, supplier_id, supplier_name, supplier_contact,
+            name, product_type, category_id, collection_name, description,
+            task_completion_price,
+            is_published, is_trending, is_new_arrival, is_best_seller, style_tags_json, estimated_stitching_days,
+            approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
+            fabric_name, fabric_composition, fabric_quality, dress_material,
+            dress_length, neck_design, sleeve_type, sleeve_length, fit_type, pattern,
+            shoulder_details, waist_details, lining_details, embroidery_details,
+            customization_options_json, washing_instructions, country_of_origin,
+            preparation_or_stitching_time, return_policy, advance_percentage
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          slug,
+          productCode,
+          supplierInfo.supplierId,
+          supplierInfo.supplierName,
+          supplierInfo.supplierContact,
+          name,
+          productType,
+          Number(b.categoryId) || 1,
+          String(b.collectionName || 'ZENZE Atelier'),
+          String(b.description || ''),
+          rawCreateTaskPrice,
+          effectivePublished,
+          b.isTrending ? 1 : 0,
+          b.isNewArrival ? 1 : 0,
+          b.isBestSeller ? 1 : 0,
+          JSON.stringify(cleanStyleTags),
+          estStitchingDays,
+          approvalStatus,
+          submittedByStaffId,
+          submittedAt,
+          approvedBy,
+          approvedAt,
+          String(b.fabricName || ''),
+          String(b.fabricComposition || ''),
+          String(b.fabricQuality || ''),
+          String(b.dressMaterial || ''),
+          String(b.dressLength || ''),
+          String(b.neckDesign || ''),
+          String(b.sleeveType || ''),
+          String(b.sleeveLength || ''),
+          String(b.fitType || ''),
+          String(b.pattern || ''),
+          String(b.shoulderDetails || ''),
+          String(b.waistDetails || ''),
+          String(b.liningDetails || ''),
+          String(b.embroideryDetails || ''),
+          JSON.stringify(Array.isArray(b.customizationOptions) ? b.customizationOptions : []),
+          String(b.washingInstructions || 'Dry clean only'),
+          String(b.countryOfOrigin || 'India'),
+          String(b.preparationOrStitchingTime || (productType === 'custom_stitching' ? '10-12 business days' : '2-3 business days')),
+          String(b.returnPolicy || '7-day exchange policy.'),
+          advancePct
+        );
+
+      const productId = Number(info.lastInsertRowid);
+      const pricing = (b.pricing || b.costing || {}) as Record<string, unknown>;
+      const taxCfg = getTaxRegistrationConfig();
+      const defaultGstRate =
+        taxCfg.isGstRegistered && taxCfg.enableTaxCalculation ? taxCfg.defaultGstRate : 0;
+      const internalChargesSum = Array.isArray(b.customCharges)
+        ? (b.customCharges as Array<Record<string, unknown>>)
+            .filter((c) => c.isEnabled !== false && c.chargeScope === 'internal_cost')
+            .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0)
+        : 0;
+      const computedCost = computeProductCostSummary({
+        dressCost:
+          pricing.dressCost !== undefined && pricing.dressCost !== null && pricing.dressCost !== ''
+            ? Number(pricing.dressCost)
+            : DEFAULT_PRICING_STRUCTURE.wholesalePrice,
+        fabricCost: Number(pricing.fabricCost) || 0,
+        stitchingCost: Number(pricing.stitchingCost) || 0,
+        designCost: Number(pricing.designCost) || 0,
+        embroideryCost: Number(pricing.embroideryCost) || 0,
+        customizationCost: Number(pricing.customizationCost) || 0,
+        additionalMaterialCost: Number(pricing.additionalMaterialCost) || 0,
+        packagingExpense:
+          pricing.packagingExpense !== undefined && pricing.packagingExpense !== null && pricing.packagingExpense !== ''
+            ? Number(pricing.packagingExpense)
+            : DEFAULT_PRICING_STRUCTURE.packagingCost,
+        deliveryExpense:
+          pricing.deliveryExpense !== undefined && pricing.deliveryExpense !== null && pricing.deliveryExpense !== ''
+            ? Number(pricing.deliveryExpense)
+            : DEFAULT_PRICING_STRUCTURE.deliveryCost,
+        otherExpenses: Number(pricing.otherExpenses) || 0,
+        internalExtraCost: internalChargesSum,
+        companyCommission:
+          pricing.companyCommission !== undefined && pricing.companyCommission !== null && pricing.companyCommission !== ''
+            ? Number(pricing.companyCommission)
+            : DEFAULT_PRICING_STRUCTURE.companyAllocation,
+        gstRate:
+          pricing.gstRate !== undefined && pricing.gstRate !== null && pricing.gstRate !== ''
+            ? Number(pricing.gstRate)
+            : defaultGstRate,
+        gstMode: pricing.gstMode === 'inclusive' ? 'inclusive' : 'exclusive',
+        sellingPrice:
+          pricing.sellingPrice !== undefined && pricing.sellingPrice !== null && pricing.sellingPrice !== ''
+            ? Number(pricing.sellingPrice)
+            : DEFAULT_PRICING_STRUCTURE.normalPrice,
+        taskCompletionPrice: rawCreateTaskPrice,
+      });
+
+      const resolvedTaxType =
+        computedCost.gstRate === 0 && (!pricing.taxType || pricing.taxType === 'percent' || pricing.taxType === 'global')
+          ? 'global'
+          : pricing.taxType && ['global', 'flat', 'percent'].includes(String(pricing.taxType))
+            ? String(pricing.taxType)
+            : computedCost.gstRate > 0
+              ? 'percent'
+              : 'global';
+      const resolvedTaxValue =
+        resolvedTaxType === 'flat'
+          ? Number(pricing.taxValue) || 0
+          : resolvedTaxType === 'percent'
+            ? computedCost.gstRate
+            : 0;
+
+      db.prepare(
+        `INSERT INTO product_pricing (
+          product_id, dress_cost, fabric_cost, stitching_cost, design_cost,
+          embroidery_cost, customization_cost, additional_material_cost,
+          packaging_expense, delivery_expense, other_expenses, company_commission,
+          gst_rate, gst_mode, gst_amount,
+          selling_price, discount_type, discount_value, tax_type, tax_value,
+          override_packaging_charge, override_delivery_charge, override_convenience_charge, override_urgent_stitching_charge,
+          return_pickup_charge, refund_amount_override, return_deduction_disclosed, return_deduction_policy
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        productId,
+        computedCost.dressCost,
+        computedCost.fabricCost,
+        computedCost.stitchingCost,
+        computedCost.designCost,
+        computedCost.embroideryCost,
+        computedCost.customizationCost,
+        computedCost.additionalMaterialCost,
+        computedCost.packagingExpense,
+        computedCost.deliveryExpense,
+        computedCost.otherExpenses,
+        computedCost.companyCommission,
+        computedCost.gstRate,
+        computedCost.gstMode,
+        computedCost.gstAmount,
+        computedCost.sellingPrice,
+        ['none', 'flat', 'percent'].includes(String(pricing.discountType)) ? String(pricing.discountType) : 'none',
+        Number(pricing.discountValue) || 0,
+        resolvedTaxType,
+        resolvedTaxValue,
+        pricing.overridePackagingCharge !== null && pricing.overridePackagingCharge !== undefined && pricing.overridePackagingCharge !== '' ? Number(pricing.overridePackagingCharge) : 0,
+        pricing.overrideDeliveryCharge !== null && pricing.overrideDeliveryCharge !== undefined && pricing.overrideDeliveryCharge !== '' ? Number(pricing.overrideDeliveryCharge) : 0,
+        pricing.overrideConvenienceCharge !== null && pricing.overrideConvenienceCharge !== undefined && pricing.overrideConvenienceCharge !== '' ? Number(pricing.overrideConvenienceCharge) : 0,
+        pricing.overrideUrgentStitchingCharge !== null && pricing.overrideUrgentStitchingCharge !== undefined && pricing.overrideUrgentStitchingCharge !== '' ? Number(pricing.overrideUrgentStitchingCharge) : 0,
+        Math.max(0, Number(pricing.returnPickupCharge) || 0),
+        pricing.refundAmountOverride !== null && pricing.refundAmountOverride !== undefined && pricing.refundAmountOverride !== '' ? Math.max(0, Number(pricing.refundAmountOverride)) : null,
+        pricing.returnDeductionDisclosed ? 1 : 0,
+        String(pricing.returnDeductionPolicy || '').trim()
+      );
+
+      // Custom charges on product
+      if (Array.isArray(b.customCharges)) {
+        const insCharge = db.prepare(
+          `INSERT INTO product_charges (product_id, charge_name, amount, is_enabled, charge_scope) VALUES (?, ?, ?, ?, ?)`
+        );
+        for (const c of b.customCharges as Array<Record<string, unknown>>) {
+          if (String(c.chargeName || '').trim()) {
+            insCharge.run(
+              productId,
+              String(c.chargeName).trim(),
+              Number(c.amount) || 0,
+              c.isEnabled === false ? 0 : 1,
+              c.chargeScope === 'internal_cost' ? 'internal_cost' : 'customer_visible'
+            );
+          }
+        }
+      }
+
+      // Primary images
+      const primaryImages = Array.isArray(b.primaryImages) ? (b.primaryImages as string[]) : [];
+      primaryImages.forEach((url, i) => {
+        if (url) {
+          db.prepare(`INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary) VALUES (?, ?, ?, ?, ?)`)
+            .run(productId, url, name, i, i === 0 ? 1 : 0);
+        }
+      });
+
+      // Colour Variants
+      const variants = Array.isArray(b.variants) ? (b.variants as Array<Record<string, unknown>>) : [];
+      variants.forEach((v, idx) => {
+        const vRes = db
+          .prepare(
+            `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            productId,
+            String(v.colorName || 'Signature Shade'),
+            String(v.colorHex || '#141413'),
+            Number(v.priceAdjustment) || 0,
+            v.isEnabled === false ? 0 : 1,
+            idx
+          );
+        const variantId = Number(vRes.lastInsertRowid);
+        const vImgs = Array.isArray(v.images) ? (v.images as string[]) : [];
+        vImgs.forEach((url, i) => {
+          if (url) {
+            db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+              .run(variantId, url, i, i === 0 ? 1 : 0);
+          }
+        });
+        const invList = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
+        for (const inv of invList) {
+          db.prepare(
+            `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+          ).run(
+            productId,
+            variantId,
+            String(inv.sizeCode || 'M'),
+            Number(inv.stockQty) || 0,
+            String(inv.sku || `ZK-${productId}-${variantId}-${String(inv.sizeCode || 'M')}`)
+          );
+        }
+      });
+
+      logBusinessAudit({
+        entityType: 'product',
+        entityId: productCode,
+        action: 'create',
+        summary: `Created product ${name} (${productCode}) with selling price ₹${computedCost.sellingPrice} and cost ₹${computedCost.internalTotalCost}.`,
+        after: computedCost,
+        actorEmail: req.user!.email,
+      });
+
+      if (req.user!.staffId) {
+        logStaffActivity({
+          staffId: req.user!.staffId,
+          userId: req.user!.id,
+          staffCode: req.user!.staffCode,
+          roleKey: req.user!.jobRole,
+          eventType: approvalStatus === 'pending_approval' ? 'task_completed' : 'action',
+          summary: `Created dress ${name} (${productCode}) — ${approvalStatus === 'pending_approval' ? 'Submitted for Admin approval' : approvalStatus}.`,
+          metadata: { productId, productCode, approvalStatus },
+        });
+      }
+
+      const created = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+      res.status(201).json({ product: hydrateProduct(created, true) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create product.' });
+    }
+  });
+
+  app.put(
+    '/api/admin/products/:id',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const b = req.body as Record<string, unknown>;
+    const productType =
+      b.productType !== undefined
+        ? b.productType === 'custom_stitching'
+          ? 'custom_stitching'
+          : 'ready_to_ship'
+        : (existing.product_type as ProductType);
+    const advancePct =
+      b.advancePercentage !== undefined
+        ? Math.min(40, Math.max(20, Math.round(Number(b.advancePercentage) || 30)))
+        : Number(existing.advance_percentage || 30);
+
+    const supplierInfo =
+      b.supplierId !== undefined || b.supplierName !== undefined || b.supplierContact !== undefined
+        ? resolveOrCreateSupplierForProduct({
+            supplierId: b.supplierId !== undefined ? (b.supplierId ? Number(b.supplierId) : null) : existing.supplier_id ? Number(existing.supplier_id) : null,
+            supplierName: String(b.supplierName ?? existing.supplier_name ?? ''),
+            supplierContact: String(b.supplierContact ?? existing.supplier_contact ?? ''),
+          })
+        : {
+            supplierId: existing.supplier_id ? Number(existing.supplier_id) : null,
+            supplierName: String(existing.supplier_name || ''),
+            supplierContact: String(existing.supplier_contact || ''),
+          };
+
+    const canDirectPublish =
+      req.user!.role === 'admin' || Boolean(req.user!.permissions?.includes('products.publish'));
+    const nextIsPublished = canDirectPublish
+      ? b.isPublished === undefined
+        ? Number(existing.is_published)
+        : b.isPublished
+          ? 1
+          : 0
+      : Number(existing.is_published) && String(existing.approval_status) === 'approved'
+        ? 1
+        : 0;
+
+    let nextApprovalStatus = String(existing.approval_status || 'approved');
+    if (!canDirectPublish && b.submitForApproval === true) {
+      nextApprovalStatus = 'pending_approval';
+    } else if (canDirectPublish && b.isPublished === true && nextApprovalStatus !== 'approved') {
+      nextApprovalStatus = 'approved';
+    }
+
+    const nextIsBestSeller =
+      b.isBestSeller === undefined ? Number(existing.is_best_seller || 0) : b.isBestSeller ? 1 : 0;
+    const nextStyleTagsJson = Array.isArray(b.styleTags)
+      ? JSON.stringify(b.styleTags.map((t) => String(t).trim()).filter(Boolean))
+      : String(existing.style_tags_json || '[]');
+    const nextEstStitchingDays =
+      b.estimatedStitchingDays !== undefined
+        ? Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || 7)))
+        : Number(existing.estimated_stitching_days || 7);
+
+    const nextTaskCompletionPrice =
+      b.taskCompletionPrice !== undefined
+        ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : null
+        : existing.task_completion_price !== null && existing.task_completion_price !== undefined
+          ? Number(existing.task_completion_price)
+          : null;
+
+    db.prepare(
+      `UPDATE products SET
+        name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
+        task_completion_price = ?,
+        supplier_id = ?, supplier_name = ?, supplier_contact = ?,
+        is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, style_tags_json = ?, estimated_stitching_days = ?,
+        approval_status = ?,
+        submitted_by_staff_id = COALESCE(submitted_by_staff_id, ?),
+        submitted_at = CASE WHEN ? = 'pending_approval' THEN COALESCE(submitted_at, datetime('now')) ELSE submitted_at END,
+        fabric_name = ?, fabric_composition = ?, fabric_quality = ?, dress_material = ?,
+        dress_length = ?, neck_design = ?, sleeve_type = ?, sleeve_length = ?, fit_type = ?, pattern = ?,
+        shoulder_details = ?, waist_details = ?, lining_details = ?, embroidery_details = ?,
+        customization_options_json = ?, washing_instructions = ?, country_of_origin = ?,
+        preparation_or_stitching_time = ?, return_policy = ?, advance_percentage = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      String(b.name ?? existing.name),
+      productType,
+      Number(b.categoryId ?? existing.category_id),
+      String(b.collectionName ?? existing.collection_name),
+      String(b.description ?? existing.description),
+      nextTaskCompletionPrice,
+      supplierInfo.supplierId,
+      supplierInfo.supplierName,
+      supplierInfo.supplierContact,
+      nextIsPublished,
+      b.isTrending === undefined ? Number(existing.is_trending) : b.isTrending ? 1 : 0,
+      b.isNewArrival === undefined ? Number(existing.is_new_arrival) : b.isNewArrival ? 1 : 0,
+      nextIsBestSeller,
+      nextStyleTagsJson,
+      nextEstStitchingDays,
+      nextApprovalStatus,
+      req.user!.staffId ?? null,
+      nextApprovalStatus,
+      String(b.fabricName ?? existing.fabric_name),
+      String(b.fabricComposition ?? existing.fabric_composition),
+      String(b.fabricQuality ?? existing.fabric_quality),
+      String(b.dressMaterial ?? existing.dress_material),
+      String(b.dressLength ?? existing.dress_length),
+      String(b.neckDesign ?? existing.neck_design),
+      String(b.sleeveType ?? existing.sleeve_type),
+      String(b.sleeveLength ?? existing.sleeve_length),
+      String(b.fitType ?? existing.fit_type),
+      String(b.pattern ?? existing.pattern),
+      String(b.shoulderDetails ?? existing.shoulder_details),
+      String(b.waistDetails ?? existing.waist_details),
+      String(b.liningDetails ?? existing.lining_details),
+      String(b.embroideryDetails ?? existing.embroidery_details),
+      Array.isArray(b.customizationOptions)
+        ? JSON.stringify(b.customizationOptions)
+        : String(existing.customization_options_json),
+      String(b.washingInstructions ?? existing.washing_instructions),
+      String(b.countryOfOrigin ?? existing.country_of_origin),
+      String(b.preparationOrStitchingTime ?? existing.preparation_or_stitching_time),
+      String(b.returnPolicy ?? existing.return_policy),
+      advancePct,
+      productId
+    );
+
+    if (b.pricing && typeof b.pricing === 'object') {
+      const prevPricing = db.prepare(`SELECT * FROM product_pricing WHERE product_id = ?`).get(productId) as
+        | Record<string, unknown>
+        | undefined;
+      const p = b.pricing as Record<string, unknown>;
+      const internalChargesSum = Array.isArray(b.customCharges)
+        ? (b.customCharges as Array<Record<string, unknown>>)
+            .filter((c) => c.isEnabled !== false && c.chargeScope === 'internal_cost')
+            .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0)
+        : Number(
+            (
+              db
+                .prepare(
+                  `SELECT COALESCE(SUM(amount), 0) AS total FROM product_charges WHERE product_id = ? AND is_enabled = 1 AND charge_scope = 'internal_cost'`
+                )
+                .get(productId) as { total: number }
+            ).total
+          );
+
+      const computedCost = computeProductCostSummary({
+        dressCost: p.dressCost !== undefined ? Number(p.dressCost) : Number(prevPricing?.dress_cost ?? 0),
+        fabricCost: p.fabricCost !== undefined ? Number(p.fabricCost) : Number(prevPricing?.fabric_cost ?? 0),
+        stitchingCost: p.stitchingCost !== undefined ? Number(p.stitchingCost) : Number(prevPricing?.stitching_cost ?? 0),
+        designCost: p.designCost !== undefined ? Number(p.designCost) : Number(prevPricing?.design_cost ?? 0),
+        embroideryCost: p.embroideryCost !== undefined ? Number(p.embroideryCost) : Number(prevPricing?.embroidery_cost ?? 0),
+        customizationCost: p.customizationCost !== undefined ? Number(p.customizationCost) : Number(prevPricing?.customization_cost ?? 0),
+        additionalMaterialCost: p.additionalMaterialCost !== undefined ? Number(p.additionalMaterialCost) : Number(prevPricing?.additional_material_cost ?? 0),
+        packagingExpense: p.packagingExpense !== undefined ? Number(p.packagingExpense) : Number(prevPricing?.packaging_expense ?? 0),
+        deliveryExpense: p.deliveryExpense !== undefined ? Number(p.deliveryExpense) : Number(prevPricing?.delivery_expense ?? 0),
+        otherExpenses: p.otherExpenses !== undefined ? Number(p.otherExpenses) : Number(prevPricing?.other_expenses ?? 0),
+        internalExtraCost: internalChargesSum,
+        companyCommission:
+          p.companyCommission !== undefined
+            ? Number(p.companyCommission)
+            : Number(prevPricing?.company_commission ?? 50),
+        gstRate: p.gstRate !== undefined ? Number(p.gstRate) : Number(prevPricing?.gst_rate ?? 0),
+        gstMode:
+          p.gstMode !== undefined
+            ? p.gstMode === 'inclusive'
+              ? 'inclusive'
+              : 'exclusive'
+            : prevPricing?.gst_mode === 'inclusive'
+              ? 'inclusive'
+              : 'exclusive',
+        sellingPrice:
+          p.sellingPrice !== undefined ? Number(p.sellingPrice) : Number(prevPricing?.selling_price ?? 499),
+        taskCompletionPrice: nextTaskCompletionPrice,
+      });
+
+      const resolvedTaxType =
+        computedCost.gstRate === 0 && (!p.taxType || p.taxType === 'percent' || p.taxType === 'global')
+          ? 'global'
+          : p.taxType && ['global', 'flat', 'percent'].includes(String(p.taxType))
+            ? String(p.taxType)
+            : computedCost.gstRate > 0
+              ? 'percent'
+              : String(prevPricing?.tax_type ?? 'global');
+      const resolvedTaxValue =
+        resolvedTaxType === 'flat'
+          ? Number(p.taxValue) || 0
+          : resolvedTaxType === 'percent'
+            ? computedCost.gstRate
+            : 0;
+
+      db.prepare(
+        `UPDATE product_pricing SET
+          dress_cost = ?, fabric_cost = ?, stitching_cost = ?, design_cost = ?,
+          embroidery_cost = ?, customization_cost = ?, additional_material_cost = ?,
+          packaging_expense = ?, delivery_expense = ?, other_expenses = ?, company_commission = ?,
+          gst_rate = ?, gst_mode = ?, gst_amount = ?,
+          selling_price = ?, discount_type = ?, discount_value = ?, tax_type = ?, tax_value = ?,
+          override_packaging_charge = ?, override_delivery_charge = ?,
+          override_convenience_charge = ?, override_urgent_stitching_charge = ?,
+          return_pickup_charge = ?, refund_amount_override = ?,
+          return_deduction_disclosed = ?, return_deduction_policy = ?,
+          updated_at = datetime('now')
+         WHERE product_id = ?`
+      ).run(
+        computedCost.dressCost,
+        computedCost.fabricCost,
+        computedCost.stitchingCost,
+        computedCost.designCost,
+        computedCost.embroideryCost,
+        computedCost.customizationCost,
+        computedCost.additionalMaterialCost,
+        computedCost.packagingExpense,
+        computedCost.deliveryExpense,
+        computedCost.otherExpenses,
+        computedCost.companyCommission,
+        computedCost.gstRate,
+        computedCost.gstMode,
+        computedCost.gstAmount,
+        computedCost.sellingPrice,
+        ['none', 'flat', 'percent'].includes(String(p.discountType)) ? String(p.discountType) : String(prevPricing?.discount_type ?? 'none'),
+        p.discountValue !== undefined ? Number(p.discountValue) || 0 : Number(prevPricing?.discount_value ?? 0),
+        resolvedTaxType,
+        resolvedTaxValue,
+        p.overridePackagingCharge !== null && p.overridePackagingCharge !== undefined && p.overridePackagingCharge !== '' ? Number(p.overridePackagingCharge) : prevPricing?.override_packaging_charge ?? 0,
+        p.overrideDeliveryCharge !== null && p.overrideDeliveryCharge !== undefined && p.overrideDeliveryCharge !== '' ? Number(p.overrideDeliveryCharge) : prevPricing?.override_delivery_charge ?? 0,
+        p.overrideConvenienceCharge !== null && p.overrideConvenienceCharge !== undefined && p.overrideConvenienceCharge !== '' ? Number(p.overrideConvenienceCharge) : prevPricing?.override_convenience_charge ?? 0,
+        p.overrideUrgentStitchingCharge !== null && p.overrideUrgentStitchingCharge !== undefined && p.overrideUrgentStitchingCharge !== '' ? Number(p.overrideUrgentStitchingCharge) : prevPricing?.override_urgent_stitching_charge ?? 0,
+        p.returnPickupCharge !== undefined ? Math.max(0, Number(p.returnPickupCharge) || 0) : Number(prevPricing?.return_pickup_charge ?? 0),
+        p.refundAmountOverride !== undefined
+          ? p.refundAmountOverride !== null && p.refundAmountOverride !== ''
+            ? Math.max(0, Number(p.refundAmountOverride))
+            : null
+          : prevPricing?.refund_amount_override !== undefined
+            ? (prevPricing.refund_amount_override as number | null)
+            : null,
+        p.returnDeductionDisclosed !== undefined
+          ? p.returnDeductionDisclosed
+            ? 1
+            : 0
+          : Number(prevPricing?.return_deduction_disclosed ?? 0),
+        p.returnDeductionPolicy !== undefined
+          ? String(p.returnDeductionPolicy || '').trim()
+          : String(prevPricing?.return_deduction_policy ?? ''),
+        productId
+      );
+
+      logBusinessAudit({
+        entityType: 'product_pricing',
+        entityId: String(existing.product_code || productId),
+        action: 'update',
+        summary: `Updated costing/price for ${String(existing.name)} (${String(existing.product_code || productId)}): selling ₹${computedCost.sellingPrice}, GST ${computedCost.gstRate}% (${computedCost.gstMode}), profit ₹${computedCost.companyProfit}.`,
+        before: prevPricing ? { sellingPrice: prevPricing.selling_price, dressCost: prevPricing.dress_cost } : {},
+        after: { sellingPrice: computedCost.sellingPrice, dressCost: computedCost.dressCost, companyProfit: computedCost.companyProfit },
+        actorEmail: req.user!.email,
+      });
+    }
+
+    if (Array.isArray(b.customCharges)) {
+      db.prepare(`DELETE FROM product_charges WHERE product_id = ?`).run(productId);
+      const ins = db.prepare(
+        `INSERT INTO product_charges (product_id, charge_name, amount, is_enabled, charge_scope) VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const c of b.customCharges as Array<Record<string, unknown>>) {
+        if (String(c.chargeName || '').trim()) {
+          ins.run(
+            productId,
+            String(c.chargeName).trim(),
+            Number(c.amount) || 0,
+            c.isEnabled === false ? 0 : 1,
+            c.chargeScope === 'internal_cost' ? 'internal_cost' : 'customer_visible'
+          );
+        }
+      }
+    }
+
+    if (req.user!.staffId) {
+      logStaffActivity({
+        staffId: req.user!.staffId,
+        userId: req.user!.id,
+        staffCode: req.user!.staffCode,
+        roleKey: req.user!.jobRole,
+        eventType: nextApprovalStatus === 'pending_approval' ? 'task_completed' : 'action',
+        summary: `Updated dress ${String(b.name ?? existing.name)} (${String(existing.product_code || productId)})`,
+        metadata: { productId, approvalStatus: nextApprovalStatus },
+      });
+    }
+
+    const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+    res.json({ product: hydrateProduct(updated, true) });
+  });
+
+  app.put(
+    '/api/admin/products/:id/costing',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const prevPricing = db.prepare(`SELECT * FROM product_pricing WHERE product_id = ?`).get(productId) as
+      | Record<string, unknown>
+      | undefined;
+    const b = req.body as Record<string, unknown>;
+
+    if (b.supplierId !== undefined || b.supplierName !== undefined || b.supplierContact !== undefined) {
+      const sup = resolveOrCreateSupplierForProduct({
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        supplierName: String(b.supplierName ?? existing.supplier_name ?? ''),
+        supplierContact: String(b.supplierContact ?? existing.supplier_contact ?? ''),
+      });
+      db.prepare(
+        `UPDATE products SET supplier_id = ?, supplier_name = ?, supplier_contact = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(sup.supplierId, sup.supplierName, sup.supplierContact, productId);
+    }
+
+    const internalExtra = Number(
+      (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(amount), 0) AS total FROM product_charges WHERE product_id = ? AND is_enabled = 1 AND charge_scope = 'internal_cost'`
+          )
+          .get(productId) as { total: number }
+      ).total
+    );
+
+    const costingTaskPrice =
+      b.taskCompletionPrice !== undefined
+        ? b.taskCompletionPrice !== null && b.taskCompletionPrice !== '' && Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : null
+        : existing.task_completion_price !== null && existing.task_completion_price !== undefined
+          ? Number(existing.task_completion_price)
+          : null;
+
+    if (b.taskCompletionPrice !== undefined) {
+      db.prepare(`UPDATE products SET task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        costingTaskPrice,
+        productId
+      );
+    }
+
+    const computed = computeProductCostSummary({
+      dressCost: b.dressCost !== undefined ? Number(b.dressCost) : Number(prevPricing?.dress_cost ?? 0),
+      fabricCost: b.fabricCost !== undefined ? Number(b.fabricCost) : Number(prevPricing?.fabric_cost ?? 0),
+      stitchingCost: b.stitchingCost !== undefined ? Number(b.stitchingCost) : Number(prevPricing?.stitching_cost ?? 0),
+      designCost: b.designCost !== undefined ? Number(b.designCost) : Number(prevPricing?.design_cost ?? 0),
+      embroideryCost: b.embroideryCost !== undefined ? Number(b.embroideryCost) : Number(prevPricing?.embroidery_cost ?? 0),
+      customizationCost: b.customizationCost !== undefined ? Number(b.customizationCost) : Number(prevPricing?.customization_cost ?? 0),
+      additionalMaterialCost: b.additionalMaterialCost !== undefined ? Number(b.additionalMaterialCost) : Number(prevPricing?.additional_material_cost ?? 0),
+      packagingExpense: b.packagingExpense !== undefined ? Number(b.packagingExpense) : Number(prevPricing?.packaging_expense ?? 0),
+      deliveryExpense: b.deliveryExpense !== undefined ? Number(b.deliveryExpense) : Number(prevPricing?.delivery_expense ?? 0),
+      otherExpenses: b.otherExpenses !== undefined ? Number(b.otherExpenses) : Number(prevPricing?.other_expenses ?? 0),
+      internalExtraCost: internalExtra,
+      companyCommission:
+        b.companyCommission !== undefined
+          ? Number(b.companyCommission)
+          : Number(prevPricing?.company_commission ?? 50),
+      gstRate: b.gstRate !== undefined ? Number(b.gstRate) : Number(prevPricing?.gst_rate ?? 0),
+      gstMode: b.gstMode === 'inclusive' ? 'inclusive' : 'exclusive',
+      sellingPrice:
+        b.sellingPrice !== undefined ? Number(b.sellingPrice) : Number(prevPricing?.selling_price ?? 499),
+      taskCompletionPrice: costingTaskPrice,
+    });
+
+    db.prepare(
+      `UPDATE product_pricing SET
+        dress_cost = ?, fabric_cost = ?, stitching_cost = ?, design_cost = ?,
+        embroidery_cost = ?, customization_cost = ?, additional_material_cost = ?,
+        packaging_expense = ?, delivery_expense = ?, other_expenses = ?,
+        company_commission = ?, gst_rate = ?, gst_mode = ?, gst_amount = ?,
+        selling_price = ?, tax_type = ?, tax_value = ?,
+        return_pickup_charge = ?, refund_amount_override = ?,
+        return_deduction_disclosed = ?, return_deduction_policy = ?,
+        updated_at = datetime('now')
+       WHERE product_id = ?`
+    ).run(
+      computed.dressCost,
+      computed.fabricCost,
+      computed.stitchingCost,
+      computed.designCost,
+      computed.embroideryCost,
+      computed.customizationCost,
+      computed.additionalMaterialCost,
+      computed.packagingExpense,
+      computed.deliveryExpense,
+      computed.otherExpenses,
+      computed.companyCommission,
+      computed.gstRate,
+      computed.gstMode,
+      computed.gstAmount,
+      computed.sellingPrice,
+      computed.gstRate > 0 ? 'percent' : 'global',
+      computed.gstRate,
+      b.returnPickupCharge !== undefined ? Math.max(0, Number(b.returnPickupCharge) || 0) : Number(prevPricing?.return_pickup_charge ?? 0),
+      b.refundAmountOverride !== undefined
+        ? b.refundAmountOverride !== null && b.refundAmountOverride !== ''
+          ? Math.max(0, Number(b.refundAmountOverride))
+          : null
+        : prevPricing?.refund_amount_override !== undefined
+          ? (prevPricing.refund_amount_override as number | null)
+          : null,
+      b.returnDeductionDisclosed !== undefined
+        ? b.returnDeductionDisclosed
+          ? 1
+          : 0
+        : Number(prevPricing?.return_deduction_disclosed ?? 0),
+      b.returnDeductionPolicy !== undefined
+        ? String(b.returnDeductionPolicy || '').trim()
+        : String(prevPricing?.return_deduction_policy ?? ''),
+      productId
+    );
+
+    logBusinessAudit({
+      entityType: 'product_pricing',
+      entityId: String(existing.product_code || productId),
+      action: 'costing_update',
+      summary: `Cost sheet updated for ${String(existing.name)} (${String(existing.product_code)}): Cost ₹${computed.internalTotalCost}, Profit ₹${computed.companyProfit}, Final ₹${computed.finalSellingPrice}.`,
+      before: prevPricing,
+      after: computed,
+      actorEmail: req.user!.email,
+    });
+
+    if (req.user!.staffId) {
+      logStaffActivity({
+        staffId: req.user!.staffId,
+        userId: req.user!.id,
+        staffCode: req.user!.staffCode,
+        roleKey: req.user!.jobRole,
+        eventType: 'action',
+        summary: `Updated costing & return pricing for ${String(existing.name)} (${String(existing.product_code)}).`,
+        metadata: { productId },
+      });
+    }
+
+    const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+    res.json({ product: hydrateProduct(updated, true) });
+  });
+
+  // Submit Product for Admin Approval (Product Manager)
+  app.post(
+    '/api/admin/products/:id/submit-approval',
+    requirePermission(['products.submit_approval', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const productId = Number(req.params.id);
+      const existing = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      db.prepare(
+        `UPDATE products
+         SET approval_status = 'pending_approval',
+             is_published = CASE WHEN ? = 'admin' THEN is_published ELSE 0 END,
+             submitted_by_staff_id = COALESCE(?, submitted_by_staff_id),
+             submitted_at = datetime('now'),
+             approval_notes = CASE WHEN ? != '' THEN ? ELSE approval_notes END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        req.user!.role,
+        req.user!.staffId ?? null,
+        String((req.body as { notes?: string }).notes || '').trim(),
+        String((req.body as { notes?: string }).notes || '').trim(),
+        productId
+      );
+
+      if (req.user!.staffId) {
+        logStaffActivity({
+          staffId: req.user!.staffId,
+          userId: req.user!.id,
+          staffCode: req.user!.staffCode,
+          roleKey: req.user!.jobRole,
+          eventType: 'task_completed',
+          summary: `Submitted dress ${String(existing.name)} (${String(existing.product_code || productId)}) for Admin approval.`,
+          metadata: { productId },
+        });
+      }
+
+      logBusinessAudit({
+        entityType: 'product_approval',
+        entityId: String(existing.product_code || productId),
+        action: 'submit_approval',
+        summary: `Submitted ${String(existing.name)} for Main Admin approval.`,
+        actorEmail: req.user!.email,
+      });
+
+      const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+      res.json({ product: hydrateProduct(updated, true) });
+    }
+  );
+
+  // Approve or Reject Product Submission (Main Admin ONLY)
+  app.post('/api/admin/products/:id/approval', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const b = req.body as { decision?: 'approve' | 'reject'; publish?: boolean; notes?: string };
+    const decision = b.decision === 'reject' ? 'reject' : 'approve';
+    const notes = String(b.notes || '').trim();
+    if (decision === 'reject' && notes.length < 3) {
+      res.status(400).json({ error: 'Please provide rejection feedback notes (min 3 characters).' });
+      return;
+    }
+
+    const nextApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
+    const nextPublished = decision === 'approve' ? (b.publish !== false ? 1 : 0) : 0;
+
+    db.prepare(
+      `UPDATE products
+       SET approval_status = ?,
+           is_published = ?,
+           approval_notes = ?,
+           approved_by = ?,
+           approved_at = datetime('now'),
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextApprovalStatus, nextPublished, notes, req.user!.email, productId);
+
+    logBusinessAudit({
+      entityType: 'product_approval',
+      entityId: String(existing.product_code || productId),
+      action: decision,
+      summary: `Main Admin ${decision}d product ${String(existing.name)} (${nextPublished ? 'published live' : 'unpublished'}).`,
+      after: { approvalStatus: nextApprovalStatus, isPublished: Boolean(nextPublished), notes },
+      actorEmail: req.user!.email,
+    });
+
+    const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+    res.json({ product: hydrateProduct(updated, true) });
+  });
+
+  app.delete('/api/admin/products/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const used = db.prepare(`SELECT id FROM order_items WHERE product_id = ? LIMIT 1`).get(productId);
+    if (used) {
+      // Preserve order history integrity by unpublishing rather than breaking FK
+      db.prepare(`UPDATE products SET is_published = 0 WHERE id = ?`).run(productId);
+      res.json({ unpublished: true, message: 'Product has historical orders so it was unpublished.' });
+      return;
+    }
+    db.prepare(`DELETE FROM products WHERE id = ?`).run(productId);
+    res.json({ deleted: true });
+  });
+
+  // Admin & Product Manager Colour Variants
+  app.post(
+    '/api/admin/products/:id/variants',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const v = req.body as Record<string, unknown>;
+    const vRes = db
+      .prepare(
+        `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        productId,
+        String(v.colorName || 'New Colour'),
+        String(v.colorHex || '#141413'),
+        Number(v.priceAdjustment) || 0,
+        v.isEnabled === false ? 0 : 1,
+        Number(v.sortOrder) || 0
+      );
+    const variantId = Number(vRes.lastInsertRowid);
+    const imgs = Array.isArray(v.images) ? (v.images as string[]) : [];
+    imgs.forEach((url, i) => {
+      if (url) {
+        db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+          .run(variantId, url, i, i === 0 ? 1 : 0);
+      }
+    });
+    const inv = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
+    for (const item of inv) {
+      db.prepare(
+        `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        productId,
+        variantId,
+        String(item.sizeCode),
+        Number(item.stockQty) || 0,
+        String(item.sku || `ZK-${productId}-${variantId}-${String(item.sizeCode)}`)
+      );
+    }
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
+    res.status(201).json({ product: hydrateProduct(prod, true) });
+  });
+
+  app.put(
+    '/api/admin/variants/:variantId',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const variantId = Number(req.params.variantId);
+    const existing = db.prepare(`SELECT * FROM product_variants WHERE id = ?`).get(variantId);
+    if (!existing) {
+      res.status(404).json({ error: 'Variant not found.' });
+      return;
+    }
+    const v = req.body as Record<string, unknown>;
+    db.prepare(
+      `UPDATE product_variants SET color_name = ?, color_hex = ?, price_adjustment = ?, is_enabled = ? WHERE id = ?`
+    ).run(
+      String(v.colorName ?? existing.color_name),
+      String(v.colorHex ?? existing.color_hex),
+      v.priceAdjustment !== undefined ? Number(v.priceAdjustment) : Number(existing.price_adjustment),
+      v.isEnabled !== undefined ? (v.isEnabled ? 1 : 0) : Number(existing.is_enabled),
+      variantId
+    );
+    if (Array.isArray(v.images)) {
+      db.prepare(`DELETE FROM variant_images WHERE variant_id = ?`).run(variantId);
+      (v.images as string[]).forEach((url, i) => {
+        if (url) {
+          db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+            .run(variantId, url, i, i === 0 ? 1 : 0);
+        }
+      });
+    }
+    if (Array.isArray(v.inventory)) {
+      db.prepare(`DELETE FROM inventory WHERE variant_id = ?`).run(variantId);
+      for (const item of v.inventory as Array<Record<string, unknown>>) {
+        db.prepare(
+          `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+        ).run(
+          Number(existing.product_id),
+          variantId,
+          String(item.sizeCode),
+          Number(item.stockQty) || 0,
+          String(item.sku || `ZK-${existing.product_id}-${variantId}-${String(item.sizeCode)}`)
+        );
+      }
+    }
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(existing.product_id))!;
+    res.json({ product: hydrateProduct(prod, true) });
+  });
+
+  app.delete('/api/admin/variants/:variantId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const variantId = Number(req.params.variantId);
+    const existing = db.prepare(`SELECT product_id FROM product_variants WHERE id = ?`).get(variantId) as
+      | { product_id: number }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Variant not found.' });
+      return;
+    }
+    db.prepare(`DELETE FROM product_variants WHERE id = ?`).run(variantId);
+    res.json({ deleted: true });
+  });
+
+  // Categories
+  app.get(
+    '/api/admin/categories',
+    requirePermission(['categories.view', 'products.create', 'products.edit']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db.prepare(`SELECT * FROM categories ORDER BY display_order ASC, id ASC`).all();
+      res.json({ categories: rows });
+    }
+  );
+
+  app.post(
+    '/api/admin/categories',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const name = String(b.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+    const imageUrl = String(b.imageUrl || '').trim();
+    if (imageUrl && !isSafeBannerUrl(imageUrl)) {
+      res.status(400).json({ error: 'Category image must be an uploaded asset path or http(s) URL.' });
+      return;
+    }
+    const slug = slugify(name);
+    const info = db
+      .prepare(
+        `INSERT INTO categories (name, slug, description, parent_section, image_url, display_order, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`
+      )
+      .run(
+        name,
+        slug,
+        String(b.description || ''),
+        ['Womens', 'Mens', 'Kids', 'Traditional', 'Special'].includes(String(b.parentSection))
+          ? String(b.parentSection)
+          : 'Womens',
+        imageUrl,
+        Number(b.displayOrder) || 0
+      );
+    const created = db.prepare(`SELECT * FROM categories WHERE id = ?`).get(Number(info.lastInsertRowid));
+    res.status(201).json({ category: created });
+  });
+
+  app.put(
+    '/api/admin/categories/:id',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM categories WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const b = req.body as Record<string, unknown>;
+    const name = b.name !== undefined ? String(b.name).trim() : String(existing.name);
+    if (!name) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+    const imageUrl =
+      b.imageUrl !== undefined ? String(b.imageUrl || '').trim() : String(existing.image_url || '');
+    if (imageUrl && !isSafeBannerUrl(imageUrl)) {
+      res.status(400).json({ error: 'Category image must be an uploaded asset path or http(s) URL.' });
+      return;
+    }
+    const parentSection =
+      b.parentSection !== undefined &&
+      ['Womens', 'Mens', 'Kids', 'Traditional', 'Special'].includes(String(b.parentSection))
+        ? String(b.parentSection)
+        : String(existing.parent_section);
+    const description =
+      b.description !== undefined ? String(b.description || '') : String(existing.description || '');
+    const displayOrder =
+      b.displayOrder !== undefined ? Number(b.displayOrder) || 0 : Number(existing.display_order || 0);
+    const isActive = b.isActive !== undefined ? (b.isActive ? 1 : 0) : Number(existing.is_active);
+
+    db.prepare(
+      `UPDATE categories SET name = ?, description = ?, parent_section = ?, image_url = ?, display_order = ?, is_active = ? WHERE id = ?`
+    ).run(name, description, parentSection, imageUrl, displayOrder, isActive, id);
+
+    const updated = db.prepare(`SELECT * FROM categories WHERE id = ?`).get(id);
+    res.json({ category: updated });
+  });
+
+  app.delete('/api/admin/categories/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const hasProd = db.prepare(`SELECT id FROM products WHERE category_id = ? LIMIT 1`).get(id);
+    if (hasProd) {
+      res.status(400).json({ error: 'Cannot delete a category that contains active dresses.' });
+      return;
+    }
+    db.prepare(`DELETE FROM categories WHERE id = ?`).run(id);
+    res.json({ deleted: true });
+  });
+
+  // Customers
+  app.get('/api/admin/customers', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const customers = db
+      .prepare(
+        `SELECT u.id, u.email, u.name, u.phone, u.created_at,
+          (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count,
+          (SELECT COALESCE(SUM(o.amount_paid), 0) FROM orders o WHERE o.user_id = u.id) AS total_spent
+         FROM users u WHERE u.role = 'customer' ORDER BY u.created_at DESC`
+      )
+      .all();
+    res.json({ customers });
+  });
+
+  // Orders & Status Management
+  app.get(
+    '/api/admin/orders',
+    requirePermission([
+      'stitching.view',
+      'parcels.view',
+      'payments.view',
+      'payments.reports',
+      'support.view_queries',
+      'support.cancellations',
+    ]),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
+      const hydrated = orders.map((o) => ({
+        ...o,
+        deliveryAddress: JSON.parse(String(o.delivery_address_json)),
+        items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
+        measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
+        customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
+        payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
+      }));
+      res.json({ orders: hydrated });
+    }
+  );
+
+  app.put(
+    '/api/admin/orders/:id/status',
+    requirePermission(['stitching.update_progress', 'parcels.update_status', 'support.cancellations']),
+    async (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    const existingOrder = db.prepare(`SELECT id, order_number, order_status, delivered_at FROM orders WHERE id = ?`).get(orderId) as
+      | { id: number; order_number: string; order_status: string; delivered_at: string | null }
+      | undefined;
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const { orderStatus } = req.body as { orderStatus?: string };
+    const cleanStatus = String(orderStatus || '').trim();
+    if (!cleanStatus) {
+      res.status(400).json({ error: 'Order status is required.' });
+      return;
+    }
+    if (cleanStatus === 'Delivered') {
+      db.prepare(
+        `UPDATE orders SET order_status = ?, delivered_at = COALESCE(delivered_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
+      ).run(cleanStatus, orderId);
+    } else {
+      db.prepare(`UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        cleanStatus,
+        orderId
+      );
+    }
+
+    const linkedParcel = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(orderId) as
+      | { id: number }
+      | undefined;
+    if (linkedParcel && ALLOWED_PARCEL_STATUSES.includes(cleanStatus as ParcelStatus)) {
+      updateParcelStatus({
+        parcelId: Number(linkedParcel.id),
+        status: cleanStatus as ParcelStatus,
+        note: `Synced from order status update (${cleanStatus}).`,
+        actorEmail: req.user!.email,
+      });
+    } else if (linkedParcel && cleanStatus.toLowerCase() === 'cancelled') {
+      db.prepare(`DELETE FROM salary_parcel_allocations WHERE parcel_id = ?`).run(Number(linkedParcel.id));
+    }
+
+    let emailNotificationStatus: string | undefined;
+    if (cleanStatus.toLowerCase() === 'cancelled' && existingOrder.order_status.toLowerCase() !== 'cancelled') {
+      const emailResult = await sendAdminOrderEmailNotification({
+        orderId,
+        eventType: 'order_cancellation',
+        eventContext: `Order marked as Cancelled by ${req.user!.name} (${req.user!.email}).`,
+      });
+      emailNotificationStatus = emailResult?.deliveryStatus ?? 'failed';
+    }
+
+    if (req.user!.staffId) {
+      logStaffActivity({
+        staffId: req.user!.staffId,
+        userId: req.user!.id,
+        staffCode: req.user!.staffCode,
+        roleKey: req.user!.jobRole,
+        eventType: cleanStatus === 'Delivered' || cleanStatus === 'Stitching Completed' ? 'task_completed' : 'action',
+        summary: `Updated Order ${existingOrder.order_number} status to ${cleanStatus}.`,
+        metadata: { orderId, cleanStatus },
+      });
+    }
+
+    res.json({ updated: true, orderStatus: cleanStatus, emailNotificationStatus });
+  });
+
+  // Measurements & Customizations
+  app.get(
+    '/api/admin/measurements',
+    requirePermission(['stitching.view_measurements', 'stitching.view']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(
+          `SELECT m.*, o.order_number, o.customer_name, o.customer_phone, oi.product_name, oi.color_name
+           FROM measurements m
+           JOIN orders o ON o.id = m.order_id
+           JOIN order_items oi ON oi.id = m.order_item_id
+           ORDER BY m.updated_at DESC`
+        )
+        .all();
+      res.json({ measurements: rows });
+    }
+  );
+
+  app.put(
+    '/api/admin/measurements/:id/status',
+    requirePermission(['stitching.view_measurements', 'stitching.update_progress']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const { status } = req.body as { status?: string };
+      db.prepare(`UPDATE measurements SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        String(status || 'reviewed'),
+        id
+      );
+      res.json({ updated: true });
+    }
+  );
+
+  app.get(
+    '/api/admin/customizations',
+    requirePermission(['stitching.view']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(
+          `SELECT cr.*, o.order_number, o.customer_name, oi.product_name, oi.color_name
+           FROM customization_requests cr
+           JOIN orders o ON o.id = cr.order_id
+           JOIN order_items oi ON oi.id = cr.order_item_id
+           ORDER BY cr.updated_at DESC`
+        )
+        .all();
+      res.json({ customizations: rows });
+    }
+  );
+
+  app.put(
+    '/api/admin/customizations/:id',
+    requirePermission(['stitching.update_progress', 'stitching.update_charges']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const { status, adminNotes, extraCharge } = req.body as {
+        status?: string;
+        adminNotes?: string;
+        extraCharge?: number;
+      };
+      db.prepare(
+        `UPDATE customization_requests SET status = ?, admin_notes = ?, extra_charge = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(String(status || 'under_review'), String(adminNotes || ''), Number(extraCharge) || 0, id);
+      res.json({ updated: true });
+    }
+  );
+
+  // Stitching Manager Tasks & Tailor Assignments
+  app.get(
+    '/api/admin/stitching-tasks',
+    requirePermission(['stitching.view']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const tailorStaffId = req.query.tailorStaffId ? Number(req.query.tailorStaffId) : undefined;
+      const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+      res.json({ tasks: listStitchingTasks({ status, tailorStaffId, search }) });
+    }
+  );
+
+  app.put(
+    '/api/admin/stitching-tasks/:id',
+    requirePermission([
+      'stitching.assign_tailor',
+      'stitching.update_charges',
+      'stitching.update_progress',
+      'stitching.report_problem',
+    ]),
+    (req: AuthenticatedRequest, res: Response) => {
+      const taskId = Number(req.params.id);
+      const b = req.body as {
+        assignedTailorStaffId?: number | null;
+        stitchingCharges?: number;
+        stitchingStatus?: StitchingTaskStatus;
+        problemReport?: string;
+        notes?: string;
+      };
+      const result = updateStitchingTask(
+        taskId,
+        {
+          assignedTailorStaffId: b.assignedTailorStaffId,
+          stitchingCharges: b.stitchingCharges,
+          stitchingStatus: b.stitchingStatus,
+          problemReport: b.problemReport,
+          notes: b.notes,
+        },
+        {
+          email: req.user!.email,
+          staffId: req.user!.staffId,
+          staffCode: req.user!.staffCode,
+          roleKey: req.user!.jobRole,
+        }
+      );
+      if ('error' in result) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json({ task: result });
+    }
+  );
+
+  // Customer Support Tickets & Escalations
+  app.get(
+    '/api/admin/support-tickets',
+    requirePermission(['support.view_queries', 'support.respond_queries', 'support.cancellations', 'support.escalate_refunds']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+      res.json({ tickets: listSupportTickets({ status, category, search }) });
+    }
+  );
+
+  app.put(
+    '/api/admin/support-tickets/:id',
+    requirePermission(['support.respond_queries', 'support.cancellations', 'support.escalate_refunds']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const ticketId = Number(req.params.id);
+      const b = req.body as {
+        status?: SupportTicketStatus;
+        staffReply?: string;
+        escalateToAdmin?: boolean;
+        escalationReason?: string;
+        approveCancellation?: boolean;
+      };
+      const result = updateSupportTicket(ticketId, b, {
+        email: req.user!.email,
+        name: req.user!.name,
+        staffId: req.user!.staffId,
+        staffCode: req.user!.staffCode,
+        roleKey: req.user!.jobRole,
+      });
+      if ('error' in result) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json({ ticket: result });
+    }
+  );
+
+  // WhatsApp Notifications
+  app.get('/api/admin/notifications', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT n.*, o.order_number, o.customer_name
+         FROM notifications n LEFT JOIN orders o ON o.id = n.order_id
+         ORDER BY n.created_at DESC`
+      )
+      .all()
+      .map((n) => ({
+        ...n,
+        manualWhatsAppUrl: buildManualWhatsAppUrl(String(n.recipient_phone), String(n.message_body)),
+      }));
+    res.json({ notifications: rows, config: getWhatsAppConfigStatus() });
+  });
+
+  app.post('/api/admin/notifications/resend/:orderId', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.orderId);
+    const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    const item = db
+      .prepare(`SELECT * FROM order_items WHERE order_id = ? AND product_type = 'custom_stitching' LIMIT 1`)
+      .get(orderId) as Record<string, unknown> | undefined;
+    if (!order || !item) {
+      res.status(404).json({ error: 'Custom-stitching order not found.' });
+      return;
+    }
+    const result = await dispatchCustomMeasurementWhatsApp({
+      orderId,
+      orderNumber: String(order.order_number),
+      userId: Number(order.user_id),
+      customerPhone: String(order.customer_phone),
+      customerName: String(order.customer_name),
+      designName: String(item.product_name),
+      colorName: String(item.color_name),
+      fabricSelected: String(item.fabric_selected),
+      appBaseUrl: getAppBaseUrl(req),
+    });
+    res.json(result);
+  });
+
+  // Admin Email Notifications (Resend)
+  app.get('/api/admin/email-notifications', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT id, order_id, order_number, event_type, recipient_email, from_email, subject,
+                payload_summary_json, delivery_status, provider_message_id, http_status,
+                error_detail, sent_at, created_at
+         FROM email_notifications
+         ORDER BY created_at DESC, id DESC
+         LIMIT 200`
+      )
+      .all();
+    res.json({
+      notifications: rows,
+      config: getResendConfigStatus(),
+    });
+  });
+
+  app.post('/api/admin/email-notifications/resend/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const logId = Number(req.params.id);
+    const row = db
+      .prepare(`SELECT id, order_id, event_type FROM email_notifications WHERE id = ?`)
+      .get(logId) as { id: number; order_id: number | null; event_type: string } | undefined;
+    if (!row || !row.order_id) {
+      res.status(404).json({ error: 'Email notification log or linked order not found.' });
+      return;
+    }
+    const allowedEvents: AdminEmailEventType[] = ['new_order', 'payment_update', 'order_cancellation'];
+    const eventType = allowedEvents.includes(row.event_type as AdminEmailEventType)
+      ? (row.event_type as AdminEmailEventType)
+      : 'new_order';
+
+    const result = await sendAdminOrderEmailNotification({
+      orderId: Number(row.order_id),
+      eventType,
+      eventContext: 'Manual retry triggered from admin email notification log.',
+    });
+    if (!result) {
+      res.status(500).json({ error: 'Failed to dispatch email notification.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/orders/:id/email-notify', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    const order = db.prepare(`SELECT id FROM orders WHERE id = ?`).get(orderId) as { id: number } | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const { eventType, context } = req.body as { eventType?: string; context?: string };
+    const allowedEvents: AdminEmailEventType[] = ['new_order', 'payment_update', 'order_cancellation'];
+    if (!eventType || !allowedEvents.includes(eventType as AdminEmailEventType)) {
+      res.status(400).json({ error: 'Valid eventType (new_order, payment_update, order_cancellation) is required.' });
+      return;
+    }
+    const result = await sendAdminOrderEmailNotification({
+      orderId,
+      eventType: eventType as AdminEmailEventType,
+      eventContext: typeof context === 'string' && context.trim() ? context.trim() : undefined,
+    });
+    if (!result) {
+      res.status(500).json({ error: 'Failed to dispatch email notification.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  // Payments & Refunds (Strict RBAC: refund authorization requires Admin or explicit grant)
+  app.get(
+    '/api/admin/payments',
+    requirePermission(['payments.view', 'payments.reports']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const payments = db
+        .prepare(
+          `SELECT p.*, o.order_number, o.customer_name, o.total_amount, o.remaining_balance, o.payment_status AS order_payment_status
+           FROM payments p JOIN orders o ON o.id = p.order_id ORDER BY p.created_at DESC`
+        )
+        .all();
+      res.json({ payments });
+    }
+  );
+
+  app.get(
+    '/api/admin/payment-reports',
+    requirePermission(['payments.reports', 'payments.view']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const paymentTotals = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END), 0) AS verifiedCount,
+             COALESCE(SUM(CASE WHEN status = 'verified' THEN amount ELSE 0 END), 0) AS verifiedTotal,
+             COALESCE(SUM(CASE WHEN status = 'verified' AND payment_stage = 'advance' THEN amount ELSE 0 END), 0) AS advanceTotal,
+             COALESCE(SUM(CASE WHEN status = 'verified' AND payment_stage != 'advance' THEN amount ELSE 0 END), 0) AS balanceTotal,
+             COALESCE(SUM(CASE WHEN status = 'failed' THEN amount ELSE 0 END), 0) AS failedTotal,
+             COUNT(*) AS totalTransactions
+           FROM payments`
+        )
+        .get() as Record<string, number>;
+
+      const pendingBal = db
+        .prepare(
+          `SELECT COALESCE(SUM(remaining_balance), 0) AS pendingOrderBalances
+           FROM orders WHERE order_status != 'Cancelled'`
+        )
+        .get() as { pendingOrderBalances: number };
+
+      const supplierBills = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN paid_amount ELSE 0 END), 0) AS paid,
+             COALESCE(SUM(CASE WHEN payment_status = 'pending' THEN MAX(0, amount - paid_amount) ELSE 0 END), 0) AS pending
+           FROM business_expenses WHERE expense_category = 'supplier'`
+        )
+        .get() as { paid: number; pending: number };
+
+      const tailorBills = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN paid_amount ELSE 0 END), 0) AS paid,
+             COALESCE(SUM(CASE WHEN payment_status = 'pending' THEN MAX(0, amount - paid_amount) ELSE 0 END), 0) AS pending
+           FROM business_expenses WHERE expense_category = 'tailor'`
+        )
+        .get() as { paid: number; pending: number };
+
+      const refundSummary = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END), 0) AS completedTotal,
+             COALESCE(SUM(CASE WHEN status IN ('pending', 'processing') THEN amount ELSE 0 END), 0) AS pendingTotal,
+             COUNT(*) AS totalCount
+           FROM refund_records`
+        )
+        .get() as { completedTotal: number; pendingTotal: number; totalCount: number };
+
+      const byMethod = db
+        .prepare(
+          `SELECT method AS payment_method, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total_amt
+           FROM payments WHERE status = 'verified' GROUP BY method ORDER BY total_amt DESC`
+        )
+        .all() as Array<{ payment_method: string; cnt: number; total_amt: number }>;
+
+      const recentPayments = db
+        .prepare(
+          `SELECT p.*, o.order_number, o.customer_name
+           FROM payments p LEFT JOIN orders o ON o.id = p.order_id
+           ORDER BY p.id DESC LIMIT 25`
+        )
+        .all() as Array<Record<string, unknown>>;
+
+      const summary = {
+        verifiedCount: Number(paymentTotals.verifiedCount || 0),
+        verifiedTotal: Number(paymentTotals.verifiedTotal || 0),
+        advanceTotal: Number(paymentTotals.advanceTotal || 0),
+        balanceTotal: Number(paymentTotals.balanceTotal || 0),
+        pendingOrderBalances: Number(pendingBal.pendingOrderBalances || 0),
+        refundCompletedTotal: Number(refundSummary.completedTotal || 0),
+        refundPendingTotal: Number(refundSummary.pendingTotal || 0),
+      };
+
+      res.json({
+        summary,
+        byMethod,
+        recentPayments,
+        report: {
+          ...paymentTotals,
+          balanceOrFullTotal: summary.balanceTotal,
+          supplierPaid: Number(supplierBills.paid || 0),
+          supplierPending: Number(supplierBills.pending || 0),
+          tailorPaid: Number(tailorBills.paid || 0),
+          tailorPending: Number(tailorBills.pending || 0),
+          refundsCompleted: summary.refundCompletedTotal,
+          refundsPending: summary.refundPendingTotal,
+          refundCount: Number(refundSummary.totalCount || 0),
+        },
+      });
+    }
+  );
+
+  app.get(
+    '/api/admin/refunds',
+    requirePermission(['payments.view_refunds', 'support.review_returns', 'support.escalate_refunds']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const refunds = db
+        .prepare(
+          `SELECT r.*, o.order_number, o.customer_name, o.customer_email
+           FROM refunds r JOIN orders o ON o.id = r.order_id ORDER BY r.created_at DESC`
+        )
+        .all();
+      res.json({ refunds });
+    }
+  );
+
+  app.put(
+    '/api/admin/refunds/:id',
+    requirePermission('payments.authorize_refund'),
+    async (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const { status } = req.body as { status?: string };
+    const cleanStatus = ['requested', 'processing', 'completed', 'rejected'].includes(String(status))
+      ? String(status)
+      : 'processing';
+    db.prepare(
+      `UPDATE refunds SET status = ?, processed_by_admin = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(cleanStatus, req.user!.email, id);
+
+    const ref = db.prepare(`SELECT order_id, amount FROM refunds WHERE id = ?`).get(id) as
+      | { order_id: number; amount: number }
+      | undefined;
+
+    if (cleanStatus === 'completed' && ref) {
+      db.prepare(`UPDATE orders SET payment_status = 'refunded', order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
+        ref.order_id
+      );
+      await sendAdminOrderEmailNotification({
+        orderId: Number(ref.order_id),
+        eventType: 'order_cancellation',
+        eventContext: `Refund of INR ${Number(ref.amount)} completed; order marked as refunded and cancelled.`,
+      });
+    } else if (cleanStatus === 'processing' && ref) {
+      await sendAdminOrderEmailNotification({
+        orderId: Number(ref.order_id),
+        eventType: 'payment_update',
+        eventContext: `Refund of INR ${Number(ref.amount)} moved to processing.`,
+      });
+    }
+    res.json({ updated: true });
+  });
+
+  // ==================== ADMIN RETURN, REVERSE PICKUP & REFUND MANAGEMENT ====================
+  app.get(
+    '/api/admin/returns',
+    requirePermission(['support.review_returns', 'support.escalate_refunds', 'payments.view_refunds', 'parcels.return_pickups']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const refundStatus = typeof req.query.refundStatus === 'string' ? req.query.refundStatus : undefined;
+      const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
+      const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
+      res.json(getAdminReturnsDashboard({ filter, q, refundStatus, dateFrom, dateTo }));
+    }
+  );
+
+  app.get(
+    '/api/admin/returns/:id/exchange-options',
+    requirePermission(['support.review_returns', 'parcels.return_pickups']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const returnId = Number(req.params.id);
+      if (!Number.isInteger(returnId) || returnId <= 0) {
+        res.status(400).json({ error: 'Valid return request ID is required.' });
+        return;
+      }
+      const item = db
+        .prepare(`SELECT order_item_id, quantity, product_type FROM return_request_items WHERE return_request_id = ? LIMIT 1`)
+        .get(returnId) as { order_item_id: number; quantity: number; product_type: string } | undefined;
+      if (!item) {
+        res.status(404).json({ error: 'Return request item not found.' });
+        return;
+      }
+      res.json({
+        isCustomStitching: item.product_type === 'custom_stitching',
+        options: getExchangeStockOptionsForOrderItem(Number(item.order_item_id), Number(item.quantity)),
+      });
+    }
+  );
+
+  app.post('/api/admin/returns/:id/review', requirePermission('support.review_returns'), async (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const body = req.body as {
+      decision?: 'under_review' | 'approve' | 'reject';
+      customerComment?: string;
+      rejectionReason?: string;
+      internalNote?: string;
+    };
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+
+    const decision = body.decision;
+    if (!decision || !['under_review', 'approve', 'reject'].includes(decision)) {
+      res.status(400).json({ error: 'Decision must be under_review, approve, or reject.' });
+      return;
+    }
+
+    const customerComment = String(body.customerComment || '').trim();
+    const rejectionReason = String(body.rejectionReason || '').trim();
+    const internalNote = String(body.internalNote || '').trim();
+
+    if (decision === 'reject' && rejectionReason.length < 5) {
+      res.status(400).json({ error: 'A clear rejection explanation (minimum 5 characters) is mandatory when rejecting a request.' });
+      return;
+    }
+
+    const orderId = Number(rr.order_id);
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(orderId) as
+      | { customer_phone: string }
+      | undefined;
+
+    if (decision === 'approve' && String(rr.request_type) === 'exchange') {
+      const ex = db.prepare(`SELECT * FROM exchange_records WHERE return_request_id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      const item = db
+        .prepare(`SELECT quantity FROM return_request_items WHERE return_request_id = ? LIMIT 1`)
+        .get(returnId) as { quantity: number } | undefined;
+      if (ex && item) {
+        const inv = db
+          .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+          .get(Number(ex.replacement_variant_id), String(ex.replacement_size_code)) as { stock_qty: number } | undefined;
+        const available = inv ? Number(inv.stock_qty) : 0;
+        if (available < Number(item.quantity)) {
+          res.status(400).json({
+            error: `Replacement stock unavailable (${String(ex.replacement_color_name)} Size ${String(ex.replacement_size_code)}: ${available} in stock, need ${Number(item.quantity)}). Reject or select an in-stock size.`,
+          });
+          return;
+        }
+      }
+    }
+
+    const nextStatus =
+      decision === 'approve' ? 'Return Approved' : decision === 'reject' ? 'Return Rejected' : 'Admin Review';
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `UPDATE return_requests
+         SET status = ?,
+             customer_comment = CASE WHEN ? != '' THEN ? ELSE customer_comment END,
+             rejection_reason = CASE WHEN ? = 'Return Rejected' THEN ? ELSE rejection_reason END,
+             refund_approved = CASE WHEN ? = 'Return Approved' AND request_type = 'return' THEN 1 WHEN ? = 'Return Rejected' THEN 0 ELSE refund_approved END,
+             pickup_deadline_at = CASE WHEN ? = 'Return Approved' THEN COALESCE(pickup_deadline_at, datetime('now', '+2 days')) ELSE pickup_deadline_at END,
+             admin_notes = CASE WHEN ? != '' THEN trim(admin_notes || char(10) || '[Admin] ' || ?) ELSE admin_notes END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        customerComment,
+        customerComment,
+        nextStatus,
+        rejectionReason,
+        nextStatus,
+        nextStatus,
+        nextStatus,
+        internalNote,
+        internalNote,
+        returnId
+      );
+
+      if (decision === 'reject' && String(rr.request_type) === 'exchange') {
+        db.prepare(
+          `UPDATE exchange_records SET status = 'rejected', notes = ?, updated_at = datetime('now') WHERE return_request_id = ?`
+        ).run(rejectionReason, returnId);
+      } else if (decision === 'approve' && String(rr.request_type) === 'exchange') {
+        db.prepare(
+          `UPDATE exchange_records SET status = CASE WHEN status = 'requested' THEN 'stock_verified' ELSE status END, stock_verified = 1, updated_at = datetime('now') WHERE return_request_id = ?`
+        ).run(returnId);
+      }
+
+      const publicNote =
+        decision === 'reject'
+          ? `Request rejected: ${rejectionReason}`
+          : decision === 'approve'
+            ? customerComment || 'Return approved by Admin. Reverse pickup will be completed within 2 days.'
+            : customerComment || `Status updated to ${nextStatus} by Admin.`;
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextStatus, publicNote, req.user!.email);
+
+      if (internalNote) {
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, ?, ?, 1, 'admin', ?)`
+        ).run(returnId, nextStatus, internalNote, req.user!.email);
+      }
+
+      recordCustomerReturnNotification({
+        orderId,
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextStatus,
+        message: publicNote,
+      });
+
+      logBusinessAudit({
+        entityType: 'return_request',
+        entityId: String(rr.return_number),
+        action: `review_${decision}`,
+        summary: `Admin ${decision} on ${String(rr.return_number)} -> ${nextStatus}.`,
+        after: { status: nextStatus, rejectionReason },
+        actorEmail: req.user!.email,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    if (decision === 'approve' || decision === 'reject') {
+      await sendAdminOrderEmailNotification({
+        orderId,
+        eventType: 'payment_update',
+        eventContext: `[Return & Exchange ${String(rr.return_number)}] Admin decision: ${nextStatus}.${decision === 'reject' ? ` Reason: ${rejectionReason}` : ''}`,
+      });
+    }
+
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: 'action',
+        summary: `Reviewed return ${String(rr.return_number)} -> ${nextStatus}`,
+        metadata: { module: 'support', returnNumber: String(rr.return_number), nextStatus },
+      });
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/assign-driver', requirePermission('parcels.return_pickups'), (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+    if (['Rejected', 'Return Rejected', 'Refund Completed'].includes(String(rr.status))) {
+      res.status(400).json({ error: `Cannot assign pickup driver while return status is ${String(rr.status)}.` });
+      return;
+    }
+
+    const body = req.body as {
+      staffId?: number;
+      staffCode?: string;
+      pickupDate?: string;
+      pickupSlot?: string;
+      notes?: string;
+    };
+
+    const staff =
+      body.staffId && Number.isInteger(Number(body.staffId))
+        ? getStaffById(Number(body.staffId))
+        : body.staffCode
+          ? listStaff({ query: String(body.staffCode).trim() }).find(
+              (s) => s.staffCode.toLowerCase() === String(body.staffCode).trim().toLowerCase()
+            ) || null
+          : null;
+
+    if (!staff) {
+      res.status(404).json({ error: 'Selected delivery staff member not found.' });
+      return;
+    }
+    if (!staff.isActive) {
+      res.status(400).json({ error: `Staff ${staff.fullName} (${staff.staffCode}) is currently inactive.` });
+      return;
+    }
+
+    const pickupDate = String(body.pickupDate || '').trim();
+    const pickupSlot = String(body.pickupSlot || '').trim();
+    const notes = String(body.notes || '').trim();
+    const nextPickupStatus = pickupDate ? 'scheduled' : 'assigned';
+    const nextReturnStatus = pickupDate ? 'Pickup Scheduled' : 'Pickup Assigned';
+
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+      | { customer_phone: string }
+      | undefined;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `INSERT INTO return_pickups (
+          return_request_id, pickup_date, pickup_slot, courier_partner, pickup_status,
+          assigned_staff_id, assigned_staff_code, assigned_staff_name, assigned_at,
+          scheduled_at, pickup_incentive_amount, notes, updated_by, updated_at
+        ) VALUES (
+          ?, ?, ?, 'ZENZE In-House Fleet', ?,
+          ?, ?, ?, datetime('now'),
+          CASE WHEN ? != '' THEN datetime('now') ELSE NULL END,
+          ?, ?, ?, datetime('now')
+        )
+        ON CONFLICT(return_request_id) DO UPDATE SET
+          pickup_date = CASE WHEN excluded.pickup_date != '' THEN excluded.pickup_date ELSE return_pickups.pickup_date END,
+          pickup_slot = CASE WHEN excluded.pickup_slot != '' THEN excluded.pickup_slot ELSE return_pickups.pickup_slot END,
+          courier_partner = 'ZENZE In-House Fleet',
+          pickup_status = CASE WHEN return_pickups.pickup_confirmed_at IS NOT NULL THEN return_pickups.pickup_status ELSE excluded.pickup_status END,
+          assigned_staff_id = excluded.assigned_staff_id,
+          assigned_staff_code = excluded.assigned_staff_code,
+          assigned_staff_name = excluded.assigned_staff_name,
+          assigned_at = datetime('now'),
+          scheduled_at = COALESCE(return_pickups.scheduled_at, excluded.scheduled_at),
+          pickup_incentive_amount = excluded.pickup_incentive_amount,
+          notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE return_pickups.notes END,
+          updated_by = excluded.updated_by,
+          updated_at = datetime('now')`
+      ).run(
+        returnId,
+        pickupDate,
+        pickupSlot,
+        nextPickupStatus,
+        staff.id,
+        staff.staffCode,
+        staff.fullName,
+        pickupDate,
+        staff.returnPickupIncentive,
+        notes,
+        req.user!.email
+      );
+
+      db.prepare(
+        `UPDATE return_requests
+         SET status = CASE WHEN pickup_confirmed_at IS NOT NULL THEN status ELSE ? END,
+             assigned_staff_id = ?,
+             assigned_staff_code = ?,
+             assigned_staff_name = ?,
+             pickup_deadline_at = COALESCE(pickup_deadline_at, datetime('now', '+2 days')),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextReturnStatus, staff.id, staff.staffCode, staff.fullName, returnId);
+
+      const historyMsg = `Assigned reverse pickup driver ${staff.fullName} (${staff.staffCode})${pickupDate ? ` for ${pickupDate}${pickupSlot ? ` (${pickupSlot})` : ''}` : ''}.`;
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextReturnStatus, historyMsg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId: Number(rr.order_id),
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextReturnStatus,
+        message: historyMsg,
+      });
+
+      logBusinessAudit({
+        entityType: 'return_pickup',
+        entityId: String(rr.return_number),
+        action: 'assign_driver',
+        summary: historyMsg,
+        after: { staffId: staff.id, staffCode: staff.staffCode, pickupDate, pickupSlot },
+        actorEmail: req.user!.email,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: 'action',
+        summary: `Assigned reverse pickup driver ${staff.fullName} (${staff.staffCode})`,
+        metadata: { module: 'parcels', returnNumber: String(rr.return_number), driverCode: staff.staffCode },
+      });
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/pickup', requirePermission('parcels.return_pickups'), (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+    if (['Rejected', 'Return Rejected'].includes(String(rr.status))) {
+      res.status(400).json({ error: 'Cannot schedule or update pickup for a rejected return request.' });
+      return;
+    }
+
+    const existingPickup = db.prepare(`SELECT * FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+
+    const body = req.body as {
+      pickupDate?: string;
+      pickupSlot?: string;
+      courierPartner?: string;
+      trackingNumber?: string;
+      pickupStatus?:
+        | 'not_scheduled'
+        | 'assigned'
+        | 'scheduled'
+        | 'on_the_way'
+        | 'collected'
+        | 'picked_up'
+        | 'in_transit'
+        | 'received'
+        | 'failed';
+      confirmationPhotoUrl?: string;
+      collectedDate?: string;
+      collectedTime?: string;
+      receivedAt?: string;
+      notes?: string;
+    };
+
+    const allowedPickup = [
+      'not_scheduled',
+      'assigned',
+      'scheduled',
+      'on_the_way',
+      'collected',
+      'picked_up',
+      'in_transit',
+      'received',
+      'failed',
+    ];
+    const pickupStatus = body.pickupStatus && allowedPickup.includes(body.pickupStatus) ? body.pickupStatus : 'scheduled';
+    const pickupDate = String(body.pickupDate || '').trim();
+    const pickupSlot = String(body.pickupSlot || '').trim();
+    const courierPartner = String(body.courierPartner || '').trim();
+    const trackingNumber = String(body.trackingNumber || '').trim();
+    const notes = String(body.notes || '').trim();
+    const confirmationPhotoUrl = String(body.confirmationPhotoUrl || '').trim();
+    const collectedDate = String(body.collectedDate || '').trim();
+    const collectedTime = String(body.collectedTime || '').trim();
+
+    if (pickupStatus === 'scheduled' && !pickupDate) {
+      res.status(400).json({ error: 'Pickup date is required when scheduling return pickup.' });
+      return;
+    }
+
+    // Strict guard: Dress Collected / Received at Inspection requires pickup confirmation photo & timestamp
+    const existingHasPhoto = Boolean(existingPickup?.confirmation_photo_url && String(existingPickup.confirmation_photo_url).startsWith('/uploads/'));
+    const hasNewSafePhoto = Boolean(confirmationPhotoUrl && isSafeReturnImageUrl(confirmationPhotoUrl));
+    const hasConfirmedPickup = Boolean(existingPickup?.pickup_confirmed_at) || existingHasPhoto;
+
+    if (['collected', 'picked_up'].includes(pickupStatus) && !existingHasPhoto && !hasNewSafePhoto) {
+      res.status(400).json({
+        error: 'Pickup confirmation photo (/uploads/...) is mandatory before marking Dress Collected.',
+      });
+      return;
+    }
+    if (pickupStatus === 'received' && !hasConfirmedPickup && !hasNewSafePhoto) {
+      res.status(400).json({
+        error: 'Cannot mark Received at Inspection Location before driver/pickup confirmation photo is recorded.',
+      });
+      return;
+    }
+
+    const statusMap: Record<string, string | null> = {
+      not_scheduled: null,
+      assigned: 'Pickup Assigned',
+      scheduled: 'Pickup Scheduled',
+      on_the_way: 'Driver On The Way',
+      collected: 'Dress Collected',
+      picked_up: 'Dress Collected',
+      in_transit: 'Dress Collected',
+      received: 'Received at Inspection Location',
+      failed: null,
+    };
+    const nextReturnStatus = statusMap[pickupStatus] || String(rr.status);
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+      | { customer_phone: string }
+      | undefined;
+
+    const isCollectionEvent = ['collected', 'picked_up'].includes(pickupStatus) || hasNewSafePhoto;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `INSERT INTO return_pickups (
+          return_request_id, pickup_date, pickup_slot, courier_partner, tracking_number,
+          pickup_status, scheduled_at, driver_on_the_way_at, picked_up_at, received_at,
+          pickup_confirmed_at, confirmation_photo_url, collected_date, collected_time,
+          notes, updated_by, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          CASE WHEN ? = 'scheduled' THEN datetime('now') ELSE NULL END,
+          CASE WHEN ? = 'on_the_way' THEN datetime('now') ELSE NULL END,
+          CASE WHEN ? IN ('collected', 'picked_up', 'in_transit') THEN datetime('now') ELSE NULL END,
+          CASE WHEN ? = 'received' THEN COALESCE(NULLIF(?, ''), datetime('now')) ELSE NULL END,
+          CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
+          ?, ?, ?, ?, ?, datetime('now')
+        )
+        ON CONFLICT(return_request_id) DO UPDATE SET
+          pickup_date = CASE WHEN excluded.pickup_date != '' THEN excluded.pickup_date ELSE return_pickups.pickup_date END,
+          pickup_slot = CASE WHEN excluded.pickup_slot != '' THEN excluded.pickup_slot ELSE return_pickups.pickup_slot END,
+          courier_partner = CASE WHEN excluded.courier_partner != '' THEN excluded.courier_partner ELSE return_pickups.courier_partner END,
+          tracking_number = CASE WHEN excluded.tracking_number != '' THEN excluded.tracking_number ELSE return_pickups.tracking_number END,
+          pickup_status = excluded.pickup_status,
+          scheduled_at = COALESCE(return_pickups.scheduled_at, excluded.scheduled_at),
+          driver_on_the_way_at = COALESCE(return_pickups.driver_on_the_way_at, excluded.driver_on_the_way_at),
+          picked_up_at = COALESCE(return_pickups.picked_up_at, excluded.picked_up_at),
+          received_at = CASE WHEN excluded.pickup_status = 'received' THEN COALESCE(NULLIF(?, ''), datetime('now')) ELSE return_pickups.received_at END,
+          pickup_confirmed_at = COALESCE(return_pickups.pickup_confirmed_at, excluded.pickup_confirmed_at),
+          confirmation_photo_url = CASE WHEN excluded.confirmation_photo_url != '' THEN excluded.confirmation_photo_url ELSE return_pickups.confirmation_photo_url END,
+          collected_date = CASE WHEN excluded.collected_date != '' THEN excluded.collected_date ELSE return_pickups.collected_date END,
+          collected_time = CASE WHEN excluded.collected_time != '' THEN excluded.collected_time ELSE return_pickups.collected_time END,
+          notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE return_pickups.notes END,
+          updated_by = excluded.updated_by,
+          updated_at = datetime('now')`
+      ).run(
+        returnId,
+        pickupDate,
+        pickupSlot,
+        courierPartner,
+        trackingNumber,
+        pickupStatus,
+        pickupStatus,
+        pickupStatus,
+        pickupStatus,
+        pickupStatus,
+        String(body.receivedAt || '').trim(),
+        isCollectionEvent ? 1 : 0,
+        hasNewSafePhoto ? confirmationPhotoUrl : '',
+        collectedDate,
+        collectedTime,
+        notes,
+        req.user!.email,
+        String(body.receivedAt || '').trim()
+      );
+
+      db.prepare(
+        `UPDATE return_requests
+         SET status = ?,
+             pickup_deadline_at = COALESCE(pickup_deadline_at, datetime('now', '+2 days')),
+             pickup_confirmed_at = CASE WHEN ? = 1 THEN COALESCE(pickup_confirmed_at, datetime('now')) ELSE pickup_confirmed_at END,
+             refund_deadline_at = CASE WHEN ? = 1 THEN COALESCE(refund_deadline_at, datetime('now', '+12 hours')) ELSE refund_deadline_at END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextReturnStatus, isCollectionEvent ? 1 : 0, isCollectionEvent ? 1 : 0, returnId);
+
+      const historyMsg =
+        pickupStatus === 'scheduled'
+          ? `Pickup scheduled for ${pickupDate}${pickupSlot ? ` (${pickupSlot})` : ''}${courierPartner ? ` via ${courierPartner}` : ''}${trackingNumber ? ` · Tracking: ${trackingNumber}` : ''}.`
+          : pickupStatus === 'on_the_way'
+            ? 'Driver is on the way to collect your return dress.'
+            : pickupStatus === 'collected' || pickupStatus === 'picked_up'
+              ? `Dress collected${courierPartner ? ` by ${courierPartner}` : ''}. 12-hour refund processing window started.`
+              : pickupStatus === 'in_transit'
+                ? `Return shipment is in transit${trackingNumber ? ` (Tracking: ${trackingNumber})` : ''}.`
+                : pickupStatus === 'received'
+                  ? 'Returned dress received at ZENZE inspection location.'
+                  : pickupStatus === 'failed'
+                    ? `Return pickup attempt failed.${notes ? ` ${notes}` : ''}`
+                    : `Pickup status updated to ${pickupStatus}.`;
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextReturnStatus, historyMsg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId: Number(rr.order_id),
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextReturnStatus,
+        message: historyMsg,
+      });
+
+      db.exec('COMMIT;');
+
+      if (pickupStatus === 'received') {
+        const linkedParcel = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(Number(rr.order_id)) as
+          | { id: number }
+          | undefined;
+        if (linkedParcel) {
+          updateParcelStatus({
+            parcelId: Number(linkedParcel.id),
+            status: 'Returned',
+            note: `Return pickup received at inspection facility (${String(rr.return_number)}).`,
+            actorEmail: req.user!.email,
+          });
+        }
+      }
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: pickupStatus === 'collected' || pickupStatus === 'received' ? 'task_completed' : 'action',
+        summary: `Updated return pickup ${String(rr.return_number)} status to ${pickupStatus}`,
+        metadata: { module: 'parcels', returnNumber: String(rr.return_number), pickupStatus },
+      });
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/inspect', requirePermission(['parcels.return_pickups', 'support.review_returns']), (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+
+    const pickupRow = db.prepare(`SELECT * FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+
+    const collectedOrReceivedStatuses = new Set([
+      'Dress Collected',
+      'Received at Inspection Location',
+      'Quality Inspection',
+      'Product Picked Up',
+      'Product Received',
+      'Quality Check',
+    ]);
+    const hasConfirmedPickup =
+      Boolean(rr.pickup_confirmed_at) ||
+      Boolean(pickupRow?.pickup_confirmed_at) ||
+      collectedOrReceivedStatuses.has(String(rr.status));
+
+    if (!hasConfirmedPickup) {
+      res.status(400).json({
+        error:
+          'Return cannot move to Quality Inspection before reverse pickup collection is confirmed with photo & timestamp.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      inspectionStatus?: 'pending' | 'passed' | 'failed';
+      inspectionNotes?: string;
+      rejectOnFail?: boolean;
+    };
+    const inspectionStatus =
+      body.inspectionStatus && ['pending', 'passed', 'failed'].includes(body.inspectionStatus)
+        ? body.inspectionStatus
+        : 'passed';
+    const inspectionNotes = String(body.inspectionNotes || '').trim();
+
+    if (inspectionStatus === 'failed' && inspectionNotes.length < 5) {
+      res.status(400).json({ error: 'Inspection notes explaining the failure are required.' });
+      return;
+    }
+
+    const nextStatus =
+      inspectionStatus === 'failed' && body.rejectOnFail
+        ? 'Return Rejected'
+        : 'Quality Inspection';
+
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+      | { customer_phone: string }
+      | undefined;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `UPDATE return_requests
+         SET inspection_status = ?,
+             inspection_notes = ?,
+             status = ?,
+             rejection_reason = CASE WHEN ? = 'Return Rejected' THEN ? ELSE rejection_reason END,
+             refund_rejection_reason = CASE WHEN ? = 'Return Rejected' THEN ? ELSE refund_rejection_reason END,
+             refund_approved = CASE WHEN ? = 'passed' AND request_type = 'return' THEN 1 WHEN ? = 'Return Rejected' THEN 0 ELSE refund_approved END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        inspectionStatus,
+        inspectionNotes,
+        nextStatus,
+        nextStatus,
+        inspectionNotes,
+        nextStatus,
+        inspectionNotes,
+        inspectionStatus,
+        nextStatus,
+        returnId
+      );
+
+      const msg =
+        inspectionStatus === 'passed'
+          ? `Quality inspection passed. Approved for refund processing.${inspectionNotes ? ` Notes: ${inspectionNotes}` : ''}`
+          : inspectionStatus === 'failed'
+            ? `Quality inspection failed: ${inspectionNotes}`
+            : `Quality inspection in progress.${inspectionNotes ? ` ${inspectionNotes}` : ''}`;
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextStatus, msg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId: Number(rr.order_id),
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextStatus,
+        message: msg,
+      });
+
+      logBusinessAudit({
+        entityType: 'return_inspection',
+        entityId: String(rr.return_number),
+        action: `inspect_${inspectionStatus}`,
+        summary: msg,
+        after: { inspectionStatus, nextStatus, inspectionNotes },
+        actorEmail: req.user!.email,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: 'task_completed',
+        summary: `Quality inspection ${inspectionStatus} on ${String(rr.return_number)}`,
+        metadata: { module: 'returns', returnNumber: String(rr.return_number), inspectionStatus },
+      });
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/refund', requirePermission('payments.authorize_refund'), async (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+    if (['Rejected', 'Return Rejected'].includes(String(rr.status))) {
+      res.status(400).json({ error: 'Cannot process a refund for a rejected return request.' });
+      return;
+    }
+
+    const body = req.body as {
+      action?: 'initiate' | 'complete' | 'reject';
+      amount?: number;
+      refundMode?:
+        | 'original_payment_method'
+        | 'manual_confirmation'
+        | 'razorpay_manual'
+        | 'bank_transfer'
+        | 'upi_refund';
+      transactionReference?: string;
+      paymentConfirmed?: boolean;
+      rejectionReason?: string;
+      initiatedAt?: string;
+      notes?: string;
+    };
+
+    const action = body.action === 'complete' ? 'complete' : body.action === 'reject' ? 'reject' : 'initiate';
+    const orderId = Number(rr.order_id);
+    const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Linked order not found.' });
+      return;
+    }
+
+    const existingRefund = db.prepare(`SELECT * FROM refund_records WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+
+    if (existingRefund?.status === 'completed' || String(rr.status) === 'Refund Completed') {
+      res.status(400).json({
+        error: 'Refund is already marked Refund Completed for this return request. Duplicate refunds are blocked.',
+      });
+      return;
+    }
+
+    if (action === 'reject') {
+      const rejectReason = String(body.rejectionReason || body.notes || '').trim();
+      if (rejectReason.length < 10) {
+        res.status(400).json({
+          error: 'A valid disclosed legal/inspection rejection reason (minimum 10 characters) is required to reject a refund.',
+        });
+        return;
+      }
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(
+          `INSERT INTO refund_records (
+            return_request_id, order_id, amount, refund_mode, status,
+            processed_by_admin, notes, updated_at
+          ) VALUES (?, ?, 0, 'original_payment_method', 'rejected', ?, ?, datetime('now'))
+          ON CONFLICT(return_request_id) DO UPDATE SET
+            status = 'rejected',
+            processed_by_admin = excluded.processed_by_admin,
+            notes = excluded.notes,
+            updated_at = datetime('now')`
+        ).run(returnId, orderId, req.user!.email, rejectReason);
+
+        db.prepare(
+          `UPDATE return_requests
+           SET status = 'Return Rejected',
+               refund_approved = 0,
+               rejection_reason = ?,
+               refund_rejection_reason = ?,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(rejectReason, rejectReason, returnId);
+
+        const histMsg = `Refund rejected after inspection: ${rejectReason}`;
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, 'Return Rejected', ?, 0, 'admin', ?)`
+        ).run(returnId, histMsg, req.user!.email);
+
+        recordCustomerReturnNotification({
+          orderId,
+          userId: Number(rr.user_id),
+          customerPhone: String(order.customer_phone),
+          returnNumber: String(rr.return_number),
+          status: 'Return Rejected',
+          message: histMsg,
+        });
+
+        logBusinessAudit({
+          entityType: 'refund',
+          entityId: String(rr.return_number),
+          action: 'refund_rejected',
+          summary: histMsg,
+          after: { status: 'Return Rejected', rejectReason },
+          actorEmail: req.user!.email,
+        });
+
+        db.exec('COMMIT;');
+      } catch (err) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw err;
+      }
+      const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+      res.json({ request: hydrateReturnRequest(updatedRow, true) });
+      return;
+    }
+
+    if (String(rr.inspection_status) !== 'passed' && !Boolean(rr.refund_approved)) {
+      res.status(400).json({
+        error: 'Quality inspection must pass before initiating or completing customer refund.',
+      });
+      return;
+    }
+
+    const item = db
+      .prepare(`SELECT purchase_line_total, product_name FROM return_request_items WHERE return_request_id = ? LIMIT 1`)
+      .get(returnId) as { purchase_line_total: number; product_name: string } | undefined;
+
+    const calcRow = db
+      .prepare(`SELECT * FROM refund_calculations WHERE return_request_id = ?`)
+      .get(returnId) as Record<string, unknown> | undefined;
+
+    const amountPaid = Number(order.amount_paid || 0);
+    if (amountPaid <= 0) {
+      res.status(400).json({ error: 'Order has no verified paid amount available to refund.' });
+      return;
+    }
+
+    const defaultCalculatedRefund = calcRow
+      ? Number(calcRow.final_refund_amount)
+      : Math.min(amountPaid, Number(item?.purchase_line_total || amountPaid));
+
+    const requestedAmount =
+      body.amount !== undefined && body.amount !== null && Number(body.amount) > 0
+        ? Number(body.amount)
+        : existingRefund && Number(existingRefund.amount) > 0
+          ? Number(existingRefund.amount)
+          : defaultCalculatedRefund;
+
+    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0 || requestedAmount > amountPaid) {
+      res.status(400).json({
+        error: `Refund amount must be greater than ₹0 and cannot exceed paid amount (₹${amountPaid}).`,
+      });
+      return;
+    }
+
+    const allowedModes = [
+      'original_payment_method',
+      'manual_confirmation',
+      'razorpay_manual',
+      'bank_transfer',
+      'upi_refund',
+    ];
+    const refundMode =
+      body.refundMode && allowedModes.includes(body.refundMode)
+        ? body.refundMode
+        : existingRefund
+          ? String(existingRefund.refund_mode)
+          : 'original_payment_method';
+
+    const txRef = String(
+      body.transactionReference !== undefined ? body.transactionReference : existingRefund?.transaction_reference || ''
+    ).trim();
+
+    if (action === 'complete') {
+      if (body.paymentConfirmed === false) {
+        res.status(400).json({ error: 'Payment confirmation is required before marking Refund Completed.' });
+        return;
+      }
+      if (txRef.length < 4) {
+        res.status(400).json({
+          error:
+            'A valid Refund Transaction Reference ID (minimum 4 characters) is required before completing the refund.',
+        });
+        return;
+      }
+    }
+
+    const latestPayment = db
+      .prepare(`SELECT id FROM payments WHERE order_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1`)
+      .get(orderId) as { id: number } | undefined;
+
+    const nextReturnStatus = action === 'complete' ? 'Refund Completed' : 'Refund Processing';
+    const nextRecordStatus = action === 'complete' ? 'completed' : 'processing';
+    const notes = String(body.notes || existingRefund?.notes || '').trim();
+    const initiatedDate = String(body.initiatedAt || '').trim();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      let legacyRefundId = existingRefund?.refund_id ? Number(existingRefund.refund_id) : null;
+      if (!legacyRefundId) {
+        const legacyIns = db
+          .prepare(
+            `INSERT INTO refunds (order_id, payment_id, amount, reason, status, processed_by_admin)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            orderId,
+            latestPayment ? Number(latestPayment.id) : null,
+            requestedAmount,
+            `${String(rr.return_number)}: ${String(rr.reason_label)}`,
+            nextRecordStatus,
+            req.user!.email
+          );
+        legacyRefundId = Number(legacyIns.lastInsertRowid);
+      } else {
+        db.prepare(
+          `UPDATE refunds SET amount = ?, status = ?, processed_by_admin = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(requestedAmount, nextRecordStatus, req.user!.email, legacyRefundId);
+      }
+
+      db.prepare(
+        `INSERT INTO refund_records (
+          return_request_id, order_id, payment_id, refund_id, amount, refund_mode, status,
+          transaction_reference, initiated_at, completed_at, processed_by_admin, notes, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?,
+          COALESCE(NULLIF(?, ''), datetime('now')),
+          CASE WHEN ? = 'completed' THEN datetime('now') ELSE NULL END,
+          ?, ?, datetime('now')
+        )
+        ON CONFLICT(return_request_id) DO UPDATE SET
+          payment_id = COALESCE(excluded.payment_id, refund_records.payment_id),
+          refund_id = COALESCE(excluded.refund_id, refund_records.refund_id),
+          amount = excluded.amount,
+          refund_mode = excluded.refund_mode,
+          status = excluded.status,
+          transaction_reference = CASE WHEN excluded.transaction_reference != '' THEN excluded.transaction_reference ELSE refund_records.transaction_reference END,
+          initiated_at = COALESCE(refund_records.initiated_at, excluded.initiated_at),
+          completed_at = CASE WHEN excluded.status = 'completed' THEN COALESCE(refund_records.completed_at, datetime('now')) ELSE refund_records.completed_at END,
+          processed_by_admin = excluded.processed_by_admin,
+          notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE refund_records.notes END,
+          updated_at = datetime('now')`
+      ).run(
+        returnId,
+        orderId,
+        latestPayment ? Number(latestPayment.id) : null,
+        legacyRefundId,
+        requestedAmount,
+        refundMode,
+        nextRecordStatus,
+        txRef,
+        initiatedDate,
+        nextRecordStatus,
+        req.user!.email,
+        notes
+      );
+
+      db.prepare(
+        `UPDATE return_requests SET status = ?, refund_approved = 1, updated_at = datetime('now') WHERE id = ?`
+      ).run(nextReturnStatus, returnId);
+
+      if (action === 'complete') {
+        const sumRow = db
+          .prepare(`SELECT COALESCE(SUM(amount), 0) AS total_refunded FROM refund_records WHERE order_id = ? AND status = 'completed'`)
+          .get(orderId) as { total_refunded: number };
+        const nextOrderPaymentStatus = Number(sumRow.total_refunded) >= amountPaid ? 'refunded' : 'partially_refunded';
+        db.prepare(`UPDATE orders SET payment_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          nextOrderPaymentStatus,
+          orderId
+        );
+      }
+
+      const historyMsg =
+        action === 'complete'
+          ? `Refund of ₹${requestedAmount} completed via ${refundMode.replace(/_/g, ' ')} (Ref: ${txRef}).`
+          : `Refund of ₹${requestedAmount} initiated via ${refundMode.replace(/_/g, ' ')} and moved to Refund Processing.`;
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextReturnStatus, historyMsg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId,
+        userId: Number(rr.user_id),
+        customerPhone: String(order.customer_phone),
+        returnNumber: String(rr.return_number),
+        status: nextReturnStatus,
+        message: historyMsg,
+      });
+
+      logBusinessAudit({
+        entityType: 'refund',
+        entityId: String(rr.return_number),
+        action: action === 'complete' ? 'refund_completed' : 'refund_initiated',
+        summary: historyMsg,
+        after: { amount: requestedAmount, refundMode, transactionReference: txRef, status: nextReturnStatus },
+        actorEmail: req.user!.email,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    await sendAdminOrderEmailNotification({
+      orderId,
+      eventType: 'payment_update',
+      eventContext: `[Return & Exchange ${String(rr.return_number)}] ${nextReturnStatus} for ₹${requestedAmount}${txRef ? ` (Ref: ${txRef})` : ''}.`,
+    });
+
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: action === 'complete' ? 'task_completed' : 'action',
+        summary: `Refund ${action} (₹${requestedAmount}) on ${String(rr.return_number)}`,
+        metadata: { module: 'payments', returnNumber: String(rr.return_number), action, requestedAmount },
+      });
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/exchange', requirePermission(['support.review_returns', 'parcels.return_pickups']), async (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+    if (String(rr.request_type) !== 'exchange') {
+      res.status(400).json({ error: 'This request is not an exchange request.' });
+      return;
+    }
+
+    const body = req.body as {
+      action?: 'approve' | 'reject' | 'ship' | 'deliver';
+      replacementVariantId?: number;
+      replacementSizeCode?: string;
+      courierName?: string;
+      trackingNumber?: string;
+      notes?: string;
+    };
+    const action = body.action;
+    if (!action || !['approve', 'reject', 'ship', 'deliver'].includes(action)) {
+      res.status(400).json({ error: 'Exchange action must be approve, reject, ship, or deliver.' });
+      return;
+    }
+
+    const ex = db.prepare(`SELECT * FROM exchange_records WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    const item = db
+      .prepare(`SELECT * FROM return_request_items WHERE return_request_id = ? LIMIT 1`)
+      .get(returnId) as Record<string, unknown> | undefined;
+    if (!ex || !item) {
+      res.status(404).json({ error: 'Exchange item record not found.' });
+      return;
+    }
+
+    const orderId = Number(rr.order_id);
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(orderId) as
+      | { customer_phone: string }
+      | undefined;
+
+    const notes = String(body.notes || '').trim();
+    if (action === 'reject' && notes.length < 5) {
+      res.status(400).json({ error: 'A clear reason (minimum 5 characters) is required when rejecting an exchange.' });
+      return;
+    }
+    if (action === 'ship' && (!String(body.courierName || '').trim() || !String(body.trackingNumber || '').trim())) {
+      res.status(400).json({ error: 'Courier name and tracking number are required when marking exchange shipped.' });
+      return;
+    }
+
+    const targetVariantId =
+      body.replacementVariantId && Number.isInteger(Number(body.replacementVariantId))
+        ? Number(body.replacementVariantId)
+        : Number(ex.replacement_variant_id);
+    const targetSizeCode = String(body.replacementSizeCode || ex.replacement_size_code).trim();
+    const qty = Number(item.quantity);
+
+    let nextReturnStatus = String(rr.status);
+    let historyMsg = '';
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      if (action === 'approve') {
+        const variantRow = db
+          .prepare(`SELECT id, color_name FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
+          .get(targetVariantId, Number(item.product_id)) as { id: number; color_name: string } | undefined;
+        if (!variantRow) {
+          throw new Error('BAD_REQUEST:Selected replacement variant is unavailable.');
+        }
+
+        const alreadyReserved = ['approved', 'processing', 'shipped', 'delivered'].includes(String(ex.status));
+        const inv = db
+          .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+          .get(targetVariantId, targetSizeCode) as { stock_qty: number } | undefined;
+        const available = inv ? Number(inv.stock_qty) : 0;
+
+        if (!alreadyReserved) {
+          if (available < qty) {
+            throw new Error(
+              `OUT_OF_STOCK:Selected replacement (${variantRow.color_name}, Size ${targetSizeCode}) has only ${available} in stock (need ${qty}).`
+            );
+          }
+          db.prepare(`UPDATE inventory SET stock_qty = stock_qty - ? WHERE variant_id = ? AND size_code = ?`).run(
+            qty,
+            targetVariantId,
+            targetSizeCode
+          );
+        }
+
+        nextReturnStatus = 'Exchange Processing';
+        historyMsg = `Exchange approved for ${variantRow.color_name} (Size ${targetSizeCode}) and moved to Exchange Processing.${notes ? ` ${notes}` : ''}`;
+
+        db.prepare(
+          `UPDATE exchange_records
+           SET replacement_variant_id = ?,
+               replacement_color_name = ?,
+               replacement_size_code = ?,
+               stock_verified = 1,
+               stock_qty_snapshot = ?,
+               status = 'processing',
+               notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               updated_at = datetime('now')
+           WHERE return_request_id = ?`
+        ).run(
+          targetVariantId,
+          variantRow.color_name,
+          targetSizeCode,
+          alreadyReserved ? available : available - qty,
+          notes,
+          notes,
+          returnId
+        );
+      } else if (action === 'reject') {
+        nextReturnStatus = 'Rejected';
+        historyMsg = `Exchange rejected: ${notes}`;
+        db.prepare(
+          `UPDATE exchange_records SET status = 'rejected', notes = ?, updated_at = datetime('now') WHERE return_request_id = ?`
+        ).run(notes, returnId);
+        db.prepare(`UPDATE return_requests SET rejection_reason = ? WHERE id = ?`).run(notes, returnId);
+      } else if (action === 'ship') {
+        const courierName = String(body.courierName || '').trim();
+        const trackingNumber = String(body.trackingNumber || '').trim();
+        nextReturnStatus = 'Exchange Shipped';
+        historyMsg = `Replacement shipped via ${courierName} (Tracking: ${trackingNumber}).${notes ? ` ${notes}` : ''}`;
+        db.prepare(
+          `UPDATE exchange_records
+           SET status = 'shipped',
+               courier_name = ?,
+               tracking_number = ?,
+               shipped_at = datetime('now'),
+               notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               updated_at = datetime('now')
+           WHERE return_request_id = ?`
+        ).run(courierName, trackingNumber, notes, notes, returnId);
+      } else if (action === 'deliver') {
+        nextReturnStatus = 'Exchange Delivered';
+        historyMsg = `Replacement item delivered.${notes ? ` ${notes}` : ''}`;
+        db.prepare(
+          `UPDATE exchange_records
+           SET status = 'delivered',
+               delivered_at = datetime('now'),
+               notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               updated_at = datetime('now')
+           WHERE return_request_id = ?`
+        ).run(notes, notes, returnId);
+      }
+
+      db.prepare(`UPDATE return_requests SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextReturnStatus,
+        returnId
+      );
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'admin', ?)`
+      ).run(returnId, nextReturnStatus, historyMsg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId,
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextReturnStatus,
+        message: historyMsg,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      if (err instanceof Error && (err.message.startsWith('OUT_OF_STOCK:') || err.message.startsWith('BAD_REQUEST:'))) {
+        res.status(400).json({ error: err.message.split(':').slice(1).join(':') });
+        return;
+      }
+      throw err;
+    }
+
+    await sendAdminOrderEmailNotification({
+      orderId,
+      eventType: 'payment_update',
+      eventContext: `[Return & Exchange ${String(rr.return_number)}] ${historyMsg}`,
+    });
+
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post(
+    '/api/admin/returns/:id/notes',
+    requirePermission(['support.review_returns', 'support.respond_queries', 'support.escalate_refunds']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const returnId = Number(req.params.id);
+      const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!rr) {
+        res.status(404).json({ error: 'Return request not found.' });
+        return;
+      }
+      const body = req.body as { note?: string; internalOnly?: boolean };
+      const note = String(body.note || '').trim();
+      const internalOnly = Boolean(body.internalOnly);
+      if (note.length < 2) {
+        res.status(400).json({ error: 'Note text is required.' });
+        return;
+      }
+
+      const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+        | { customer_phone: string }
+        | undefined;
+
+      const actorRoleLabel = req.user!.role === 'admin' ? 'admin' : 'staff';
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(returnId, String(rr.status), note, internalOnly ? 1 : 0, actorRoleLabel, req.user!.email);
+
+      if (internalOnly) {
+        db.prepare(
+          `UPDATE return_requests
+           SET admin_notes = trim(admin_notes || char(10) || ?), updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(`[${req.user!.email}] ${note}`, returnId);
+      } else {
+        db.prepare(
+          `UPDATE return_requests SET customer_comment = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(note, returnId);
+        recordCustomerReturnNotification({
+          orderId: Number(rr.order_id),
+          userId: Number(rr.user_id),
+          customerPhone: order ? String(order.customer_phone) : '',
+          returnNumber: String(rr.return_number),
+          status: String(rr.status),
+          message: note,
+        });
+      }
+
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'action',
+          summary: `Added ${internalOnly ? 'internal' : 'customer'} note on ${String(rr.return_number)}`,
+          metadata: { module: 'support', returnNumber: String(rr.return_number) },
+        });
+      }
+
+      const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+      res.json({ request: hydrateReturnRequest(updatedRow, true) });
+    }
+  );
+
+  app.post(
+    '/api/admin/returns/:id/escalate',
+    requirePermission(['support.escalate_refunds', 'payments.view_refunds']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const returnId = Number(req.params.id);
+      const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!rr) {
+        res.status(404).json({ error: 'Return request not found.' });
+        return;
+      }
+      const body = req.body as { reason?: string; note?: string };
+      const reason = String(body.reason || body.note || '').trim();
+      if (reason.length < 5) {
+        res.status(400).json({ error: 'Escalation reason (minimum 5 characters) is required.' });
+        return;
+      }
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(
+          `UPDATE return_requests
+           SET escalated_to_admin = 1,
+               escalation_note = ?,
+               escalated_by = ?,
+               escalated_at = datetime('now'),
+               admin_notes = trim(admin_notes || char(10) || ?),
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(reason, req.user!.email, `[ESCALATED by ${req.user!.email}] ${reason}`, returnId);
+
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, ?, ?, 1, 'staff', ?)`
+        ).run(returnId, String(rr.status), `Escalated to Main Admin: ${reason}`, req.user!.email);
+
+        logBusinessAudit({
+          entityType: 'return_request',
+          entityId: String(rr.return_number),
+          action: 'escalated_to_admin',
+          summary: `Refund/return escalated to Main Admin by ${req.user!.email}: ${reason}`,
+          after: { escalatedToAdmin: true, reason },
+          actorEmail: req.user!.email,
+        });
+
+        db.exec('COMMIT;');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'action',
+          summary: `Escalated ${String(rr.return_number)} to Main Admin: ${reason}`,
+          metadata: { module: 'support', returnNumber: String(rr.return_number), reason },
+        });
+      }
+
+      const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+      res.json({ request: hydrateReturnRequest(updatedRow, true) });
+    }
+  );
+
+  // Optional Tax / GST Registration Configuration (Disabled by default unless Admin opts in)
+  app.get('/api/tax-config', (_req: Request, res: Response) => {
+    res.json({ taxConfig: getTaxRegistrationConfig() });
+  });
+
+  app.get('/api/admin/tax-config', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ taxConfig: getTaxRegistrationConfig() });
+  });
+
+  app.put('/api/admin/tax-config', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const updated = saveTaxRegistrationConfig((req.body || {}) as Record<string, unknown>);
+    logBusinessAudit({
+      entityType: 'tax_config',
+      entityId: 'zenze_tax_config',
+      action: 'update',
+      summary: `Updated optional Tax/GST settings (registered=${updated.isGstRegistered}, enabled=${updated.enableTaxCalculation}, rate=${updated.defaultGstRate}%).`,
+      after: updated,
+      actorEmail: req.user!.email,
+    });
+    res.json({ taxConfig: updated });
+  });
+
+  // Central Pricing & Charges Management
+  app.get('/api/admin/pricing-rules', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ rules: getAllPricingRules() });
+  });
+
+  app.post('/api/admin/pricing-rules', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const info = db
+      .prepare(
+        `INSERT INTO pricing_rules (rule_name, rule_type, charge_name, calc_mode, amount, is_enabled, applies_to, product_id, category_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        String(b.ruleName || 'Custom Charge Rule'),
+        String(b.ruleType || 'custom'),
+        String(b.chargeName || b.ruleName || 'Additional Charge'),
+        b.calcMode === 'percent' ? 'percent' : 'flat',
+        Number(b.amount) || 0,
+        b.isEnabled === false ? 0 : 1,
+        ['all', 'ready_to_ship', 'custom_stitching'].includes(String(b.appliesTo)) ? String(b.appliesTo) : 'all',
+        b.productId ? Number(b.productId) : null,
+        b.categoryId ? Number(b.categoryId) : null
+      );
+    const created = db.prepare(`SELECT * FROM pricing_rules WHERE id = ?`).get(Number(info.lastInsertRowid));
+    res.status(201).json({ rule: created });
+  });
+
+  app.put('/api/admin/pricing-rules/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM pricing_rules WHERE id = ?`).get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Rule not found.' });
+      return;
+    }
+    const b = req.body as Record<string, unknown>;
+    db.prepare(
+      `UPDATE pricing_rules SET rule_name = ?, charge_name = ?, calc_mode = ?, amount = ?, is_enabled = ?, applies_to = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(
+      String(b.ruleName ?? existing.rule_name),
+      String(b.chargeName ?? existing.charge_name),
+      b.calcMode === 'percent' || b.calcMode === 'flat' ? String(b.calcMode) : String(existing.calc_mode),
+      b.amount !== undefined ? Number(b.amount) : Number(existing.amount),
+      b.isEnabled !== undefined ? (b.isEnabled ? 1 : 0) : Number(existing.is_enabled),
+      b.appliesTo ? String(b.appliesTo) : String(existing.applies_to),
+      id
+    );
+    res.json({ updated: true });
+  });
+
+  app.delete('/api/admin/pricing-rules/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    db.prepare(`DELETE FROM pricing_rules WHERE id = ?`).run(Number(req.params.id));
+    res.json({ deleted: true });
+  });
+
+  // Delivery Settings
+  app.get('/api/admin/delivery-settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT d.*, c.name AS category_name FROM delivery_settings d LEFT JOIN categories c ON c.id = d.category_id ORDER BY d.category_id IS NOT NULL, d.id ASC`
+      )
+      .all();
+    res.json({
+      settings: rows.map((r) => ({
+        id: Number(r.id),
+        categoryId: r.category_id === null ? null : Number(r.category_id),
+        categoryName: r.category_name ? String(r.category_name) : 'Global Default',
+        baseCharge: Number(r.base_charge),
+        distanceRatePerKm: Number(r.distance_rate_per_km),
+        distanceEnabled: Boolean(r.distance_enabled),
+        expressCharge: Number(r.express_charge),
+        specialHandlingCharge: Number(r.special_handling_charge),
+        freeDeliveryThreshold: Number(r.free_delivery_threshold),
+        isActive: Boolean(r.is_active),
+      })),
+    });
+  });
+
+  app.post('/api/admin/delivery-settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const categoryId = b.categoryId ? Number(b.categoryId) : null;
+    db.prepare(
+      `INSERT OR REPLACE INTO delivery_settings (category_id, base_charge, distance_rate_per_km, distance_enabled, express_charge, special_handling_charge, free_delivery_threshold, is_active, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    ).run(
+      categoryId,
+      Number(b.baseCharge) || 0,
+      Number(b.distanceRatePerKm) || 0,
+      b.distanceEnabled ? 1 : 0,
+      Number(b.expressCharge) || 0,
+      Number(b.specialHandlingCharge) || 0,
+      Number(b.freeDeliveryThreshold) || 0,
+      b.isActive === false ? 0 : 1
+    );
+    res.status(201).json({ saved: true });
+  });
+
+  app.put('/api/admin/delivery-settings/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const b = req.body as Record<string, unknown>;
+    db.prepare(
+      `UPDATE delivery_settings SET base_charge = ?, distance_rate_per_km = ?, distance_enabled = ?, express_charge = ?, special_handling_charge = ?, free_delivery_threshold = ?, is_active = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(
+      Number(b.baseCharge) || 0,
+      Number(b.distanceRatePerKm) || 0,
+      b.distanceEnabled ? 1 : 0,
+      Number(b.expressCharge) || 0,
+      Number(b.specialHandlingCharge) || 0,
+      Number(b.freeDeliveryThreshold) || 0,
+      b.isActive === false ? 0 : 1,
+      id
+    );
+    res.json({ updated: true });
+  });
+
+  // Website Settings & Brand Identity
+  app.get('/api/admin/settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: getWebsiteSettings() });
+  });
+
+  app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const current = getWebsiteSettings();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const merged = { ...current, ...body };
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES ('website_settings', ?, datetime('now'))`).run(
+      JSON.stringify(merged)
+    );
+    const brandPatch: Partial<BrandIdentityConfig> = {};
+    if (typeof body.brandName === 'string' && body.brandName.trim()) {
+      brandPatch.brandName = body.brandName.trim();
+    }
+    if (typeof body.tagline === 'string' && body.tagline.trim()) {
+      brandPatch.tagline = body.tagline.trim();
+    }
+    if (typeof body.supportEmail === 'string' && body.supportEmail.trim()) {
+      brandPatch.supportEmail = body.supportEmail.trim();
+    }
+    const brandIdentity =
+      Object.keys(brandPatch).length > 0 ? saveBrandIdentityConfig(brandPatch) : getBrandIdentityConfig();
+    res.json({ settings: getWebsiteSettings(), brandIdentity });
+  });
+
+  app.get('/api/admin/brand-identity', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ brandIdentity: getBrandIdentityConfig() });
+  });
+
+  app.put('/api/admin/brand-identity', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Partial<BrandIdentityConfig>;
+    const updated = saveBrandIdentityConfig(body);
+    res.json({ brandIdentity: updated, settings: getWebsiteSettings() });
+  });
+
+  // ==================== ADMIN OFFERS & PROMOTIONS ====================
+  app.get('/api/admin/offers', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ offers: getAllOffersForAdmin() });
+  });
+
+  app.post('/api/admin/offers/preview-price', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const productId = Number(b.productId);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(400).json({ error: 'Valid productId is required.' });
+      return;
+    }
+    const discountType = ['none', 'percent', 'flat'].includes(String(b.discountType))
+      ? (String(b.discountType) as 'none' | 'percent' | 'flat')
+      : 'none';
+    const preview = previewOfferProductPrice({
+      productId,
+      discountType,
+      discountValue: Number(b.discountValue) || 0,
+      minOrderValue: Number(b.minOrderValue) || 0,
+      maxDiscount: Number(b.maxDiscount) || 0,
+      promoPrice: b.promoPrice !== null && b.promoPrice !== undefined && b.promoPrice !== '' ? Number(b.promoPrice) : null,
+      discountPercent:
+        b.discountPercent !== null && b.discountPercent !== undefined && b.discountPercent !== ''
+          ? Number(b.discountPercent)
+          : null,
+    });
+    if (!preview) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json(preview);
+  });
+
+  app.post('/api/admin/offers', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const validation = validateOfferInput(req.body as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+
+    try {
+      db.exec('BEGIN');
+      const info = db
+        .prepare(
+          `INSERT INTO offers (
+            title, subtitle, offer_category, offer_type, discount_type, discount_value,
+            min_order_value, max_discount, start_date, end_date, banner_image,
+            display_priority, target_section, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          d.title,
+          d.subtitle,
+          d.offerCategory,
+          d.offerType,
+          d.discountType,
+          d.discountValue,
+          d.minOrderValue,
+          d.maxDiscount,
+          d.startDate,
+          d.endDate,
+          d.bannerImage,
+          d.displayPriority,
+          d.targetSection,
+          d.isActive ? 1 : 0
+        );
+      const offerId = Number(info.lastInsertRowid);
+
+      const insProd = db.prepare(
+        `INSERT INTO offer_products (offer_id, product_id, promo_price, discount_percent, sort_order)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const p of d.products) {
+        insProd.run(offerId, p.productId, p.promoPrice, p.discountPercent, p.sortOrder);
+      }
+      db.exec('COMMIT');
+
+      res.status(201).json({ offer: getOfferById(offerId) });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create offer.' });
+    }
+  });
+
+  app.put('/api/admin/offers/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const offerId = Number(req.params.id);
+    const existing = getOfferById(offerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+
+    const validation = validateOfferInput(req.body as Record<string, unknown>, existing.products);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+
+    try {
+      db.exec('BEGIN');
+      db.prepare(
+        `UPDATE offers SET
+          title = ?, subtitle = ?, offer_category = ?, offer_type = ?, discount_type = ?,
+          discount_value = ?, min_order_value = ?, max_discount = ?, start_date = ?, end_date = ?,
+          banner_image = ?, display_priority = ?, target_section = ?, is_active = ?,
+          updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        d.title,
+        d.subtitle,
+        d.offerCategory,
+        d.offerType,
+        d.discountType,
+        d.discountValue,
+        d.minOrderValue,
+        d.maxDiscount,
+        d.startDate,
+        d.endDate,
+        d.bannerImage,
+        d.displayPriority,
+        d.targetSection,
+        d.isActive ? 1 : 0,
+        offerId
+      );
+
+      if (Array.isArray((req.body as Record<string, unknown>).products)) {
+        db.prepare(`DELETE FROM offer_products WHERE offer_id = ?`).run(offerId);
+        const insProd = db.prepare(
+          `INSERT INTO offer_products (offer_id, product_id, promo_price, discount_percent, sort_order)
+           VALUES (?, ?, ?, ?, ?)`
+        );
+        for (const p of d.products) {
+          insProd.run(offerId, p.productId, p.promoPrice, p.discountPercent, p.sortOrder);
+        }
+      }
+      db.exec('COMMIT');
+
+      res.json({ offer: getOfferById(offerId) });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update offer.' });
+    }
+  });
+
+  app.patch('/api/admin/offers/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const offerId = Number(req.params.id);
+    const existing = getOfferById(offerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+    const nextActive = Boolean((req.body as { isActive?: boolean }).isActive);
+    if (nextActive) {
+      const endMs = parseOfferDateMs(existing.endDate);
+      if (Number.isFinite(endMs) && endMs < Date.now()) {
+        res.status(400).json({ error: 'Cannot activate an expired offer. Extend its end date first.' });
+        return;
+      }
+      const cap = getPriceCapForOffer(existing.offerType, existing.targetSection);
+      for (const p of existing.products) {
+        if (!p.isPublished) {
+          res.status(400).json({
+            error: `Cannot activate offer: product "${p.productName}" is hidden/unapproved.`,
+          });
+          return;
+        }
+        if (cap !== null && (p.computedUnitPrice ?? 0) >= cap) {
+          res.status(400).json({
+            error: `Cannot activate offer: "${p.productName}" has final price ₹${p.computedUnitPrice} (must be below ₹${cap}).`,
+          });
+          return;
+        }
+      }
+    }
+
+    db.prepare(`UPDATE offers SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      nextActive ? 1 : 0,
+      offerId
+    );
+    res.json({ offer: getOfferById(offerId) });
+  });
+
+  app.put('/api/admin/offers/:id/products', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const offerId = Number(req.params.id);
+    const existing = getOfferById(offerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+    const productsPayload = Array.isArray((req.body as { products?: unknown[] }).products)
+      ? (req.body as { products: unknown[] }).products
+      : [];
+
+    const validation = validateOfferInput(
+      {
+        title: existing.title,
+        subtitle: existing.subtitle,
+        offerCategory: existing.offerCategory,
+        offerType: existing.offerType,
+        discountType: existing.discountType,
+        discountValue: existing.discountValue,
+        minOrderValue: existing.minOrderValue,
+        maxDiscount: existing.maxDiscount,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
+        bannerImage: existing.bannerImage,
+        displayPriority: existing.displayPriority,
+        targetSection: existing.targetSection,
+        isActive: existing.isActive,
+        products: productsPayload,
+      },
+      existing.products
+    );
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    try {
+      db.exec('BEGIN');
+      db.prepare(`DELETE FROM offer_products WHERE offer_id = ?`).run(offerId);
+      const insProd = db.prepare(
+        `INSERT INTO offer_products (offer_id, product_id, promo_price, discount_percent, sort_order)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const p of validation.data.products) {
+        insProd.run(offerId, p.productId, p.promoPrice, p.discountPercent, p.sortOrder);
+      }
+      db.prepare(`UPDATE offers SET updated_at = datetime('now') WHERE id = ?`).run(offerId);
+      db.exec('COMMIT');
+      res.json({ offer: getOfferById(offerId) });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update offer products.' });
+    }
+  });
+
+  app.delete('/api/admin/offers/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const offerId = Number(req.params.id);
+    const existing = db.prepare(`SELECT id FROM offers WHERE id = ?`).get(offerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+    db.prepare(`DELETE FROM offers WHERE id = ?`).run(offerId);
+    res.json({ deleted: true });
+  });
+
+  // ==================== ADMIN HOMEPAGE BANNER MANAGEMENT ====================
+  app.get('/api/admin/banners', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ banners: getAllBannersForAdmin() });
+  });
+
+  app.post('/api/admin/banners', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const validation = validateBannerInput(req.body as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+    const info = db
+      .prepare(
+        `INSERT INTO homepage_banners (
+          title, subtitle, description, button_text, offer_text, discount_type, discount_value,
+          banner_image, destination_type, destination_value, placement,
+          display_order, start_date, end_date, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.title,
+        d.subtitle,
+        d.description,
+        d.buttonText,
+        d.offerText,
+        d.discountType,
+        d.discountValue,
+        d.bannerImage,
+        d.destinationType,
+        d.destinationValue,
+        d.placement,
+        d.displayOrder,
+        d.startDate,
+        d.endDate,
+        d.isActive ? 1 : 0
+      );
+    res.status(201).json({ banner: getBannerById(Number(info.lastInsertRowid)) });
+  });
+
+  app.put('/api/admin/banners/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const bannerId = Number(req.params.id);
+    const existing = getBannerById(bannerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Banner not found.' });
+      return;
+    }
+    const validation = validateBannerInput(req.body as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+    db.prepare(
+      `UPDATE homepage_banners SET
+        title = ?, subtitle = ?, description = ?, button_text = ?, offer_text = ?, discount_type = ?, discount_value = ?,
+        banner_image = ?, destination_type = ?, destination_value = ?, placement = ?,
+        display_order = ?, start_date = ?, end_date = ?, is_active = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      d.title,
+      d.subtitle,
+      d.description,
+      d.buttonText,
+      d.offerText,
+      d.discountType,
+      d.discountValue,
+      d.bannerImage,
+      d.destinationType,
+      d.destinationValue,
+      d.placement,
+      d.displayOrder,
+      d.startDate,
+      d.endDate,
+      d.isActive ? 1 : 0,
+      bannerId
+    );
+    res.json({ banner: getBannerById(bannerId) });
+  });
+
+  app.patch('/api/admin/banners/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const bannerId = Number(req.params.id);
+    const existing = getBannerById(bannerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Banner not found.' });
+      return;
+    }
+    const nextActive = Boolean((req.body as { isActive?: boolean }).isActive);
+    if (nextActive) {
+      const endMs = parseOfferDateMs(existing.endDate);
+      if (Number.isFinite(endMs) && endMs < Date.now()) {
+        res.status(400).json({ error: 'Cannot activate an expired banner. Extend its expiry date first.' });
+        return;
+      }
+    }
+    db.prepare(`UPDATE homepage_banners SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      nextActive ? 1 : 0,
+      bannerId
+    );
+    res.json({ banner: getBannerById(bannerId) });
+  });
+
+  app.patch('/api/admin/banners/reorder', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const orderedIds = Array.isArray((req.body as { orderedIds?: unknown[] }).orderedIds)
+      ? (req.body as { orderedIds: unknown[] }).orderedIds.map((x) => Number(x)).filter(Number.isInteger)
+      : [];
+    const stmt = db.prepare(`UPDATE homepage_banners SET display_order = ?, updated_at = datetime('now') WHERE id = ?`);
+    orderedIds.forEach((id, idx) => stmt.run(idx + 1, id));
+    res.json({ banners: getAllBannersForAdmin() });
+  });
+
+  app.delete('/api/admin/banners/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const bannerId = Number(req.params.id);
+    const existing = db.prepare(`SELECT id FROM homepage_banners WHERE id = ?`).get(bannerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Banner not found.' });
+      return;
+    }
+    db.prepare(`DELETE FROM homepage_banners WHERE id = ?`).run(bannerId);
+    res.json({ deleted: true });
+  });
+
+  // ==================== ADMIN COUPON MANAGEMENT ====================
+  app.get('/api/admin/coupons', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ coupons: getAllCouponsForAdmin() });
+  });
+
+  app.post('/api/admin/coupons', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const validation = validateCouponInput(req.body as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+    const dup = db.prepare(`SELECT id FROM coupons WHERE UPPER(code) = ?`).get(d.code);
+    if (dup) {
+      res.status(400).json({ error: `Coupon code "${d.code}" already exists.` });
+      return;
+    }
+    const info = db
+      .prepare(
+        `INSERT INTO coupons (
+          code, title, description, offer_category, discount_type, discount_value,
+          min_order_value, max_discount, first_order_only, usage_limit,
+          applicable_product_ids_json, start_date, end_date, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.code,
+        d.title,
+        d.description,
+        d.offerCategory,
+        d.discountType,
+        d.discountValue,
+        d.minOrderValue,
+        d.maxDiscount,
+        d.firstOrderOnly ? 1 : 0,
+        d.usageLimit,
+        JSON.stringify(d.applicableProductIds),
+        d.startDate,
+        d.endDate,
+        d.isActive ? 1 : 0
+      );
+    res.status(201).json({ coupon: getCouponById(Number(info.lastInsertRowid)) });
+  });
+
+  app.put('/api/admin/coupons/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const couponId = Number(req.params.id);
+    const existing = getCouponById(couponId);
+    if (!existing) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    const validation = validateCouponInput(req.body as Record<string, unknown>);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const d = validation.data;
+    const dup = db.prepare(`SELECT id FROM coupons WHERE UPPER(code) = ? AND id != ?`).get(d.code, couponId);
+    if (dup) {
+      res.status(400).json({ error: `Another coupon with code "${d.code}" already exists.` });
+      return;
+    }
+    db.prepare(
+      `UPDATE coupons SET
+        code = ?, title = ?, description = ?, offer_category = ?, discount_type = ?,
+        discount_value = ?, min_order_value = ?, max_discount = ?, first_order_only = ?,
+        usage_limit = ?, applicable_product_ids_json = ?, start_date = ?, end_date = ?,
+        is_active = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      d.code,
+      d.title,
+      d.description,
+      d.offerCategory,
+      d.discountType,
+      d.discountValue,
+      d.minOrderValue,
+      d.maxDiscount,
+      d.firstOrderOnly ? 1 : 0,
+      d.usageLimit,
+      JSON.stringify(d.applicableProductIds),
+      d.startDate,
+      d.endDate,
+      d.isActive ? 1 : 0,
+      couponId
+    );
+    res.json({ coupon: getCouponById(couponId) });
+  });
+
+  app.patch('/api/admin/coupons/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const couponId = Number(req.params.id);
+    const existing = getCouponById(couponId);
+    if (!existing) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    const nextActive = Boolean((req.body as { isActive?: boolean }).isActive);
+    if (nextActive) {
+      const endMs = parseOfferDateMs(existing.endDate);
+      if (Number.isFinite(endMs) && endMs < Date.now()) {
+        res.status(400).json({ error: 'Cannot activate an expired coupon. Extend its expiry date first.' });
+        return;
+      }
+    }
+    db.prepare(`UPDATE coupons SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      nextActive ? 1 : 0,
+      couponId
+    );
+    res.json({ coupon: getCouponById(couponId) });
+  });
+
+  app.delete('/api/admin/coupons/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const couponId = Number(req.params.id);
+    const existing = db.prepare(`SELECT id FROM coupons WHERE id = ?`).get(couponId);
+    if (!existing) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    db.prepare(`DELETE FROM coupons WHERE id = ?`).run(couponId);
+    res.json({ deleted: true });
+  });
+
+  // ==================== SUPPLIERS, STAFF, PARCELS, SALARIES, REPORTS & FINANCIALS ====================
+
+  // Suppliers
+  app.get(
+    '/api/admin/suppliers',
+    requirePermission(['suppliers.manage', 'products.create', 'products.edit', 'payments.supplier_records']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.json({ suppliers: listSuppliers() });
+    }
+  );
+
+  app.post(
+    '/api/admin/suppliers',
+    requirePermission(['suppliers.manage', 'products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const b = req.body as Record<string, unknown>;
+      const name = String(b.name || '').trim();
+      if (!name) {
+        res.status(400).json({ error: 'Supplier or shop name is required.' });
+        return;
+      }
+      const created = createSupplier({
+        name,
+        contactPerson: String(b.contactPerson || ''),
+        phone: String(b.phone || ''),
+        email: String(b.email || ''),
+        address: String(b.address || ''),
+        notes: String(b.notes || ''),
+      });
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'action',
+          summary: `Added supplier ${created.name}`,
+          metadata: { module: 'suppliers', supplierId: created.id },
+        });
+      }
+      res.status(201).json({ supplier: created });
+    }
+  );
+
+  app.put(
+    '/api/admin/suppliers/:id',
+    requirePermission(['suppliers.manage', 'products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const b = req.body as Record<string, unknown>;
+      const updated = updateSupplier(id, {
+        name: b.name !== undefined ? String(b.name) : undefined,
+        contactPerson: b.contactPerson !== undefined ? String(b.contactPerson) : undefined,
+        phone: b.phone !== undefined ? String(b.phone) : undefined,
+        email: b.email !== undefined ? String(b.email) : undefined,
+        address: b.address !== undefined ? String(b.address) : undefined,
+        notes: b.notes !== undefined ? String(b.notes) : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Supplier not found.' });
+        return;
+      }
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'action',
+          summary: `Updated supplier ${updated.name}`,
+          metadata: { module: 'suppliers', supplierId: updated.id },
+        });
+      }
+      res.json({ supplier: updated });
+    }
+  );
+
+  // Staff Management, Credentials, Role Permissions & Employee Monitoring
+  app.get(
+    '/api/admin/staff',
+    requirePermission(['parcels.assign_driver', 'parcels.return_pickups', 'stitching.assign_tailor']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const role = typeof req.query.role === 'string' ? req.query.role : undefined;
+      const activeOnly = req.query.activeOnly === 'true' || req.query.activeOnly === '1';
+      res.json({ staff: listStaff({ query, role, activeOnly }) });
+    }
+  );
+
+  app.post('/api/admin/staff', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Staff full name is required.' });
+      return;
+    }
+    const jobRole = ALLOWED_JOB_ROLES.includes(b.jobRole as StaffJobRole)
+      ? (b.jobRole as StaffJobRole)
+      : 'delivery_person';
+    const paymentType: StaffPaymentType = b.paymentType === 'fixed_monthly' ? 'fixed_monthly' : 'per_parcel';
+    const customPermissions = Array.isArray(b.customPermissions)
+      ? b.customPermissions.filter((p): p is PermissionKey => ALL_PERMISSION_KEYS.includes(p as PermissionKey))
+      : b.customPermissions === null
+        ? null
+        : undefined;
+    try {
+      const created = createStaff(
+        {
+          fullName,
+          phone: String(b.phone || ''),
+          email: typeof b.email === 'string' ? b.email : undefined,
+          password: typeof b.password === 'string' ? b.password : undefined,
+          address: String(b.address || ''),
+          joiningDate: String(b.joiningDate || ''),
+          jobRole,
+          paymentType,
+          perParcelAmount: Number(b.perParcelAmount) || 0,
+          monthlySalary: Number(b.monthlySalary) || 0,
+          returnPickupIncentive: b.returnPickupIncentive !== undefined ? Number(b.returnPickupIncentive) || 0 : 50,
+          isActive: b.isActive !== false,
+          userId: b.userId ? Number(b.userId) : null,
+          userEmail: typeof b.userEmail === 'string' ? b.userEmail : undefined,
+          customPermissions,
+        },
+        req.user!.email
+      );
+      res.status(201).json({ staff: created });
+    } catch (err) {
+      if (err instanceof StaffValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.put('/api/admin/staff/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const b = req.body as Record<string, unknown>;
+    if (b.fullName !== undefined && String(b.fullName).trim().length < 2) {
+      res.status(400).json({ error: 'Staff full name must be at least 2 characters.' });
+      return;
+    }
+    const customPermissions = Array.isArray(b.customPermissions)
+      ? b.customPermissions.filter((p): p is PermissionKey => ALL_PERMISSION_KEYS.includes(p as PermissionKey))
+      : b.customPermissions === null
+        ? null
+        : undefined;
+    try {
+      const updated = updateStaff(
+        id,
+        {
+          fullName: b.fullName !== undefined ? String(b.fullName) : undefined,
+          phone: b.phone !== undefined ? String(b.phone) : undefined,
+          email: b.email !== undefined ? String(b.email) : undefined,
+          address: b.address !== undefined ? String(b.address) : undefined,
+          joiningDate: b.joiningDate !== undefined ? String(b.joiningDate) : undefined,
+          jobRole: b.jobRole !== undefined && ALLOWED_JOB_ROLES.includes(b.jobRole as StaffJobRole)
+            ? (b.jobRole as StaffJobRole)
+            : undefined,
+          paymentType: b.paymentType !== undefined ? (b.paymentType as StaffPaymentType) : undefined,
+          perParcelAmount: b.perParcelAmount !== undefined ? Number(b.perParcelAmount) : undefined,
+          monthlySalary: b.monthlySalary !== undefined ? Number(b.monthlySalary) : undefined,
+          returnPickupIncentive: b.returnPickupIncentive !== undefined ? Number(b.returnPickupIncentive) : undefined,
+          isActive: b.isActive !== undefined ? Boolean(b.isActive) : undefined,
+          userId: b.userId !== undefined ? (b.userId ? Number(b.userId) : null) : undefined,
+          userEmail: b.userEmail !== undefined ? String(b.userEmail) : undefined,
+          customPermissions,
+        },
+        req.user!.email
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Staff member not found.' });
+        return;
+      }
+      res.json({ staff: updated });
+    } catch (err) {
+      if (err instanceof StaffValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.patch('/api/admin/staff/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const isActive = Boolean((req.body as { isActive?: boolean }).isActive);
+    try {
+      const updated = updateStaff(id, { isActive }, req.user!.email);
+      if (!updated) {
+        res.status(404).json({ error: 'Staff member not found.' });
+        return;
+      }
+      res.json({ staff: updated });
+    } catch (err) {
+      if (err instanceof StaffValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/admin/staff/:id/reset-password', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const b = req.body as { newPassword?: string; email?: string };
+    try {
+      const result = resetStaffPassword(
+        id,
+        {
+          newPassword: String(b.newPassword || ''),
+          email: b.email !== undefined ? String(b.email) : undefined,
+        },
+        req.user!.email
+      );
+      if ('error' in result) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json({
+        staff: result.staff,
+        message: `Credentials updated for ${result.staff.fullName} (${result.staff.staffCode}).`,
+      });
+    } catch (err) {
+      if (err instanceof StaffValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/admin/role-permissions', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const permissionMetadata = ALL_PERMISSION_KEYS.map((key) => {
+      const meta = PERMISSION_METADATA[key];
+      return {
+        key,
+        label: meta?.label || key,
+        group: meta?.group || 'General',
+        description: `${meta?.group || 'Staff'} permission: ${meta?.label || key}`,
+        sensitive: Boolean(meta?.sensitive),
+      };
+    });
+    res.json({
+      roles: listRolePermissions(),
+      availablePermissions: ALL_PERMISSION_KEYS,
+      permissionMetadata,
+    });
+  });
+
+  app.put('/api/admin/role-permissions/:roleKey', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const roleKey = String(req.params.roleKey || '').trim();
+    if (!STAFF_PORTAL_ROLE_KEYS.includes(roleKey as typeof STAFF_PORTAL_ROLE_KEYS[number])) {
+      res.status(400).json({ error: `Unsupported configurable role key: ${roleKey}` });
+      return;
+    }
+    const b = req.body as {
+      displayName?: string;
+      description?: string;
+      permissions?: PermissionKey[];
+      isActive?: boolean;
+    };
+    const updated = updateRolePermissions(
+      roleKey as typeof STAFF_PORTAL_ROLE_KEYS[number],
+      {
+        displayName: b.displayName,
+        description: b.description,
+        permissions: Array.isArray(b.permissions) ? b.permissions : undefined,
+        isActive: b.isActive,
+      },
+      req.user!.email
+    );
+    res.json({ role: updated });
+  });
+
+  app.get('/api/admin/staff/monitoring', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const role = typeof req.query.role === 'string' ? req.query.role : undefined;
+    const month = req.query.month ? Number(req.query.month) : undefined;
+    const year = req.query.year ? Number(req.query.year) : undefined;
+    res.json({
+      summaries: getEmployeeMonitoringSummaries({ query, role, month, year }),
+      roleDisplayNames: Object.fromEntries(STAFF_PORTAL_ROLE_KEYS.map((rk) => [rk, getRoleDisplayName(rk)])),
+    });
+  });
+
+  app.get('/api/admin/staff/activity-logs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const staffId = req.query.staffId ? Number(req.query.staffId) : undefined;
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const limit = req.query.limit ? Number(req.query.limit) : 120;
+    res.json({ logs: listStaffActivityLogs({ staffId, query, limit }) });
+  });
+
+  // Employee self-scoped salary check (strictly isolated to own staff record)
+  app.get('/api/staff/my-salary', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffByUserId(req.user!.id);
+    if (!myStaff) {
+      res.status(404).json({ error: 'No staff profile is linked to your account.' });
+      return;
+    }
+    if (req.query.staffId && Number(req.query.staffId) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: you can only view your own salary records.' });
+      return;
+    }
+    const now = new Date();
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(req.query.year) || now.getUTCFullYear()));
+    const reports = getMonthlyEmployeeReports({ staffId: myStaff.id, month, year });
+    res.json({ staff: myStaff, report: reports[0] || null });
+  });
+
+  // ==================== DRIVER DELIVERY & REVERSE PICKUP PORTAL (STRICT STAFF ISOLATION) ====================
+  app.get('/api/driver/pickups', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({
+        error: 'Access restricted: your account is not linked to an active ZENZE delivery driver profile.',
+      });
+      return;
+    }
+    if (req.query.staffId && Number(req.query.staffId) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: drivers can only access tasks assigned to them.' });
+      return;
+    }
+    const now = new Date();
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(req.query.year) || now.getUTCFullYear()));
+    res.json(getDriverPickupDashboard(myStaff.id, month, year));
+  });
+
+  app.get('/api/driver/dashboard', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({ error: 'Active driver staff profile required.' });
+      return;
+    }
+    if (req.query.staffId && Number(req.query.staffId) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: drivers can only access tasks assigned to them.' });
+      return;
+    }
+    const now = new Date();
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(req.query.year) || now.getUTCFullYear()));
+    res.json(getDriverPickupDashboard(myStaff.id, month, year));
+  });
+
+  app.post('/api/driver/deliveries/:parcelId/status', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({ error: 'Active driver staff profile required.' });
+      return;
+    }
+    const parcelId = Number(req.params.parcelId);
+    const parcel = getParcelDetail(parcelId);
+    if (!parcel) {
+      res.status(404).json({ error: 'Assigned parcel not found.' });
+      return;
+    }
+    if (Number(parcel.assignedStaffId) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: this parcel is not assigned to you.' });
+      return;
+    }
+
+    const b = req.body as { status?: ParcelStatus; note?: string };
+    const driverAllowed: ParcelStatus[] = ['Out for Delivery', 'Delivered', 'Delivery Failed'];
+    if (!b.status || !driverAllowed.includes(b.status)) {
+      res.status(400).json({ error: 'Driver can only update delivery status to Out for Delivery, Delivered, or Delivery Failed.' });
+      return;
+    }
+    if (b.status === 'Delivery Failed' && String(b.note || '').trim().length < 3) {
+      res.status(400).json({ error: 'Please include a short note explaining why the delivery failed.' });
+      return;
+    }
+
+    const result = updateParcelStatus({
+      parcelId,
+      status: b.status,
+      note: String(b.note || '').trim() || `Updated by driver ${myStaff.fullName} (${myStaff.staffCode})`,
+      actorEmail: `${myStaff.staffCode} (${req.user!.email})`,
+    });
+    if ('error' in result) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+
+    logStaffActivity({
+      staffId: myStaff.id,
+      userId: req.user!.id,
+      staffCode: myStaff.staffCode,
+      roleKey: myStaff.jobRole,
+      eventType: b.status === 'Delivered' ? 'task_completed' : 'action',
+      summary: `Driver ${myStaff.staffCode} marked ${parcel.parcelCode} as ${b.status}`,
+      metadata: { module: 'driver', parcelCode: parcel.parcelCode, status: b.status },
+    });
+
+    const now = new Date();
+    res.json({
+      updated: true,
+      parcel: result.parcel,
+      dashboard: getDriverPickupDashboard(myStaff.id, now.getUTCMonth() + 1, now.getUTCFullYear()),
+    });
+  });
+
+  app.post('/api/driver/pickups/:returnId/accept', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({ error: 'Active driver staff profile required.' });
+      return;
+    }
+    const returnId = Number(req.params.returnId);
+    const pickup = db.prepare(`SELECT * FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!pickup || !rr) {
+      res.status(404).json({ error: 'Return pickup task not found.' });
+      return;
+    }
+    if (Number(pickup.assigned_staff_id) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: this return pickup is not assigned to you.' });
+      return;
+    }
+    if (['Rejected', 'Return Rejected', 'Refund Completed'].includes(String(rr.status))) {
+      res.status(400).json({ error: 'Cannot accept a closed or rejected return pickup.' });
+      return;
+    }
+
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+      | { customer_phone: string }
+      | undefined;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `UPDATE return_pickups
+         SET accepted_at = COALESCE(accepted_at, datetime('now')),
+             pickup_status = CASE WHEN pickup_status IN ('not_scheduled', 'assigned') THEN 'accepted' ELSE pickup_status END,
+             updated_by = ?,
+             updated_at = datetime('now')
+         WHERE return_request_id = ?`
+      ).run(myStaff.staffCode, returnId);
+
+      const nextStatus =
+        rr.status === 'Pickup Scheduled' || pickup.pickup_date ? 'Pickup Scheduled' : 'Pickup Assigned';
+      db.prepare(`UPDATE return_requests SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextStatus,
+        returnId
+      );
+
+      const msg = `Driver ${myStaff.fullName} (${myStaff.staffCode}) accepted the reverse pickup assignment.`;
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'driver', ?)`
+      ).run(returnId, nextStatus, msg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId: Number(rr.order_id),
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextStatus,
+        message: msg,
+      });
+      db.exec('COMMIT;');
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    logStaffActivity({
+      staffId: myStaff.id,
+      userId: req.user!.id,
+      staffCode: myStaff.staffCode,
+      roleKey: myStaff.jobRole,
+      eventType: 'action',
+      summary: `Accepted return pickup ${String(rr.return_number)}`,
+      metadata: { module: 'driver', returnNumber: String(rr.return_number) },
+    });
+
+    res.json({ accepted: true, dashboard: getDriverPickupDashboard(myStaff.id) });
+  });
+
+  app.post('/api/driver/pickups/:returnId/status', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({ error: 'Active driver staff profile required.' });
+      return;
+    }
+    const returnId = Number(req.params.returnId);
+    const pickup = db.prepare(`SELECT * FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!pickup || !rr) {
+      res.status(404).json({ error: 'Return pickup task not found.' });
+      return;
+    }
+    if (Number(pickup.assigned_staff_id) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: this return pickup is not assigned to you.' });
+      return;
+    }
+    if (pickup.pickup_confirmed_at) {
+      res.status(400).json({ error: 'Dress collection has already been confirmed.' });
+      return;
+    }
+
+    const body = req.body as {
+      status?: 'scheduled' | 'on_the_way';
+      pickupDate?: string;
+      pickupSlot?: string;
+      note?: string;
+    };
+    const nextAction = body.status === 'scheduled' ? 'scheduled' : 'on_the_way';
+    if (nextAction === 'scheduled' && !String(body.pickupDate || '').trim()) {
+      res.status(400).json({ error: 'Pickup date is required when scheduling pickup.' });
+      return;
+    }
+
+    const nextReturnStatus = nextAction === 'scheduled' ? 'Pickup Scheduled' : 'Driver On The Way';
+    const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+      | { customer_phone: string }
+      | undefined;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `UPDATE return_pickups
+         SET pickup_status = ?,
+             accepted_at = COALESCE(accepted_at, datetime('now')),
+             pickup_date = CASE WHEN ? != '' THEN ? ELSE pickup_date END,
+             pickup_slot = CASE WHEN ? != '' THEN ? ELSE pickup_slot END,
+             scheduled_at = CASE WHEN ? = 'scheduled' THEN COALESCE(scheduled_at, datetime('now')) ELSE scheduled_at END,
+             driver_on_the_way_at = CASE WHEN ? = 'on_the_way' THEN datetime('now') ELSE driver_on_the_way_at END,
+             updated_by = ?,
+             updated_at = datetime('now')
+         WHERE return_request_id = ?`
+      ).run(
+        nextAction,
+        String(body.pickupDate || '').trim(),
+        String(body.pickupDate || '').trim(),
+        String(body.pickupSlot || '').trim(),
+        String(body.pickupSlot || '').trim(),
+        nextAction,
+        nextAction,
+        myStaff.staffCode,
+        returnId
+      );
+
+      db.prepare(`UPDATE return_requests SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextReturnStatus,
+        returnId
+      );
+
+      const msg =
+        nextAction === 'scheduled'
+          ? `Driver ${myStaff.fullName} scheduled pickup for ${String(body.pickupDate).trim()}${body.pickupSlot ? ` (${String(body.pickupSlot).trim()})` : ''}.`
+          : `Driver ${myStaff.fullName} (${myStaff.staffCode}) is on the way to pick up your return dress.`;
+
+      db.prepare(
+        `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+         VALUES (?, ?, ?, 0, 'driver', ?)`
+      ).run(returnId, nextReturnStatus, msg, req.user!.email);
+
+      recordCustomerReturnNotification({
+        orderId: Number(rr.order_id),
+        userId: Number(rr.user_id),
+        customerPhone: order ? String(order.customer_phone) : '',
+        returnNumber: String(rr.return_number),
+        status: nextReturnStatus,
+        message: msg,
+      });
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    logStaffActivity({
+      staffId: myStaff.id,
+      userId: req.user!.id,
+      staffCode: myStaff.staffCode,
+      roleKey: myStaff.jobRole,
+      eventType: 'action',
+      summary: `Updated return pickup ${String(rr.return_number)} to ${nextReturnStatus}`,
+      metadata: { module: 'driver', returnNumber: String(rr.return_number), nextReturnStatus },
+    });
+
+    res.json({ updated: true, dashboard: getDriverPickupDashboard(myStaff.id) });
+  });
+
+  app.post('/api/driver/pickups/:returnId/upload-photo', requireDriver, (req: AuthenticatedRequest, res: Response) => {
+    const myStaff = getStaffById(req.driverStaffId!);
+    if (!myStaff || !myStaff.isActive) {
+      res.status(403).json({ error: 'Active driver staff profile required.' });
+      return;
+    }
+    const returnId = Number(req.params.returnId);
+    const pickup = db.prepare(`SELECT assigned_staff_id FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+      | { assigned_staff_id: number | null }
+      | undefined;
+    if (!pickup || Number(pickup.assigned_staff_id) !== myStaff.id) {
+      res.status(403).json({ error: 'Forbidden: you can only upload confirmation photos for pickups assigned to you.' });
+      return;
+    }
+
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Pickup confirmation photo data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP photos are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'pickup')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 16) || 'pickup';
+    const targetName = `ret-pickup-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  app.post(
+    '/api/driver/pickups/:returnId/confirm-collection',
+    requireDriver,
+    (req: AuthenticatedRequest, res: Response) => {
+      const myStaff = getStaffById(req.driverStaffId!);
+      if (!myStaff || !myStaff.isActive) {
+        res.status(403).json({ error: 'Active driver staff profile required.' });
+        return;
+      }
+      const returnId = Number(req.params.returnId);
+      const pickup = db.prepare(`SELECT * FROM return_pickups WHERE return_request_id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!pickup || !rr) {
+        res.status(404).json({ error: 'Return pickup task not found.' });
+        return;
+      }
+      if (Number(pickup.assigned_staff_id) !== myStaff.id) {
+        res.status(403).json({ error: 'Forbidden: this return pickup is not assigned to you.' });
+        return;
+      }
+      if (['Rejected', 'Return Rejected', 'Refund Completed'].includes(String(rr.status))) {
+        res.status(400).json({ error: 'Cannot confirm collection for a closed or rejected return request.' });
+        return;
+      }
+      if (pickup.pickup_confirmed_at) {
+        res.status(400).json({ error: 'Pickup collection has already been confirmed for this return.' });
+        return;
+      }
+
+      const body = req.body as {
+        collectedDate?: string;
+        collectedTime?: string;
+        confirmationPhotoUrl?: string;
+        notes?: string;
+      };
+      const collectedDate = String(body.collectedDate || '').trim();
+      const collectedTime = String(body.collectedTime || '').trim();
+      const confirmationPhotoUrl = String(body.confirmationPhotoUrl || '').trim();
+      const notes = String(body.notes || '').trim();
+
+      if (!collectedDate || !collectedTime) {
+        res.status(400).json({ error: 'Pickup collected date and time are mandatory.' });
+        return;
+      }
+      if (!confirmationPhotoUrl || !isSafeReturnImageUrl(confirmationPhotoUrl)) {
+        res.status(400).json({
+          error: 'A valid uploaded pickup confirmation photo (/uploads/...) is required to mark Dress Collected.',
+        });
+        return;
+      }
+
+      const order = db.prepare(`SELECT customer_phone FROM orders WHERE id = ?`).get(Number(rr.order_id)) as
+        | { customer_phone: string }
+        | undefined;
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(
+          `UPDATE return_pickups
+           SET pickup_status = 'collected',
+               accepted_at = COALESCE(accepted_at, datetime('now')),
+               picked_up_at = datetime('now'),
+               pickup_confirmed_at = datetime('now'),
+               pickup_confirmed_by = ?,
+               confirmation_photo_url = ?,
+               collected_date = ?,
+               collected_time = ?,
+               pickup_incentive_amount = CASE WHEN pickup_incentive_amount > 0 THEN pickup_incentive_amount ELSE ? END,
+               notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               updated_by = ?,
+               updated_at = datetime('now')
+           WHERE return_request_id = ?`
+        ).run(
+          myStaff.staffCode,
+          confirmationPhotoUrl,
+          collectedDate,
+          collectedTime,
+          myStaff.returnPickupIncentive,
+          notes,
+          notes,
+          myStaff.staffCode,
+          returnId
+        );
+
+        db.prepare(
+          `UPDATE return_requests
+           SET status = 'Dress Collected',
+               pickup_confirmed_at = datetime('now'),
+               refund_deadline_at = datetime('now', '+12 hours'),
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(returnId);
+
+        db.prepare(
+          `INSERT INTO return_images (return_request_id, image_url, caption, uploaded_by_user_id)
+           VALUES (?, ?, ?, ?)`
+        ).run(
+          returnId,
+          confirmationPhotoUrl,
+          `Driver pickup confirmation photo (${collectedDate} ${collectedTime})`,
+          req.user!.id
+        );
+
+        const histMsg = `Dress collected by driver ${myStaff.fullName} (${myStaff.staffCode}) on ${collectedDate} at ${collectedTime}. 12-hour refund processing window is now active.`;
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, 'Dress Collected', ?, 0, 'driver', ?)`
+        ).run(returnId, histMsg, req.user!.email);
+
+        recordCustomerReturnNotification({
+          orderId: Number(rr.order_id),
+          userId: Number(rr.user_id),
+          customerPhone: order ? String(order.customer_phone) : '',
+          returnNumber: String(rr.return_number),
+          status: 'Dress Collected',
+          message: histMsg,
+        });
+
+        logBusinessAudit({
+          entityType: 'return_pickup',
+          entityId: String(rr.return_number),
+          action: 'confirm_collection',
+          summary: histMsg,
+          after: { collectedDate, collectedTime, confirmationPhotoUrl, staffCode: myStaff.staffCode },
+          actorEmail: req.user!.email,
+        });
+
+        db.exec('COMMIT;');
+      } catch (err) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw err;
+      }
+
+      const now = new Date();
+      recalculateSalaryRecord(myStaff.id, now.getUTCMonth() + 1, now.getUTCFullYear(), req.user!.email);
+
+      logStaffActivity({
+        staffId: myStaff.id,
+        userId: req.user!.id,
+        staffCode: myStaff.staffCode,
+        roleKey: myStaff.jobRole,
+        eventType: 'task_completed',
+        summary: `Confirmed dress collection for ${String(rr.return_number)} on ${collectedDate} ${collectedTime}`,
+        metadata: { module: 'driver', returnNumber: String(rr.return_number), collectedDate, collectedTime },
+      });
+
+      res.json({
+        confirmed: true,
+        dashboard: getDriverPickupDashboard(myStaff.id, now.getUTCMonth() + 1, now.getUTCFullYear()),
+      });
+    }
+  );
+
+  // Parcel Management & Delivery Assignments
+  app.get(
+    '/api/admin/parcels',
+    requirePermission(['parcels.view', 'parcels.create', 'parcels.assign_driver', 'parcels.dispatch', 'parcels.update_status']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const staffId = req.query.staffId ? Number(req.query.staffId) : undefined;
+      const unassignedOnly = req.query.unassignedOnly === 'true' || req.query.unassignedOnly === '1';
+      const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const includeHistory = req.query.includeHistory === 'true' || req.query.includeHistory === '1';
+      res.json({ parcels: listParcels({ status, staffId, unassignedOnly, search, includeHistory }) });
+    }
+  );
+
+  app.post('/api/admin/parcels/sync', requirePermission('parcels.create'), (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as { orderId?: number };
+    let syncedCount = 0;
+    if (b.orderId && Number.isInteger(Number(b.orderId))) {
+      const p = createOrSyncParcelForOrder(Number(b.orderId));
+      if (p) syncedCount = 1;
+    } else {
+      const ordersToSync = db
+        .prepare(
+          `SELECT o.id FROM orders o
+           LEFT JOIN parcels p ON p.order_id = o.id
+           WHERE p.id IS NULL AND o.order_status NOT IN ('cancelled', 'refunded')`
+        )
+        .all() as Array<{ id: number }>;
+      for (const row of ordersToSync) {
+        if (createOrSyncParcelForOrder(Number(row.id))) syncedCount += 1;
+      }
+    }
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: 'action',
+        summary: `Synced ${syncedCount} parcel record(s) from orders`,
+        metadata: { module: 'parcels', syncedCount },
+      });
+    }
+    res.json({ syncedCount, parcels: listParcels({ includeHistory: false }) });
+  });
+
+  app.get(
+    '/api/admin/parcels/:id',
+    requirePermission(['parcels.view', 'parcels.create', 'parcels.assign_driver', 'parcels.dispatch', 'parcels.update_status']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const parcel = getParcelDetail(Number(req.params.id));
+      if (!parcel) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      res.json({ parcel });
+    }
+  );
+
+  app.post('/api/admin/parcels/:id/assign', requirePermission('parcels.assign_driver'), (req: AuthenticatedRequest, res: Response) => {
+    const parcelId = Number(req.params.id);
+    const b = req.body as { staffId?: number; staffCode?: string; notes?: string };
+    const result = assignParcelToStaff({
+      parcelId,
+      staffId: b.staffId ? Number(b.staffId) : undefined,
+      staffCode: b.staffCode,
+      notes: b.notes,
+      actorEmail: req.user!.email,
+    });
+    if ('error' in result) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    if (req.user?.staffId) {
+      logStaffActivity({
+        staffId: req.user.staffId,
+        userId: req.user.id,
+        staffCode: req.user.staffCode,
+        roleKey: req.user.jobRole,
+        eventType: 'action',
+        summary: `Assigned parcel ${result.parcel.parcelCode} to ${result.parcel.assignedStaffName}`,
+        metadata: { module: 'parcels', parcelCode: result.parcel.parcelCode },
+      });
+    }
+    res.json(result);
+  });
+
+  app.put(
+    '/api/admin/parcels/:id/status',
+    requirePermission(['parcels.dispatch', 'parcels.update_status']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const parcelId = Number(req.params.id);
+      const b = req.body as { status?: ParcelStatus; note?: string; deliveredAt?: string };
+      const result = updateParcelStatus({
+        parcelId,
+        status: b.status as ParcelStatus,
+        note: b.note,
+        deliveredAt: b.deliveredAt,
+        actorEmail: req.user!.email,
+      });
+      if ('error' in result) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: result.parcel.parcelStatus === 'Delivered' || result.parcel.parcelStatus === 'Dispatched' ? 'task_completed' : 'action',
+          summary: `Updated parcel ${result.parcel.parcelCode} to ${result.parcel.parcelStatus}`,
+          metadata: { module: 'parcels', parcelCode: result.parcel.parcelCode, parcelStatus: result.parcel.parcelStatus },
+        });
+      }
+      res.json(result);
+    }
+  );
+
+  app.get(
+    '/api/admin/delivery-assignments',
+    requirePermission(['parcels.view', 'parcels.assign_driver', 'parcels.dispatch']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const limit = Number(req.query.limit) || 100;
+      res.json({ assignments: listDeliveryAssignments(limit) });
+    }
+  );
+
+  // Delivery Staff Salary Management
+  app.get('/api/admin/salaries', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const now = new Date();
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(req.query.year) || now.getUTCFullYear()));
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    res.json({ month, year, salaries: listSalaryRecords(month, year, query) });
+  });
+
+  app.post('/api/admin/salaries/recalculate', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const now = new Date();
+    const b = req.body as { month?: number; year?: number };
+    const month = Math.min(12, Math.max(1, Number(b.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(b.year) || now.getUTCFullYear()));
+    const salaries = recalculateAllStaffSalaries(month, year, req.user!.email);
+    res.json({ month, year, salaries });
+  });
+
+  app.post('/api/admin/salaries/:id/adjustments', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const salaryRecordId = Number(req.params.id);
+    const b = req.body as { adjustmentType?: 'bonus' | 'deduction'; amount?: number; reason?: string };
+    const adjustmentType = b.adjustmentType === 'deduction' ? 'deduction' : 'bonus';
+    const result = addSalaryAdjustment({
+      salaryRecordId,
+      adjustmentType,
+      amount: Number(b.amount) || 0,
+      reason: String(b.reason || ''),
+      actorEmail: req.user!.email,
+    });
+    if ('error' in result) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(result);
+  });
+
+  app.post('/api/admin/salaries/:id/payments', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const salaryRecordId = Number(req.params.id);
+    const b = req.body as {
+      amount?: number;
+      paymentDate?: string;
+      paymentMethod?: SalaryPaymentMethod;
+      transactionReference?: string;
+      notes?: string;
+    };
+    const result = recordSalaryPayment({
+      salaryRecordId,
+      amount: Number(b.amount) || 0,
+      paymentDate: b.paymentDate,
+      paymentMethod: b.paymentMethod,
+      transactionReference: b.transactionReference,
+      notes: b.notes,
+      actorEmail: req.user!.email,
+    });
+    if ('error' in result) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(result);
+  });
+
+  // Monthly Employee Reports
+  app.get('/api/admin/reports/monthly', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const now = new Date();
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || now.getUTCMonth() + 1));
+    const year = Math.min(2100, Math.max(2000, Number(req.query.year) || now.getUTCFullYear()));
+    const staffId = req.query.staffId ? Number(req.query.staffId) : undefined;
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
+    const reports = getMonthlyEmployeeReports({ staffId, query, month, year, startDate, endDate });
+    res.json({ month, year, reports });
+  });
+
+  // Company Financial Dashboard & Expenses
+  app.get(
+    '/api/admin/financials',
+    requirePermission(['payments.reports', 'payments.supplier_records', 'payments.tailor_records']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.json({ summary: getCompanyFinancialSummary() });
+    }
+  );
+
+  app.post(
+    '/api/admin/expenses',
+    requirePermission(['payments.supplier_records', 'payments.tailor_records', 'payments.record_transactions']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const b = req.body as Record<string, unknown>;
+      const vendorName = String(b.vendorName || '').trim();
+      if (!vendorName) {
+        res.status(400).json({ error: 'Vendor / supplier / tailor name is required.' });
+        return;
+      }
+      const created = createBusinessExpense(
+        {
+          expenseCategory: (b.expenseCategory as 'supplier' | 'tailor' | 'packaging' | 'delivery' | 'other') || 'supplier',
+          vendorName,
+          vendorContact: String(b.vendorContact || ''),
+          referenceOrderId: b.referenceOrderId ? Number(b.referenceOrderId) : null,
+          referenceProductId: b.referenceProductId ? Number(b.referenceProductId) : null,
+          amount: Number(b.amount) || 0,
+          paymentStatus: b.paymentStatus === 'paid' ? 'paid' : 'pending',
+          paidAmount: b.paidAmount !== undefined ? Number(b.paidAmount) : undefined,
+          dueDate: String(b.dueDate || ''),
+          notes: String(b.notes || ''),
+        },
+        req.user!.email
+      );
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'task_completed',
+          summary: `Recorded ${created.expenseCategory} expense for ${created.vendorName} (₹${created.amount})`,
+          metadata: { module: 'payments', expenseId: created.id, amount: created.amount },
+        });
+      }
+      res.status(201).json({ expense: created, summary: getCompanyFinancialSummary() });
+    }
+  );
+
+  app.put(
+    '/api/admin/expenses/:id/pay',
+    requirePermission(['payments.supplier_records', 'payments.tailor_records', 'payments.record_transactions']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const b = req.body as { paidAmount?: number; notes?: string };
+      const updated = markBusinessExpensePaid(id, b, req.user!.email);
+      if (!updated) {
+        res.status(404).json({ error: 'Expense record not found.' });
+        return;
+      }
+      if (req.user?.staffId) {
+        logStaffActivity({
+          staffId: req.user.staffId,
+          userId: req.user.id,
+          staffCode: req.user.staffCode,
+          roleKey: req.user.jobRole,
+          eventType: 'task_completed',
+          summary: `Updated payment on ${updated.vendorName} (${updated.paymentStatus})`,
+          metadata: { module: 'payments', expenseId: updated.id, status: updated.paymentStatus },
+        });
+      }
+      res.json({ expense: updated, summary: getCompanyFinancialSummary() });
+    }
+  );
+
+  app.get('/api/admin/audit-logs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const limit = Number(req.query.limit) || 100;
+    res.json({ logs: listBusinessAuditLogs(limit) });
+  });
+
+  // ==================== PREMIUM FASHION EXPERIENCE, CUSTOM DESIGNS & TAILOR DESIGNS ====================
+
+  // Customer Custom Design Reference Image Upload (strict MIME + size + path confinement)
+  app.post('/api/customer/custom-designs/upload-image', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP design reference images are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Design reference image exceeds 5MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'custom-design')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 18) || 'custom';
+    const targetName = `cd-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  app.get('/api/customer/custom-designs', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(`SELECT * FROM custom_design_requests WHERE user_id = ? ORDER BY id DESC`)
+      .all(req.user!.id) as Array<Record<string, unknown>>;
+    res.json({ requests: rows.map(mapCustomDesignRequest) });
+  });
+
+  app.post('/api/customer/custom-designs', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const dressType = String(b.dressType || '').trim();
+    const description = String(b.description || '').trim();
+    if (!dressType || !description) {
+      res.status(400).json({ error: 'Dress type and design description are required.' });
+      return;
+    }
+
+    const rawImages = Array.isArray(b.referenceImages) ? (b.referenceImages as unknown[]) : [];
+    const safeImages = rawImages
+      .map((u) => String(u || '').trim())
+      .filter((u) => u && isSafeAssetOrUploadUrl(u))
+      .slice(0, 6);
+
+    const rawMeasurements =
+      b.measurements && typeof b.measurements === 'object'
+        ? (b.measurements as Record<string, unknown>)
+        : {};
+    const cleanMeasurements: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawMeasurements)) {
+      const val = String(v ?? '').trim();
+      if (val) cleanMeasurements[k.slice(0, 40)] = val.slice(0, 60);
+    }
+
+    const config = getFashionExperienceConfig();
+    const estimatedBasePrice =
+      Number(config.customDressTypeRates[dressType]) || Number(config.customStitchingBasePrice) || 1450;
+    const estimatedDeliveryDays = Number(config.customStitchingEstimatedDays) || 10;
+    const requestNumber = generateCustomDesignRequestNumber();
+
+    const info = db
+      .prepare(
+        `INSERT INTO custom_design_requests (
+          request_number, user_id, customer_name, customer_email, customer_phone,
+          dress_type, fabric_preference, color_preference, description,
+          reference_images_json, measurements_json, special_instructions,
+          estimated_base_price, estimated_delivery_days, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Review')`
+      )
+      .run(
+        requestNumber,
+        req.user!.id,
+        String(b.customerName || req.user!.name || '').trim() || req.user!.name,
+        req.user!.email,
+        String(b.customerPhone || req.user!.phone || '').trim() || req.user!.phone,
+        dressType,
+        String(b.fabricPreference || '').trim(),
+        String(b.colorPreference || '').trim(),
+        description,
+        JSON.stringify(safeImages),
+        JSON.stringify(cleanMeasurements),
+        String(b.specialInstructions || '').trim(),
+        estimatedBasePrice,
+        estimatedDeliveryDays
+      );
+
+    const created = db
+      .prepare(`SELECT * FROM custom_design_requests WHERE id = ?`)
+      .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+    res.status(201).json({ request: mapCustomDesignRequest(created) });
+  });
+
+  // Public Approved Tailor Designs & Customer Bookings
+  app.get('/api/tailor-designs', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM tailor_designs WHERE approval_status = 'approved' AND is_active = 1 ORDER BY id DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    res.json({ designs: rows.map(mapTailorDesign) });
+  });
+
+  app.get('/api/customer/tailor-design-bookings', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT b.*, td.title AS design_title, td.tailor_name AS tailor_name
+         FROM tailor_design_bookings b
+         JOIN tailor_designs td ON td.id = b.tailor_design_id
+         WHERE b.user_id = ?
+         ORDER BY b.id DESC`
+      )
+      .all(req.user!.id) as Array<Record<string, unknown>>;
+    res.json({ bookings: rows.map(mapTailorDesignBooking) });
+  });
+
+  app.post('/api/customer/tailor-design-bookings', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const b = req.body as Record<string, unknown>;
+    const tailorDesignId = Number(b.tailorDesignId);
+    if (!Number.isInteger(tailorDesignId) || tailorDesignId <= 0) {
+      res.status(400).json({ error: 'Valid tailor design selection is required.' });
+      return;
+    }
+
+    const designRow = db
+      .prepare(`SELECT * FROM tailor_designs WHERE id = ? AND approval_status = 'approved' AND is_active = 1`)
+      .get(tailorDesignId) as Record<string, unknown> | undefined;
+
+    if (!designRow) {
+      res.status(404).json({ error: 'Selected tailor design is not available.' });
+      return;
+    }
+
+    const rawMeasurements =
+      b.measurements && typeof b.measurements === 'object'
+        ? (b.measurements as Record<string, unknown>)
+        : {};
+    const cleanMeasurements: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawMeasurements)) {
+      const val = String(v ?? '').trim();
+      if (val) cleanMeasurements[k.slice(0, 40)] = val.slice(0, 60);
+    }
+
+    const totalPrice =
+      Number(designRow.starting_price || 0) + Number(designRow.stitching_charges || 0);
+    const estimatedDeliveryDays = Number(designRow.estimated_delivery_days || 10);
+    const bookingNumber = generateTailorBookingNumber();
+
+    const info = db
+      .prepare(
+        `INSERT INTO tailor_design_bookings (
+          booking_number, tailor_design_id, user_id, customer_name, customer_email, customer_phone,
+          color_preference, measurements_json, special_instructions, total_price, estimated_delivery_days, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Requested')`
+      )
+      .run(
+        bookingNumber,
+        tailorDesignId,
+        req.user!.id,
+        String(b.customerName || req.user!.name || '').trim() || req.user!.name,
+        req.user!.email,
+        String(b.customerPhone || req.user!.phone || '').trim() || req.user!.phone,
+        String(b.colorPreference || '').trim(),
+        JSON.stringify(cleanMeasurements),
+        String(b.specialInstructions || '').trim(),
+        totalPrice,
+        estimatedDeliveryDays
+      );
+
+    const created = db
+      .prepare(
+        `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
+         FROM tailor_design_bookings bk
+         JOIN tailor_designs td ON td.id = bk.tailor_design_id
+         WHERE bk.id = ?`
+      )
+      .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+
+    res.status(201).json({ booking: mapTailorDesignBooking(created) });
+  });
+
+  // Admin Fashion Experience Configuration & Section Manager
+  app.get('/api/admin/fashion-experience', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      config: getFashionExperienceConfig(),
+      sections: listFashionSections(false),
+    });
+  });
+
+  app.put('/api/admin/fashion-experience', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const config = saveFashionExperienceConfig(req.body as Record<string, unknown>);
+    res.json({ config });
+  });
+
+  app.get('/api/admin/fashion-sections', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ sections: listFashionSections(false) });
+  });
+
+  app.put('/api/admin/fashion-sections/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM fashion_sections WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Fashion section not found.' });
+      return;
+    }
+    const b = req.body as Record<string, unknown>;
+    db.prepare(
+      `UPDATE fashion_sections
+       SET title = ?, subtitle = ?, is_active = ?, display_order = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      b.title !== undefined ? String(b.title).trim() || String(existing.title) : String(existing.title),
+      b.subtitle !== undefined ? String(b.subtitle).trim() : String(existing.subtitle),
+      b.isActive === undefined ? Number(existing.is_active) : b.isActive ? 1 : 0,
+      b.displayOrder !== undefined ? Math.max(1, Number(b.displayOrder) || 1) : Number(existing.display_order),
+      id
+    );
+    res.json({ sections: listFashionSections(false) });
+  });
+
+  app.patch('/api/admin/fashion-sections/reorder', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const orderedIds = Array.isArray((req.body as { orderedIds?: unknown[] })?.orderedIds)
+      ? ((req.body as { orderedIds: unknown[] }).orderedIds
+          .map((x) => Number(x))
+          .filter((n) => Number.isInteger(n) && n > 0))
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const stmt = db.prepare(`UPDATE fashion_sections SET display_order = ?, updated_at = datetime('now') WHERE id = ?`);
+    orderedIds.forEach((secId, idx) => {
+      stmt.run(idx + 1, secId);
+    });
+    res.json({ sections: listFashionSections(false) });
+  });
+
+  // Admin & Stitching Staff Custom Design Submissions (Service 2)
+  app.get(
+    '/api/admin/custom-designs',
+    requirePermission(['stitching.view', 'stitching.update_progress', 'products.create']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(`SELECT * FROM custom_design_requests ORDER BY id DESC`)
+        .all() as Array<Record<string, unknown>>;
+      res.json({ requests: rows.map(mapCustomDesignRequest) });
+    }
+  );
+
+  app.put(
+    '/api/admin/custom-designs/:id',
+    requirePermission(['stitching.update_progress', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const existing = db.prepare(`SELECT * FROM custom_design_requests WHERE id = ?`).get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Custom design request not found.' });
+        return;
+      }
+      const b = req.body as Record<string, unknown>;
+      const validStatuses: CustomDesignRequestStatus[] = [
+        'Pending Review',
+        'Quoted',
+        'Approved',
+        'Rejected',
+        'In Stitching',
+        'Completed',
+      ];
+      const nextStatus = validStatuses.includes(String(b.status) as CustomDesignRequestStatus)
+        ? String(b.status)
+        : String(existing.status);
+      const nextQuotedPrice =
+        b.quotedPrice !== undefined && b.quotedPrice !== null && b.quotedPrice !== ''
+          ? Math.max(0, Number(b.quotedPrice))
+          : existing.quoted_price === null
+            ? null
+            : Number(existing.quoted_price);
+      const nextDays =
+        b.estimatedDeliveryDays !== undefined
+          ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10))
+          : Number(existing.estimated_delivery_days || 10);
+
+      db.prepare(
+        `UPDATE custom_design_requests
+         SET status = ?, quoted_price = ?, estimated_delivery_days = ?, admin_notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        nextQuotedPrice,
+        nextDays,
+        b.adminNotes !== undefined ? String(b.adminNotes) : String(existing.admin_notes || ''),
+        id
+      );
+
+      const updated = db
+        .prepare(`SELECT * FROM custom_design_requests WHERE id = ?`)
+        .get(id) as Record<string, unknown>;
+      res.json({ request: mapCustomDesignRequest(updated) });
+    }
+  );
+
+  // Admin & Staff Tailor Original Designs & Bookings (Service 3)
+  app.get(
+    '/api/admin/tailor-designs',
+    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(`SELECT * FROM tailor_designs ORDER BY id DESC`)
+        .all() as Array<Record<string, unknown>>;
+      res.json({ designs: rows.map(mapTailorDesign) });
+    }
+  );
+
+  app.post(
+    '/api/admin/tailor-designs',
+    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const b = req.body as Record<string, unknown>;
+      const title = String(b.title || '').trim();
+      const tailorName = String(b.tailorName || req.user!.name || '').trim();
+      if (!title || !tailorName) {
+        res.status(400).json({ error: 'Design title and tailor / designer name are required.' });
+        return;
+      }
+
+      const rawImgs = Array.isArray(b.images) ? (b.images as unknown[]) : [];
+      const safeImgs = rawImgs
+        .map((u) => String(u || '').trim())
+        .filter((u) => u && isSafeAssetOrUploadUrl(u))
+        .slice(0, 8);
+
+      const isAdmin = req.user!.role === 'admin';
+      const approvalStatus = isAdmin && b.approvalStatus === 'approved' ? 'approved' : isAdmin ? 'approved' : 'pending';
+      const designCode = generateTailorDesignCode();
+
+      const info = db
+        .prepare(
+          `INSERT INTO tailor_designs (
+            design_code, title, tailor_staff_id, tailor_name, description, fabric_info,
+            department, dress_type, starting_price, stitching_charges, estimated_delivery_days,
+            customization_available, images_json, approval_status, approval_notes, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          designCode,
+          title,
+          req.user!.staffId ?? (b.tailorStaffId ? Number(b.tailorStaffId) : null),
+          tailorName,
+          String(b.description || '').trim(),
+          String(b.fabricInfo || '').trim(),
+          b.department === 'Mens' ? 'Mens' : 'Womens',
+          String(b.dressType || 'Bespoke Dress').trim(),
+          Math.max(0, Number(b.startingPrice) || 0),
+          Math.max(0, Number(b.stitchingCharges) || 0),
+          Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)),
+          b.customizationAvailable === false ? 0 : 1,
+          JSON.stringify(safeImgs),
+          approvalStatus,
+          String(b.approvalNotes || ''),
+          b.isActive === false ? 0 : 1
+        );
+
+      const created = db
+        .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
+        .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+      res.status(201).json({ design: mapTailorDesign(created) });
+    }
+  );
+
+  app.put(
+    '/api/admin/tailor-designs/:id',
+    requirePermission(['products.create', 'products.edit', 'stitching.view', 'stitching.update_progress']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const existing = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Tailor design not found.' });
+        return;
+      }
+
+      const b = req.body as Record<string, unknown>;
+      const isAdmin = req.user!.role === 'admin';
+      const nextApprovalStatus =
+        isAdmin && ['pending', 'approved', 'rejected'].includes(String(b.approvalStatus))
+          ? String(b.approvalStatus)
+          : String(existing.approval_status);
+
+      const nextImagesJson = Array.isArray(b.images)
+        ? JSON.stringify(
+            b.images
+              .map((u) => String(u || '').trim())
+              .filter((u) => u && isSafeAssetOrUploadUrl(u))
+              .slice(0, 8)
+          )
+        : String(existing.images_json || '[]');
+
+      db.prepare(
+        `UPDATE tailor_designs SET
+          title = ?, tailor_name = ?, description = ?, fabric_info = ?,
+          department = ?, dress_type = ?, starting_price = ?, stitching_charges = ?,
+          estimated_delivery_days = ?, customization_available = ?, images_json = ?,
+          approval_status = ?, approval_notes = ?, is_active = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        b.title !== undefined ? String(b.title).trim() || String(existing.title) : String(existing.title),
+        b.tailorName !== undefined ? String(b.tailorName).trim() || String(existing.tailor_name) : String(existing.tailor_name),
+        b.description !== undefined ? String(b.description).trim() : String(existing.description),
+        b.fabricInfo !== undefined ? String(b.fabricInfo).trim() : String(existing.fabric_info),
+        b.department === 'Mens' ? 'Mens' : b.department === 'Womens' ? 'Womens' : String(existing.department),
+        b.dressType !== undefined ? String(b.dressType).trim() : String(existing.dress_type),
+        b.startingPrice !== undefined ? Math.max(0, Number(b.startingPrice) || 0) : Number(existing.starting_price),
+        b.stitchingCharges !== undefined ? Math.max(0, Number(b.stitchingCharges) || 0) : Number(existing.stitching_charges),
+        b.estimatedDeliveryDays !== undefined ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)) : Number(existing.estimated_delivery_days),
+        b.customizationAvailable !== undefined ? (b.customizationAvailable ? 1 : 0) : Number(existing.customization_available),
+        nextImagesJson,
+        nextApprovalStatus,
+        b.approvalNotes !== undefined ? String(b.approvalNotes) : String(existing.approval_notes || ''),
+        b.isActive !== undefined ? (b.isActive ? 1 : 0) : Number(existing.is_active),
+        id
+      );
+
+      const updated = db
+        .prepare(`SELECT * FROM tailor_designs WHERE id = ?`)
+        .get(id) as Record<string, unknown>;
+      res.json({ design: mapTailorDesign(updated) });
+    }
+  );
+
+  app.delete('/api/admin/tailor-designs/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    db.prepare(`DELETE FROM tailor_designs WHERE id = ?`).run(id);
+    res.json({ deleted: true });
+  });
+
+  app.get(
+    '/api/admin/tailor-design-bookings',
+    requirePermission(['stitching.view', 'stitching.update_progress', 'products.edit']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(
+          `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
+           FROM tailor_design_bookings bk
+           JOIN tailor_designs td ON td.id = bk.tailor_design_id
+           ORDER BY bk.id DESC`
+        )
+        .all() as Array<Record<string, unknown>>;
+      res.json({ bookings: rows.map(mapTailorDesignBooking) });
+    }
+  );
+
+  app.put(
+    '/api/admin/tailor-design-bookings/:id',
+    requirePermission(['stitching.update_progress', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      const existing = db.prepare(`SELECT * FROM tailor_design_bookings WHERE id = ?`).get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Tailor design booking not found.' });
+        return;
+      }
+      const b = req.body as Record<string, unknown>;
+      const validStatuses = ['Requested', 'Confirmed', 'In Stitching', 'Completed', 'Cancelled'];
+      const nextStatus = validStatuses.includes(String(b.status))
+        ? String(b.status)
+        : String(existing.status);
+
+      db.prepare(
+        `UPDATE tailor_design_bookings
+         SET status = ?, total_price = ?, estimated_delivery_days = ?, admin_notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        b.totalPrice !== undefined ? Math.max(0, Number(b.totalPrice) || 0) : Number(existing.total_price),
+        b.estimatedDeliveryDays !== undefined ? Math.max(1, Math.round(Number(b.estimatedDeliveryDays) || 10)) : Number(existing.estimated_delivery_days),
+        b.adminNotes !== undefined ? String(b.adminNotes) : String(existing.admin_notes || ''),
+        id
+      );
+
+      const updated = db
+        .prepare(
+          `SELECT bk.*, td.title AS design_title, td.tailor_name AS tailor_name
+           FROM tailor_design_bookings bk
+           JOIN tailor_designs td ON td.id = bk.tailor_design_id
+           WHERE bk.id = ?`
+        )
+        .get(id) as Record<string, unknown>;
+      res.json({ booking: mapTailorDesignBooking(updated) });
+    }
+  );
+
+  registerSmartAdminAndTaskRoutes(app);
+}

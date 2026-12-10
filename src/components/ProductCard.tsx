@@ -1,0 +1,170 @@
+import React, { useState } from 'react';
+import { Heart } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { formatINR } from '../lib/format';
+import type { Product } from '../shared/types';
+import { SmartImage } from './SmartImage';
+
+export function ProductCard({ product }: { product: Product }) {
+  const { navigate, wishlistIds, toggleWishlist } = useStore();
+  const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
+
+  const activeVariant = product.variants[selectedVariantIdx] || product.variants[0];
+  const displayImage =
+    activeVariant?.images?.[0] || product.primaryImages?.[0] || '';
+
+  const variantDelta =
+    selectedVariantIdx > 0 && activeVariant
+      ? activeVariant.priceAdjustment - (product.variants[0]?.priceAdjustment ?? 0)
+      : 0;
+
+  const baseDisplayPrice = Math.max(0, product.priceBreakdown.unitTotal + variantDelta);
+  const originalDisplayPrice = Math.max(
+    baseDisplayPrice,
+    (product.priceBreakdown.originalUnitPrice ?? product.priceBreakdown.unitTotal) + variantDelta
+  );
+  const discountPercentage =
+    originalDisplayPrice > baseDisplayPrice
+      ? Math.max(1, Math.round(((originalDisplayPrice - baseDisplayPrice) / originalDisplayPrice) * 100))
+      : product.priceBreakdown.discountPercentage || 0;
+
+  const availableSizes = Array.from(
+    new Set(
+      product.variants.flatMap((v) =>
+        v.inventory.filter((inv) => inv.stockQty > 0).map((inv) => inv.sizeCode)
+      )
+    )
+  );
+
+  const isWishlisted = wishlistIds.includes(product.id);
+
+  return (
+    <article className="group flex flex-col min-w-0 h-full">
+      <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#EFECE6] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+        <button
+          type="button"
+          onClick={() => navigate(`/product/${product.slug}`)}
+          className="block w-full h-full cursor-pointer text-left"
+        >
+          <SmartImage
+            src={displayImage}
+            alt={`${product.name} in ${activeVariant?.colorName || 'Signature'}`}
+            className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+          />
+        </button>
+
+        {discountPercentage > 0 && (
+          <span className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 px-2 py-0.5 rounded bg-[#8C1D2F] text-white text-[10px] sm:text-[11px] font-semibold tracking-wide font-mono-tabular">
+            {discountPercentage}% OFF
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={() => toggleWishlist(product.id)}
+          aria-label={isWishlisted ? 'Remove from wishlist' : 'Save to wishlist'}
+          className={`absolute top-2.5 right-2.5 sm:top-3 sm:right-3 w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer bg-[#FFFFFF]/90 dark:bg-[#16161A]/90 border border-[#E8E4DC] dark:border-[#2E2E35] ${
+            isWishlisted
+              ? 'text-[#8C1D2F] dark:text-[#C43E52]'
+              : 'text-[#6B6862] hover:text-[#141413] dark:text-[#A39F97] dark:hover:text-[#F5F3EE]'
+          }`}
+        >
+          <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current' : ''}`} />
+        </button>
+      </div>
+
+      <div className="pt-3 sm:pt-3.5 space-y-1.5 flex-1 flex flex-col justify-between min-w-0">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[#6B6862] dark:text-[#A39F97]">
+            <span className="truncate min-w-0">
+              {product.productType === 'custom_stitching'
+                ? 'Custom Stitching'
+                : 'Ready-to-Ship'}
+            </span>
+            <span className="shrink-0 truncate max-w-[48%]" title={product.collectionName}>
+              {product.collectionName || product.categoryName}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate(`/product/${product.slug}`)}
+            className="block text-left w-full cursor-pointer min-w-0"
+          >
+            <h3 className="text-sm sm:text-base font-semibold text-[#141413] dark:text-[#F5F3EE] group-hover:text-[#8C1D2F] dark:group-hover:text-[#C43E52] transition-colors line-clamp-2 break-words leading-snug">
+              {product.name}
+            </h3>
+          </button>
+
+          {/* Interactive real-photo colour swatches */}
+          {product.variants.length > 0 && (
+            <div className="flex items-center flex-wrap gap-2 pt-0.5">
+              {product.variants.map((variant, idx) => (
+                <button
+                  key={variant.id}
+                  type="button"
+                  onClick={() => setSelectedVariantIdx(idx)}
+                  title={variant.colorName}
+                  aria-label={`Select ${variant.colorName}`}
+                  className={`relative w-4 h-4 rounded-full transition-transform cursor-pointer border before:content-[''] before:absolute before:-inset-2 ${
+                    idx === selectedVariantIdx
+                      ? 'scale-110 ring-2 ring-[#141413] dark:ring-[#F5F3EE] ring-offset-2 ring-offset-[#FAF9F7] dark:ring-offset-[#0E0E10] border-transparent'
+                      : 'border-black/20 dark:border-white/20 hover:scale-110'
+                  }`}
+                  style={{ backgroundColor: variant.colorHex }}
+                />
+              ))}
+              <span className="text-xs text-[#6B6862] dark:text-[#A39F97] ml-0.5 truncate max-w-full">
+                {activeVariant?.colorName}
+              </span>
+            </div>
+          )}
+
+          {availableSizes.length > 0 && (
+            <p className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] truncate">
+              Sizes: {availableSizes.join(' · ')}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2 pt-1.5 min-w-0">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                {formatINR(baseDisplayPrice)}
+              </span>
+              {originalDisplayPrice > baseDisplayPrice && (
+                <span className="text-[11px] sm:text-xs font-mono-tabular text-[#8E8980] line-through">
+                  {formatINR(originalDisplayPrice)}
+                </span>
+              )}
+            </div>
+            {product.productType === 'custom_stitching' ? (
+              <span className="text-[11px] sm:text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium tabular-nums">
+                {product.advancePercentage}% Adv ({formatINR(Math.round((baseDisplayPrice * product.advancePercentage) / 100))})
+              </span>
+            ) : (
+              discountPercentage > 0 && (
+                <span className="text-[11px] sm:text-xs text-[#16A34A] font-medium tabular-nums shrink-0">
+                  Save {discountPercentage}%
+                </span>
+              )
+            )}
+          </div>
+          {product.priceBreakdown.appliedOfferTitle && (
+            <p className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] truncate">
+              Offer: {product.priceBreakdown.appliedOfferTitle}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate(`/product/${product.slug}`)}
+            className="w-full min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer"
+          >
+            View Product
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}

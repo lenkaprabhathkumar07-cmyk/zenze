@@ -1,0 +1,411 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowLeftRight, CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
+import { apiRequest } from '../../lib/api';
+import { formatDate, formatINR } from '../../lib/format';
+import type { ReturnPolicyConfig } from '../../shared/types';
+import { AdminReturnManagement } from './AdminReturnManagement';
+
+interface Props {
+  token: string;
+  onRefresh: () => Promise<void> | void;
+}
+
+interface SimpleOrderItem {
+  id: number;
+  product_name: string;
+  size_code: string;
+  color_name: string;
+  quantity: number;
+  unit_price: number;
+  pricing_mode?: string;
+}
+
+interface SimpleOrderRecord {
+  id: number;
+  order_number: string;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
+  total_amount: number;
+  amount_paid: number;
+  payment_status: 'pending' | 'advance_paid' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  paymentMethod?: string;
+  order_status: string;
+  orderPricingType: string;
+  created_at: string;
+  items: SimpleOrderItem[];
+  returnSummary: {
+    returnId: number;
+    returnNumber: string;
+    requestType: string;
+    reasonCode: string;
+    reasonLabel: string;
+    status: string;
+    refundStatus: string;
+    refundCalculation: {
+      customerPaidAmount: number;
+      applicableDeductions: number;
+      finalRefundAmount: number;
+      deductionReason: string;
+      policyNotice: string;
+    } | null;
+  } | null;
+}
+
+const ORDER_STATUS_OPTIONS = [
+  'New Order',
+  'Confirmed',
+  'Processing',
+  'Packed',
+  'Shipped',
+  'Delivered',
+  'Cancelled',
+  'Return Requested',
+  'Return Approved',
+  'Returned',
+  'Refund Pending',
+  'Refunded',
+];
+
+const PAYMENT_STATUS_OPTIONS = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+
+export function AdminSimpleOrders({ token, onRefresh }: Props) {
+  const [subTab, setSubTab] = useState<'orders' | 'returns' | 'policy'>('orders');
+  const [orders, setOrders] = useState<SimpleOrderRecord[]>([]);
+  const [policy, setPolicy] = useState<ReturnPolicyConfig | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const loadOrders = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ orders: SimpleOrderRecord[]; returnPolicy: ReturnPolicyConfig }>(
+        '/api/admin/simple-orders',
+        { token }
+      );
+      setOrders(res.orders);
+      setPolicy(res.returnPolicy);
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadOrders().catch(() => {});
+  }, [loadOrders]);
+
+  const handleManualUpdate = async (orderId: number, orderStatus: string, paymentStatus: string) => {
+    setSavingId(orderId);
+    setToast(null);
+    try {
+      await apiRequest(`/api/admin/orders/${orderId}/simple-update`, {
+        method: 'PUT',
+        token,
+        body: { orderStatus, paymentStatus },
+      });
+      setToast(`Order updated manually (${orderStatus} · ${paymentStatus}).`);
+      await Promise.all([loadOrders(), onRefresh()]);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleSavePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!policy) return;
+    setSavingPolicy(true);
+    setToast(null);
+    try {
+      const res = await apiRequest<{ policy: ReturnPolicyConfig }>('/api/admin/return-policy', {
+        method: 'PUT',
+        token,
+        body: policy,
+      });
+      setPolicy(res.policy);
+      setToast('Return policy & refund adjustment rules saved.');
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl font-semibold">Orders & Return Refunds</h2>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+            Manual order authorization, Normal vs Task-Completion pricing visibility, and return deduction controls.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3">
+        <button
+          type="button"
+          onClick={() => setSubTab('orders')}
+          className={`px-3.5 py-2 rounded-md text-xs font-medium cursor-pointer ${
+            subTab === 'orders'
+              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+              : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
+          }`}
+        >
+          All Orders ({orders.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('returns')}
+          className={`px-3.5 py-2 rounded-md text-xs font-medium cursor-pointer ${
+            subTab === 'returns'
+              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+              : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
+          }`}
+        >
+          Return & Refund Workflow
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('policy')}
+          className={`px-3.5 py-2 rounded-md text-xs font-medium cursor-pointer ${
+            subTab === 'policy'
+              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+              : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
+          }`}
+        >
+          Return Deduction Policy (-₹{policy?.normalOrderDeductionAmount ?? 60})
+        </button>
+      </div>
+
+      {toast && (
+        <div className="p-3 rounded-lg bg-[#DCFCE7] dark:bg-[#14532D] text-[#166534] dark:text-[#BBF7D0] text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {subTab === 'returns' ? (
+        <AdminReturnManagement adminToken={token} onDataUpdated={onRefresh} />
+      ) : subTab === 'policy' && policy ? (
+        <form
+          onSubmit={handleSavePolicy}
+          className="p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] max-w-2xl space-y-4 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <ArrowLeftRight className="w-4 h-4 text-[#8C1D2F]" />
+            <h3 className="font-display text-lg font-semibold">Return Refund Calculation Policy</h3>
+          </div>
+
+          <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24] space-y-3">
+            <label className="flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policy.normalOrderDeductionEnabled}
+                onChange={(e) =>
+                  setPolicy({ ...policy, normalOrderDeductionEnabled: e.target.checked })
+                }
+              />
+              <span>Enable fixed handling deduction on non-defective Normal Price returns</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[#6B6862] mb-1">Normal Return Deduction Amount (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={policy.normalOrderDeductionAmount}
+                  onChange={(e) =>
+                    setPolicy({ ...policy, normalOrderDeductionAmount: Number(e.target.value) || 0 })
+                  }
+                  className="w-full px-3 py-2 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10] font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-[#6B6862] mb-1">Normal Policy Disclosure Text</label>
+                <input
+                  type="text"
+                  value={policy.normalOrderPolicyText}
+                  onChange={(e) => setPolicy({ ...policy, normalOrderPolicyText: e.target.value })}
+                  className="w-full px-3 py-2 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#1E1E24] space-y-3">
+            <label className="flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policy.taskOrderDeductionEnabled}
+                onChange={(e) =>
+                  setPolicy({ ...policy, taskOrderDeductionEnabled: e.target.checked })
+                }
+              />
+              <span>Apply return deduction on Special Task-Completion Price orders</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[#6B6862] mb-1">Task Order Return Deduction (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={policy.taskOrderDeductionAmount}
+                  onChange={(e) =>
+                    setPolicy({ ...policy, taskOrderDeductionAmount: Number(e.target.value) || 0 })
+                  }
+                  className="w-full px-3 py-2 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10] font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-[#6B6862] mb-1">Task Order Policy Text</label>
+                <input
+                  type="text"
+                  value={policy.taskOrderPolicyText}
+                  onChange={(e) => setPolicy({ ...policy, taskOrderPolicyText: e.target.value })}
+                  className="w-full px-3 py-2 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={policy.exemptStatutoryDefects}
+              onChange={(e) => setPolicy({ ...policy, exemptStatutoryDefects: e.target.checked })}
+            />
+            <span>
+              Guarantee ₹0 deduction for damaged, wrong, or defective items (Statutory Consumer Protection)
+            </span>
+          </label>
+
+          <button
+            type="submit"
+            disabled={savingPolicy}
+            className="px-4 py-2.5 rounded-md bg-[#8C1D2F] text-white font-medium cursor-pointer disabled:opacity-50"
+          >
+            {savingPolicy ? 'Saving...' : 'Save Return Policy'}
+          </button>
+        </form>
+      ) : loading ? (
+        <div className="p-8 text-center text-xs text-[#6B6862] flex items-center justify-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          <span>Loading orders...</span>
+        </div>
+      ) : orders.length === 0 ? (
+        <div className="p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-center text-xs text-[#6B6862]">
+          No customer orders found yet.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {orders.map((ord) => {
+            const itemsLine = ord.items
+              .map((i) => `${i.product_name} (${i.size_code} × ${i.quantity})`)
+              .join(', ');
+            return (
+              <div
+                key={ord.id}
+                className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular font-semibold text-sm">{ord.order_number}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                          ord.orderPricingType === 'task_completion'
+                            ? 'bg-[#8C1D2F]/15 text-[#8C1D2F] dark:text-[#FCA5A5]'
+                            : 'bg-[#FAF9F7] dark:bg-[#23232A] text-[#6B6862]'
+                        }`}
+                      >
+                        {ord.orderPricingType === 'task_completion'
+                          ? 'Task-Completion Special Price'
+                          : 'Normal Price'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[#FAF9F7] dark:bg-[#23232A] text-[#141413] dark:text-[#F5F3EE] border border-[#E8E4DC] dark:border-[#27272C]">
+                        {ord.paymentMethod === 'cod'
+                          ? 'COD (₹0 Fee)'
+                          : (ord.paymentMethod || 'online').toUpperCase()}
+                      </span>
+                      <span className="text-[11px] text-[#6B6862]">{formatDate(ord.created_at)}</span>
+                    </div>
+                    <div className="text-xs text-[#4B4843] dark:text-[#C5C1B9]">
+                      <strong>{ord.customer_name}</strong> · {ord.customer_phone} · {ord.customer_email}
+                    </div>
+                    <div className="text-xs text-[#6B6862]">{itemsLine}</div>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="text-xs text-[#6B6862]">Final Order Price</div>
+                    <div className="font-mono-tabular font-semibold text-base">{formatINR(ord.total_amount)}</div>
+                  </div>
+                </div>
+
+                {ord.returnSummary && (
+                  <div className="p-3 rounded-lg bg-[#FFF8F8] dark:bg-[#231518] border border-[#8C1D2F]/30 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-[#8C1D2F] dark:text-[#FCA5A5]">
+                        Return {ord.returnSummary.returnNumber}:
+                      </span>{' '}
+                      {ord.returnSummary.reasonLabel} · Status: <strong>{ord.returnSummary.status}</strong> · Refund:{' '}
+                      <strong>{ord.returnSummary.refundStatus}</strong>
+                    </div>
+                    {ord.returnSummary.refundCalculation && (
+                      <div className="font-mono-tabular">
+                        Paid {formatINR(ord.returnSummary.refundCalculation.customerPaidAmount)} − Deduction{' '}
+                        {formatINR(ord.returnSummary.refundCalculation.applicableDeductions)} ={' '}
+                        <strong>
+                          Final Refund {formatINR(ord.returnSummary.refundCalculation.finalRefundAmount)}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#E8E4DC]/60 dark:border-[#27272C]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#6B6862]">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#8C1D2F]" />
+                    <span>Manual Admin Authorization Only</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={`Order status for ${ord.order_number}`}
+                      value={ord.order_status}
+                      disabled={savingId === ord.id}
+                      onChange={(e) => handleManualUpdate(ord.id, e.target.value, ord.payment_status)}
+                      className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    >
+                      {!ORDER_STATUS_OPTIONS.includes(ord.order_status) && (
+                        <option value={ord.order_status}>{ord.order_status}</option>
+                      )}
+                      {ORDER_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label={`Payment status for ${ord.order_number}`}
+                      value={ord.payment_status}
+                      disabled={savingId === ord.id}
+                      onChange={(e) => handleManualUpdate(ord.id, ord.order_status, e.target.value)}
+                      className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    >
+                      {PAYMENT_STATUS_OPTIONS.map((ps) => (
+                        <option key={ps} value={ps}>
+                          Payment: {ps}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

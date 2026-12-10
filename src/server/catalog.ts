@@ -1,0 +1,212 @@
+import { db } from './db.ts';
+import {
+  calculateCustomerPriceBreakdown,
+  getAdminProductPricing,
+  getProductCustomCharges,
+} from './pricing.ts';
+import type {
+  Product,
+  ProductType,
+  ProductVariant,
+  VariantInventory,
+} from '../shared/types.ts';
+
+export function hydrateProduct(productRow: Record<string, unknown>, includeAdminData: boolean): Product {
+  const id = Number(productRow.id);
+  const categoryId = Number(productRow.category_id);
+  const cat = db
+    .prepare(`SELECT name, parent_section FROM categories WHERE id = ?`)
+    .get(categoryId) as { name: string; parent_section: string } | undefined;
+
+  const prodImages = db
+    .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC`)
+    .all(id) as Array<{ image_url: string }>;
+
+  const variantRows = db
+    .prepare(
+      includeAdminData
+        ? `SELECT * FROM product_variants WHERE product_id = ? ORDER BY sort_order ASC, id ASC`
+        : `SELECT * FROM product_variants WHERE product_id = ? AND is_enabled = 1 ORDER BY sort_order ASC, id ASC`
+    )
+    .all(id) as Array<Record<string, unknown>>;
+
+  const variants: ProductVariant[] = variantRows.map((v) => {
+    const vid = Number(v.id);
+    const vImgs = db
+      .prepare(`SELECT image_url FROM variant_images WHERE variant_id = ? ORDER BY is_primary DESC, sort_order ASC`)
+      .all(vid) as Array<{ image_url: string }>;
+    const invRows = db
+      .prepare(`SELECT size_code, stock_qty, sku FROM inventory WHERE variant_id = ? ORDER BY id ASC`)
+      .all(vid) as Array<{ size_code: string; stock_qty: number; sku: string }>;
+    const inventory: VariantInventory[] = invRows.map((inv) => ({
+      sizeCode: String(inv.size_code),
+      stockQty: Number(inv.stock_qty),
+      sku: String(inv.sku),
+    }));
+    return {
+      id: vid,
+      productId: id,
+      colorName: String(v.color_name),
+      colorHex: String(v.color_hex),
+      priceAdjustment: Number(v.price_adjustment),
+      isEnabled: Boolean(v.is_enabled),
+      sortOrder: Number(v.sort_order),
+      images: vImgs.map((i) => String(i.image_url)),
+      inventory,
+    };
+  });
+
+  const productType = productRow.product_type as ProductType;
+  const advancePercentage = Number(productRow.advance_percentage);
+  const firstVariantAdj = variants[0]?.priceAdjustment ?? 0;
+
+  const priceBreakdown = calculateCustomerPriceBreakdown({
+    productId: id,
+    productType,
+    categoryId,
+    advancePercentage,
+    variantPriceAdjustment: firstVariantAdj,
+    quantity: 1,
+    includeDelivery: false,
+  });
+
+  const allCharges = getProductCustomCharges(id);
+  const visibleCharges = includeAdminData
+    ? allCharges
+    : allCharges.filter((c) => c.chargeScope === 'customer_visible' && c.isEnabled);
+
+  let customizationOptions: string[] = [];
+  try {
+    customizationOptions = JSON.parse(String(productRow.customization_options_json || '[]')) as string[];
+  } catch {
+    customizationOptions = [];
+  }
+
+  const totalStockQty = variants.reduce(
+    (sum, v) => sum + v.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0),
+    0
+  );
+
+  let styleTags: string[] = [];
+  try {
+    const parsedTags = JSON.parse(String(productRow.style_tags_json || '[]')) as unknown[];
+    if (Array.isArray(parsedTags)) {
+      styleTags = parsedTags.map((t) => String(t).trim()).filter(Boolean);
+    }
+  } catch {
+    styleTags = [];
+  }
+
+  let productTags: string[] = [];
+  try {
+    const parsedProdTags = JSON.parse(String(productRow.product_tags_json || '[]')) as unknown[];
+    if (Array.isArray(parsedProdTags)) {
+      productTags = parsedProdTags.map((t) => String(t).trim()).filter(Boolean);
+    }
+  } catch {
+    productTags = [];
+  }
+
+  let productHighlights: string[] = [];
+  try {
+    const parsedHighlights = JSON.parse(String(productRow.product_highlights_json || '[]')) as unknown[];
+    if (Array.isArray(parsedHighlights)) {
+      productHighlights = parsedHighlights.map((h) => String(h).trim()).filter(Boolean);
+    }
+  } catch {
+    productHighlights = [];
+  }
+
+  let generatedViews: Product['generatedViews'] = [];
+  try {
+    const parsedViews = JSON.parse(String(productRow.generated_views_json || '[]')) as unknown[];
+    if (Array.isArray(parsedViews)) {
+      generatedViews = parsedViews as Product['generatedViews'];
+    }
+  } catch {
+    generatedViews = [];
+  }
+
+  const rawTaskPrice = productRow.task_completion_price;
+  const taskCompletionPrice =
+    rawTaskPrice !== null && rawTaskPrice !== undefined && Number(rawTaskPrice) > 0
+      ? Number(rawTaskPrice)
+      : null;
+
+  const product: Product = {
+    id,
+    slug: String(productRow.slug),
+    productCode: String(productRow.product_code || `ZKP-${id}`),
+    name: String(productRow.name),
+    productType,
+    categoryId,
+    categoryName: cat?.name || 'Atelier Collection',
+    parentSection: cat?.parent_section || 'Womens',
+    collectionName: String(productRow.collection_name),
+    description: String(productRow.description),
+    dressType: String(productRow.dress_type || ''),
+    seoTitle: String(productRow.seo_title || ''),
+    searchKeywords: String(productRow.search_keywords || ''),
+    productTags,
+    productHighlights,
+    productCaption: String(productRow.product_caption || ''),
+    generatedViews,
+    taskCompletionPrice,
+    isPublished: Boolean(productRow.is_published),
+    isTrending: Boolean(productRow.is_trending),
+    isNewArrival: Boolean(productRow.is_new_arrival),
+    isBestSeller: Boolean(productRow.is_best_seller),
+    styleTags,
+    estimatedStitchingDays: Number(productRow.estimated_stitching_days || 7),
+    fabricName: String(productRow.fabric_name),
+    fabricComposition: String(productRow.fabric_composition),
+    fabricQuality: String(productRow.fabric_quality),
+    dressMaterial: String(productRow.dress_material),
+    dressLength: String(productRow.dress_length),
+    neckDesign: String(productRow.neck_design),
+    sleeveType: String(productRow.sleeve_type),
+    sleeveLength: String(productRow.sleeve_length),
+    fitType: String(productRow.fit_type),
+    pattern: String(productRow.pattern),
+    shoulderDetails: String(productRow.shoulder_details),
+    waistDetails: String(productRow.waist_details),
+    liningDetails: String(productRow.lining_details),
+    embroideryDetails: String(productRow.embroidery_details),
+    customizationOptions,
+    washingInstructions: String(productRow.washing_instructions),
+    countryOfOrigin: String(productRow.country_of_origin),
+    preparationOrStitchingTime: String(productRow.preparation_or_stitching_time),
+    returnPolicy: String(productRow.return_policy),
+    advancePercentage,
+    primaryImages: prodImages.map((i) => String(i.image_url)),
+    variants,
+    customCharges: visibleCharges,
+    priceBreakdown,
+    totalStockQty,
+    createdAt: String(productRow.created_at),
+  };
+
+  if (includeAdminData) {
+    product.adminPricing = getAdminProductPricing(id);
+    product.supplierId = productRow.supplier_id ? Number(productRow.supplier_id) : null;
+    product.supplierName = String(productRow.supplier_name || '');
+    product.supplierContact = String(productRow.supplier_contact || '');
+    product.approvalStatus = (String(productRow.approval_status || 'approved') as Product['approvalStatus']);
+    product.submittedByStaffId = productRow.submitted_by_staff_id ? Number(productRow.submitted_by_staff_id) : null;
+    product.submittedAt = productRow.submitted_at ? String(productRow.submitted_at) : null;
+    product.approvalNotes = String(productRow.approval_notes || '');
+    product.approvedBy = String(productRow.approved_by || '');
+    product.approvedAt = productRow.approved_at ? String(productRow.approved_at) : null;
+  }
+
+  return product;
+}
+
+export function slugify(input: string): string {
+  const base = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return base || `dress-${Date.now()}`;
+}

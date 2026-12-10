@@ -1,0 +1,2669 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Express, Request, Response } from 'express';
+import { db, UPLOAD_ROOT } from './db.ts';
+import { optionalAuth, requireAdmin, type AuthenticatedRequest } from './auth.ts';
+import { hydrateProduct, slugify } from './catalog.ts';
+import {
+  calculateCustomerPriceBreakdown,
+  calculateReturnRefundBreakdown,
+  computeProductCostSummary,
+  getReturnPolicyConfig,
+  getTaxRegistrationConfig,
+  saveReturnPolicyConfig,
+} from './pricing.ts';
+import {
+  generateUniqueProductCode,
+  logBusinessAudit,
+  resolveOrCreateSupplierForProduct,
+  updateParcelStatus,
+} from './business.ts';
+import {
+  buildStudioViewsFromPhotos,
+  computeDraftCompleteness,
+  createEmptyAiProductDraft,
+  evaluateSmartPricing,
+  GeminiConfigError,
+  generateAiChallengesBatch,
+  getGeminiModelOverview,
+  runAdminAssistantTurn,
+  streamAdminAssistantTurn,
+  verifyTaskProofWithAi,
+} from './ai.ts';
+import {
+  buildDeterministicReferralCode,
+  computeGameAbandonmentAnalytics,
+  fisherYatesShuffle,
+  getDefaultDifficultyAndTiming,
+  getOrCreateChallengeInstance,
+  getReferralProgressForSession,
+  hashSignal,
+  normalizeCoreChallengeType,
+  refreshPublicConfigForInstance,
+  replaySlidingPuzzleMoves,
+  selectSixFromNineTasks,
+} from './gameEngine.ts';
+import type {
+  AdminTaskSubmissionRecord,
+  AiAdminSessionState,
+  AiChatMessage,
+  AiPendingOrderAction,
+  AiProductDraft,
+  Category,
+  ChallengeDifficulty,
+  CoreChallengeType,
+  CustomerProductTaskItem,
+  CustomerProductTaskSession,
+  ProductType,
+  TaskGameConfig,
+  TaskGameRecord,
+  TaskGameType,
+  TaskSubmissionStatus,
+} from '../shared/types.ts';
+
+function isSafeLocalImage(url: string): boolean {
+  const clean = String(url || '').trim();
+  return clean.startsWith('/uploads/') || clean.startsWith('/src/assets/');
+}
+
+function mapTaskGameRow(row: Record<string, unknown>): TaskGameRecord {
+  let config: TaskGameConfig = {};
+  try {
+    config = JSON.parse(String(row.config_json || '{}')) as TaskGameConfig;
+  } catch {
+    config = {};
+  }
+  const prodRows = db
+    .prepare(`SELECT product_id FROM product_tasks WHERE task_id = ? ORDER BY product_id ASC`)
+    .all(Number(row.id)) as Array<{ product_id: number }>;
+  const taskType = String(row.task_type) as TaskGameType;
+
+  return {
+    id: Number(row.id),
+    title: String(row.title),
+    kind: row.kind === 'task' ? 'task' : 'game',
+    taskType,
+    coreType: normalizeCoreChallengeType(taskType),
+    description: String(row.description || ''),
+    instructions: String(row.instructions || ''),
+    verificationMode:
+      row.verification_mode === 'ai_vision' || row.verification_mode === 'admin_review'
+        ? row.verification_mode
+        : 'deterministic',
+    config,
+    isActive: Boolean(row.is_active),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    assignedProductIds: prodRows.map((p) => Number(p.product_id)),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function isTaskExpired(expiresAt: string | null): boolean {
+  if (!expiresAt) return false;
+  const ms = Date.parse(expiresAt);
+  return Number.isFinite(ms) && ms < Date.now();
+}
+
+export function qualifyReferralVisitOrSignup(params: {
+  referralCode: string;
+  visitorKey?: string;
+  visitorUserId?: number | null;
+  visitorEmail?: string;
+  ipHash?: string;
+  uaHash?: string;
+  isSignup?: boolean;
+}): {
+  recorded: boolean;
+  qualified: boolean;
+  reason: string;
+} {
+  const cleanCode = String(params.referralCode || '').trim().toUpperCase();
+  if (!cleanCode || !cleanCode.startsWith('ZENZE-')) {
+    return { recorded: false, qualified: false, reason: 'Invalid referral code format.' };
+  }
+
+  // Locate matching referral challenge instance on server
+  const candidates = db
+    .prepare(
+      `SELECT sci.*, p.slug AS product_slug
+       FROM session_challenge_instances sci
+       JOIN products p ON p.id = sci.product_id
+       WHERE sci.core_type = 'referral_challenge'`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const targetInstance = candidates.find((row) => {
+    const computed = buildDeterministicReferralCode(
+      String(row.session_key),
+      Number(row.product_id),
+      Number(row.task_id)
+    );
+    return computed === cleanCode;
+  });
+
+  if (!targetInstance) {
+    return { recorded: false, qualified: false, reason: 'Referral invitation not found.' };
+  }
+
+  const referrerSessionKey = String(targetInstance.session_key);
+  const productId = Number(targetInstance.product_id);
+  const taskId = Number(targetInstance.task_id);
+  const sessRow = db
+    .prepare(`SELECT user_id FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
+    .get(referrerSessionKey, productId) as { user_id: number | null } | undefined;
+  const referrerUserId = sessRow?.user_id ? Number(sessRow.user_id) : null;
+
+  const visitorKey = String(params.visitorKey || '').trim();
+  const visitorEmail = String(params.visitorEmail || '').trim().toLowerCase();
+  const ipHash = String(params.ipHash || '');
+  const uaHash = String(params.uaHash || '');
+
+  // Self-referral blocking rules
+  if (visitorKey && visitorKey === referrerSessionKey) {
+    db.prepare(
+      `INSERT INTO referral_events (
+        referral_code, referrer_session_key, referrer_user_id, task_id, product_id,
+        visitor_key, visitor_user_id, visitor_email, ip_hash, ua_hash, status, block_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked_self', 'Same browser session cannot self-refer.')`
+    ).run(cleanCode, referrerSessionKey, referrerUserId, taskId, productId, visitorKey, params.visitorUserId ?? null, visitorEmail, ipHash, uaHash);
+    return { recorded: true, qualified: false, reason: 'Self-referral blocked (same session).' };
+  }
+
+  if (referrerUserId && params.visitorUserId && referrerUserId === params.visitorUserId) {
+    db.prepare(
+      `INSERT INTO referral_events (
+        referral_code, referrer_session_key, referrer_user_id, task_id, product_id,
+        visitor_key, visitor_user_id, visitor_email, ip_hash, ua_hash, status, block_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked_self', 'Same customer account cannot self-refer.')`
+    ).run(cleanCode, referrerSessionKey, referrerUserId, taskId, productId, visitorKey, params.visitorUserId, visitorEmail, ipHash, uaHash);
+    return { recorded: true, qualified: false, reason: 'Self-referral blocked (same customer account).' };
+  }
+
+  // Prevent duplicate qualification from the same visitor identity
+  const existingQualified = db
+    .prepare(
+      `SELECT id FROM referral_events
+       WHERE referral_code = ? AND status = 'qualified'
+       AND (
+         (? != '' AND visitor_key = ?)
+         OR (? IS NOT NULL AND visitor_user_id = ?)
+         OR (? != '' AND visitor_email = ?)
+       )
+       LIMIT 1`
+    )
+    .get(
+      cleanCode,
+      visitorKey,
+      visitorKey,
+      params.visitorUserId ?? null,
+      params.visitorUserId ?? null,
+      visitorEmail,
+      visitorEmail
+    );
+
+  if (existingQualified) {
+    return { recorded: false, qualified: false, reason: 'Referral already credited for this guest.' };
+  }
+
+  const nextStatus = params.isSignup ? 'qualified' : 'visited';
+  const blockReason = '';
+
+  db.prepare(
+    `INSERT INTO referral_events (
+      referral_code, referrer_session_key, referrer_user_id, task_id, product_id,
+      visitor_key, visitor_user_id, visitor_email, ip_hash, ua_hash, status, block_reason
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    cleanCode,
+    referrerSessionKey,
+    referrerUserId,
+    taskId,
+    productId,
+    visitorKey,
+    params.visitorUserId ?? null,
+    visitorEmail,
+    ipHash,
+    uaHash,
+    nextStatus,
+    blockReason
+  );
+
+  // If qualified, automatically approve the referrer's referral_challenge if threshold met
+  if (nextStatus === 'qualified') {
+    const taskRow = db.prepare(`SELECT config_json FROM tasks_and_games WHERE id = ?`).get(taskId) as
+      | { config_json: string }
+      | undefined;
+    let reqCount = 1;
+    try {
+      const cfg = JSON.parse(String(taskRow?.config_json || '{}')) as TaskGameConfig;
+      reqCount = Math.max(1, Number(cfg.requiredQualifiedReferrals || 1));
+    } catch {
+      reqCount = 1;
+    }
+    const progress = getReferralProgressForSession({
+      sessionKey: referrerSessionKey,
+      productId,
+      taskId,
+      requiredCount: reqCount,
+    });
+    if (progress.met) {
+      db.prepare(
+        `INSERT INTO customer_task_submissions (
+          session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+        ) VALUES (?, ?, ?, ?, 'Approved', ?, 'Verified friend referral completed.')
+        ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+          status = 'Approved',
+          submitted_answer = excluded.submitted_answer,
+          ai_verification_notes = excluded.ai_verification_notes,
+          updated_at = datetime('now')`
+      ).run(referrerSessionKey, productId, taskId, referrerUserId, cleanCode);
+
+      db.prepare(
+        `UPDATE session_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now')
+         WHERE session_key = ? AND product_id = ? AND task_id = ?`
+      ).run(referrerSessionKey, productId, taskId);
+
+      const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+        | Record<string, unknown>
+        | undefined;
+      if (prod) {
+        buildCustomerTaskSessionResponse({
+          productRow: prod,
+          sessionKey: referrerSessionKey,
+          userId: referrerUserId,
+        });
+      }
+    }
+  }
+
+  return {
+    recorded: true,
+    qualified: nextStatus === 'qualified',
+    reason: nextStatus === 'qualified' ? 'Referral verified and credited.' : 'Referral visit logged (awaiting guest engagement or registration).',
+  };
+}
+
+function normalizeDraft(raw: unknown): AiProductDraft {
+  const base = createEmptyAiProductDraft();
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Partial<AiProductDraft>;
+  return {
+    ...base,
+    ...r,
+    availableSizes: Array.isArray(r.availableSizes) && r.availableSizes.length > 0 ? r.availableSizes : base.availableSizes,
+    colors: Array.isArray(r.colors) ? r.colors : [],
+    extraImages: Array.isArray(r.extraImages) ? r.extraImages : [],
+    generatedViews: Array.isArray(r.generatedViews) ? r.generatedViews : [],
+    productHighlights: Array.isArray(r.productHighlights) ? r.productHighlights : [],
+    productTags: Array.isArray(r.productTags) ? r.productTags : [],
+    styleTags: Array.isArray(r.styleTags) ? r.styleTags : [],
+    attachTaskIds: Array.isArray(r.attachTaskIds) ? r.attachTaskIds : [],
+  };
+}
+
+function getOrCreateAdminAiSession(adminEmail: string): Record<string, unknown> {
+  const existing = db
+    .prepare(`SELECT * FROM ai_admin_sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1`)
+    .get() as Record<string, unknown> | undefined;
+  if (existing) return existing;
+
+  const emptyDraft = createEmptyAiProductDraft();
+  const info = db
+    .prepare(`INSERT INTO ai_admin_sessions (admin_email, draft_json, pending_action_json, status) VALUES (?, ?, 'null', 'active')`)
+    .run(adminEmail, JSON.stringify(emptyDraft));
+  const sessionId = Number(info.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+  ).run(
+    sessionId,
+    'Welcome to ZENZE AI Admin Assistant. Tell me what product you want to upload or upload the front and back garment photos to get started.'
+  );
+  return db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+}
+
+function hydrateAiSessionState(sessionRow: Record<string, unknown>): AiAdminSessionState {
+  const sessionId = Number(sessionRow.id);
+  let draft = createEmptyAiProductDraft();
+  try {
+    draft = normalizeDraft(JSON.parse(String(sessionRow.draft_json || '{}')));
+  } catch {
+    draft = createEmptyAiProductDraft();
+  }
+  let pendingOrderAction: AiPendingOrderAction | null = null;
+  try {
+    const parsedAction = JSON.parse(String(sessionRow.pending_action_json || 'null'));
+    if (parsedAction && typeof parsedAction === 'object') {
+      pendingOrderAction = parsedAction as AiPendingOrderAction;
+    }
+  } catch {
+    pendingOrderAction = null;
+  }
+
+  const msgRows = db
+    .prepare(`SELECT * FROM ai_admin_messages WHERE session_id = ? ORDER BY id ASC LIMIT 80`)
+    .all(sessionId) as Array<Record<string, unknown>>;
+
+  const messages: AiChatMessage[] = msgRows.map((m) => {
+    let imgs: string[] = [];
+    try {
+      imgs = JSON.parse(String(m.image_urls_json || '[]')) as string[];
+    } catch {
+      imgs = [];
+    }
+    return {
+      id: Number(m.id),
+      sessionId,
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: String(m.content || ''),
+      imageUrls: Array.isArray(imgs) ? imgs : [],
+      createdAt: String(m.created_at),
+    };
+  });
+
+  const smartPricing = evaluateSmartPricing(draft);
+  const { completionPercent, missingFields } = computeDraftCompleteness(draft);
+
+  return {
+    sessionId,
+    draft,
+    smartPricing,
+    completionPercent,
+    missingFields,
+    pendingOrderAction,
+    messages,
+  };
+}
+
+export function buildCustomerTaskSessionResponse(params: {
+  productRow: Record<string, unknown>;
+  sessionKey: string;
+  userId?: number | null;
+}): CustomerProductTaskSession {
+  const productId = Number(params.productRow.id);
+  const cleanKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+
+  const normalBreakdown = calculateCustomerPriceBreakdown({
+    productId,
+    productType: params.productRow.product_type as ProductType,
+    categoryId: Number(params.productRow.category_id),
+    advancePercentage: Number(params.productRow.advance_percentage),
+    quantity: 1,
+    includeDelivery: false,
+    userId: params.userId ?? null,
+    taskUnlockedSpecialPrice: false,
+  });
+
+  const rawSpecial = params.productRow.task_completion_price;
+  const hasSpecialNum = rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0;
+
+  // Fetch all currently active, non-expired assigned tasks for this product
+  const assignedRows = db
+    .prepare(
+      `SELECT tg.*
+       FROM product_tasks pt
+       JOIN tasks_and_games tg ON tg.id = pt.task_id
+       WHERE pt.product_id = ? AND tg.is_active = 1
+       ORDER BY pt.display_order ASC, tg.id ASC`
+    )
+    .all(productId) as Array<Record<string, unknown>>;
+
+  let activeTasks = assignedRows
+    .map(mapTaskGameRow)
+    .filter((t) => t.isActive && !isTaskExpired(t.expiresAt));
+
+  // If product has special pricing enabled but no explicit active product_tasks, draw from global active challenges
+  if (activeTasks.length === 0 && hasSpecialNum) {
+    const globalRows = db
+      .prepare(`SELECT * FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+      .all() as Array<Record<string, unknown>>;
+    activeTasks = globalRows
+      .map(mapTaskGameRow)
+      .filter((t) => t.isActive && !isTaskExpired(t.expiresAt));
+  }
+
+  const activeMap = new Map(activeTasks.map((t) => [t.id, t]));
+
+  const primaryImgRow = db
+    .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
+    .get(productId) as { image_url: string } | undefined;
+  const primaryImageUrl = primaryImgRow ? String(primaryImgRow.image_url) : '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg';
+
+  let sessionRow = db
+    .prepare(`SELECT * FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
+    .get(cleanKey, productId) as Record<string, unknown> | undefined;
+
+  let orderedTaskIds: number[] = [];
+  if (!sessionRow) {
+    // Random 6-from-9 Engine: pick up to 6 distinct active game/challenge types
+    orderedTaskIds = selectSixFromNineTasks({
+      activeTasks,
+      sessionKey: cleanKey,
+      productId,
+      userId: params.userId ?? null,
+    });
+    db.prepare(
+      `INSERT INTO customer_task_sessions (session_key, product_id, user_id, assigned_task_ids_json, unlocked_special_price)
+       VALUES (?, ?, ?, ?, 0)`
+    ).run(cleanKey, productId, params.userId ?? null, JSON.stringify(orderedTaskIds));
+    sessionRow = db
+      .prepare(`SELECT * FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
+      .get(cleanKey, productId) as Record<string, unknown>;
+  } else {
+    try {
+      const saved = JSON.parse(String(sessionRow.assigned_task_ids_json || '[]')) as number[];
+      orderedTaskIds = Array.isArray(saved) ? saved.filter((id) => activeMap.has(id)) : [];
+    } catch {
+      orderedTaskIds = [];
+    }
+    const targetCap = Math.min(6, new Set(activeTasks.map((t) => normalizeCoreChallengeType(t.taskType))).size);
+    if (orderedTaskIds.length === 0 || (orderedTaskIds.length < targetCap && activeTasks.length >= targetCap)) {
+      const presentCoreTypes = new Set(
+        orderedTaskIds
+          .map((id) => activeMap.get(id))
+          .filter((t): t is TaskGameRecord => Boolean(t))
+          .map((t) => normalizeCoreChallengeType(t.taskType))
+      );
+      const candidates = fisherYatesShuffle(
+        activeTasks.filter((t) => !orderedTaskIds.includes(t.id) && !presentCoreTypes.has(normalizeCoreChallengeType(t.taskType)))
+      );
+      for (const c of candidates) {
+        if (orderedTaskIds.length >= targetCap) break;
+        const cCore = normalizeCoreChallengeType(c.taskType);
+        if (!presentCoreTypes.has(cCore)) {
+          presentCoreTypes.add(cCore);
+          orderedTaskIds.push(c.id);
+        }
+      }
+      db.prepare(
+        `UPDATE customer_task_sessions SET assigned_task_ids_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(JSON.stringify(orderedTaskIds), Number(sessionRow.id));
+    }
+    if (params.userId && !sessionRow.user_id) {
+      db.prepare(`UPDATE customer_task_sessions SET user_id = ? WHERE id = ?`).run(
+        params.userId,
+        Number(sessionRow.id)
+      );
+    }
+  }
+
+  const subRows = db
+    .prepare(`SELECT * FROM customer_task_submissions WHERE session_key = ? AND product_id = ?`)
+    .all(cleanKey, productId) as Array<Record<string, unknown>>;
+  const subByTaskId = new Map(subRows.map((s) => [Number(s.task_id), s]));
+
+  const items: CustomerProductTaskItem[] = [];
+  for (let index = 0; index < orderedTaskIds.length; index++) {
+    const taskId = orderedTaskIds[index];
+    const t = activeMap.get(taskId);
+    if (!t) continue;
+    const sub = subByTaskId.get(taskId);
+    const coreType = normalizeCoreChallengeType(t.taskType);
+    const timing = getDefaultDifficultyAndTiming(coreType, t.config);
+    const instance = getOrCreateChallengeInstance({
+      task: t,
+      sessionKey: cleanKey,
+      productRow: params.productRow,
+      primaryImageUrl,
+    });
+    const publicConfig = refreshPublicConfigForInstance({ instance, task: t });
+
+    items.push({
+      taskId: t.id,
+      instanceId: instance.instance_id,
+      title: t.title,
+      kind: t.kind,
+      taskType: t.taskType,
+      coreType,
+      description: t.description,
+      instructions: t.instructions,
+      verificationMode: t.verificationMode,
+      difficulty: (instance.difficulty as CustomerProductTaskItem['difficulty']) || timing.difficulty,
+      estimatedTimeSec: timing.estimatedTimeSec,
+      timeLimitSec: Number(instance.time_limit_sec ?? timing.timeLimitSec),
+      maxAttempts: Number(instance.max_attempts ?? timing.maxAttempts),
+      attemptsUsed: Number(instance.attempts_used || 0),
+      startedAt: instance.started_at ? String(instance.started_at) : null,
+      aiGenerated: Boolean(instance.ai_generated),
+      isRequired: true,
+      displayOrder: items.length,
+      publicConfig,
+      status: (sub ? String(sub.status) : 'Not Started') as TaskSubmissionStatus,
+      proofImageUrl: sub ? String(sub.proof_image_url || '') : '',
+      submittedAnswer: sub ? String(sub.submitted_answer || '') : '',
+      aiVerificationNotes: sub ? String(sub.ai_verification_notes || '') : '',
+      adminReviewNotes: sub ? String(sub.admin_review_notes || '') : '',
+      updatedAt: sub ? String(sub.updated_at || '') : null,
+    });
+  }
+
+  const approvedCount = items.filter((i) => i.status === 'Approved').length;
+  const allApproved = items.length > 0 && approvedCount === items.length && hasSpecialNum;
+  const currentlyUnlocked = Boolean(sessionRow.unlocked_special_price);
+  if (allApproved !== currentlyUnlocked) {
+    db.prepare(
+      `UPDATE customer_task_sessions
+       SET unlocked_special_price = ?,
+           unlocked_at = CASE WHEN ? = 1 THEN COALESCE(unlocked_at, datetime('now')) ELSE NULL END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(allApproved ? 1 : 0, allApproved ? 1 : 0, Number(sessionRow.id));
+  }
+
+  let specialPrice: number | null = null;
+  if (hasSpecialNum) {
+    const specialBreakdown = calculateCustomerPriceBreakdown({
+      productId,
+      productType: params.productRow.product_type as ProductType,
+      categoryId: Number(params.productRow.category_id),
+      advancePercentage: Number(params.productRow.advance_percentage),
+      quantity: 1,
+      includeDelivery: false,
+      userId: params.userId ?? null,
+      taskUnlockedSpecialPrice: true,
+    });
+    specialPrice = specialBreakdown.unitTotal;
+  }
+
+  return {
+    sessionKey: cleanKey,
+    productId,
+    productName: String(params.productRow.name),
+    productSlug: String(params.productRow.slug || ''),
+    productImageUrl: primaryImageUrl,
+    normalPrice: normalBreakdown.unitTotal,
+    specialPrice,
+    hasSpecialOffer: Boolean(hasSpecialNum && items.length > 0 && specialPrice !== null && specialPrice < normalBreakdown.unitTotal),
+    unlockedSpecialPrice: allApproved,
+    unlockedAt: allApproved ? (sessionRow.unlocked_at ? String(sessionRow.unlocked_at) : new Date().toISOString()) : null,
+    totalRequired: items.length,
+    approvedCount,
+    tasks: items,
+  };
+}
+
+export function registerSmartAdminAndTaskRoutes(app: Express): void {
+  // ==================== AI ADMIN ASSISTANT ====================
+
+  app.get('/api/admin/ai/session', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    res.json({ session: hydrateAiSessionState(sessionRow) });
+  });
+
+  app.delete('/api/admin/ai/session', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const current = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(current.id);
+    const emptyDraft = createEmptyAiProductDraft();
+    db.prepare(
+      `UPDATE ai_admin_sessions SET draft_json = ?, pending_action_json = 'null', updated_at = datetime('now') WHERE id = ?`
+    ).run(JSON.stringify(emptyDraft), sessionId);
+    db.prepare(`DELETE FROM ai_admin_messages WHERE session_id = ?`).run(sessionId);
+    db.prepare(
+      `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+    ).run(
+      sessionId,
+      'Conversation cleared. Ready for your next ZENZE garment — tell me what you are uploading or attach front and back pictures.'
+    );
+    const updated = db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+    res.json({ session: hydrateAiSessionState(updated) });
+  });
+
+  app.post('/api/admin/ai/draft', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(sessionRow.id);
+    const body = (req.body || {}) as {
+      draftUpdates?: Partial<AiProductDraft>;
+      regenerateViews?: boolean;
+      resetDraft?: boolean;
+    };
+
+    let draft = body.resetDraft
+      ? createEmptyAiProductDraft()
+      : normalizeDraft(JSON.parse(String(sessionRow.draft_json || '{}')));
+
+    if (body.draftUpdates && typeof body.draftUpdates === 'object') {
+      draft = normalizeDraft({ ...draft, ...body.draftUpdates });
+    }
+
+    if (body.regenerateViews || ((draft.frontImageUrl || draft.backImageUrl) && draft.generatedViews.length === 0)) {
+      draft.generatedViews = buildStudioViewsFromPhotos(
+        draft.frontImageUrl,
+        draft.backImageUrl,
+        draft.name || draft.dressType || 'ZENZE Garment'
+      );
+    }
+
+    db.prepare(`UPDATE ai_admin_sessions SET draft_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      JSON.stringify(draft),
+      sessionId
+    );
+    const updated = db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+    res.json({ session: hydrateAiSessionState(updated) });
+  });
+
+  const activePublishSessions = new Set<number>();
+  const activeOrderActionSessions = new Set<number>();
+
+  app.get('/api/admin/ai/models', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const overview = await getGeminiModelOverview();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not inspect Gemini models.' });
+    }
+  });
+
+  function buildTurnContextAndPersistImages(
+    sessionId: number,
+    currentState: AiAdminSessionState,
+    uploadedImages: string[]
+  ) {
+    const workingDraft: AiProductDraft = { ...currentState.draft };
+    for (const imgUrl of uploadedImages) {
+      if (!workingDraft.frontImageUrl) {
+        workingDraft.frontImageUrl = imgUrl;
+      } else if (!workingDraft.backImageUrl && imgUrl !== workingDraft.frontImageUrl) {
+        workingDraft.backImageUrl = imgUrl;
+      } else if (
+        imgUrl !== workingDraft.frontImageUrl &&
+        imgUrl !== workingDraft.backImageUrl &&
+        !workingDraft.extraImages.includes(imgUrl)
+      ) {
+        workingDraft.extraImages = [...workingDraft.extraImages, imgUrl];
+      }
+    }
+
+    if (uploadedImages.length > 0 && (workingDraft.frontImageUrl || workingDraft.backImageUrl)) {
+      workingDraft.generatedViews = buildStudioViewsFromPhotos(
+        workingDraft.frontImageUrl,
+        workingDraft.backImageUrl,
+        workingDraft.name || workingDraft.dressType || 'ZENZE Garment'
+      );
+      db.prepare(`UPDATE ai_admin_sessions SET draft_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        JSON.stringify(workingDraft),
+        sessionId
+      );
+    }
+
+    const categoriesRows = db
+      .prepare(`SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC`)
+      .all() as Array<Record<string, unknown>>;
+    const categories: Category[] = categoriesRows.map((c) => ({
+      id: Number(c.id),
+      name: String(c.name),
+      slug: String(c.slug),
+      description: String(c.description || ''),
+      parentSection: String(c.parent_section) as Category['parentSection'],
+      imageUrl: c.image_url ? String(c.image_url) : undefined,
+      displayOrder: Number(c.display_order || 0),
+      isActive: Boolean(c.is_active),
+    }));
+
+    const availableTasks = (
+      db.prepare(`SELECT * FROM tasks_and_games ORDER BY id DESC LIMIT 20`).all() as Array<Record<string, unknown>>
+    ).map(mapTaskGameRow);
+
+    const recentOrdersRaw = db
+      .prepare(
+        `SELECT id, order_number, customer_name, total_amount, order_pricing_type, payment_status, order_status
+         FROM orders ORDER BY id DESC LIMIT 20`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const recentOrders = recentOrdersRaw.map((o) => ({
+      id: Number(o.id),
+      orderNumber: String(o.order_number),
+      customerName: String(o.customer_name),
+      totalAmount: Number(o.total_amount),
+      orderPricingType: String(o.order_pricing_type || 'normal'),
+      paymentStatus: String(o.payment_status),
+      orderStatus: String(o.order_status),
+    }));
+
+    const gameAnalytics = computeGameAbandonmentAnalytics().games;
+    return { workingDraft, categories, availableTasks, recentOrders, gameAnalytics };
+  }
+
+  async function persistAssistantTurnResult(params: {
+    sessionId: number;
+    currentState: AiAdminSessionState;
+    workingDraft: AiProductDraft;
+    messageText: string;
+    uploadedImages: string[];
+    turn: {
+      reply: string;
+      draftUpdates: Partial<AiProductDraft>;
+      proposedTask: {
+        title: string;
+        kind: 'task' | 'game';
+        taskType: string;
+        description: string;
+        instructions: string;
+        question?: string;
+        options?: string[];
+        correctOptionIndex?: number;
+        scrambledWord?: string;
+        answer?: string;
+        hint?: string;
+        puzzlePrompt?: string;
+      } | null;
+      proposedOrderAction: AiPendingOrderAction | null;
+      proposedGameAction?: {
+        actionType: 'generate_batch' | 'adjust_difficulty' | 'toggle_type' | 'analytics_report';
+        coreType?: CoreChallengeType;
+        count?: number;
+        difficulty?: ChallengeDifficulty;
+        timeLimitSec?: number;
+        maxAttempts?: number;
+        maxMoves?: number;
+        enable?: boolean;
+        reason?: string;
+      } | null;
+    };
+  }): Promise<AiAdminSessionState> {
+    const mergedDraft = normalizeDraft({ ...params.workingDraft, ...params.turn.draftUpdates });
+
+    if (mergedDraft.frontImageUrl || mergedDraft.backImageUrl) {
+      mergedDraft.generatedViews = buildStudioViewsFromPhotos(
+        mergedDraft.frontImageUrl,
+        mergedDraft.backImageUrl,
+        mergedDraft.name || mergedDraft.dressType || 'ZENZE Garment'
+      );
+    }
+
+    let finalReply = params.turn.reply;
+    if (params.turn.proposedTask && params.turn.proposedTask.title) {
+      const pt = params.turn.proposedTask;
+      const safeTaskType = String(pt.taskType || 'fashion_intelligence');
+      const coreType = normalizeCoreChallengeType(safeTaskType);
+      const verMode =
+        coreType === 'social_share'
+          ? 'ai_vision'
+          : 'deterministic';
+      const cfg: TaskGameConfig = {
+        question: pt.question ? String(pt.question) : undefined,
+        options: Array.isArray(pt.options) ? pt.options.map((o) => String(o)) : undefined,
+        correctOptionIndex: typeof pt.correctOptionIndex === 'number' ? pt.correctOptionIndex : undefined,
+        scrambledWord: pt.scrambledWord ? String(pt.scrambledWord) : undefined,
+        answer: pt.answer ? String(pt.answer) : undefined,
+        hint: pt.hint ? String(pt.hint) : undefined,
+        puzzlePrompt: pt.puzzlePrompt ? String(pt.puzzlePrompt) : undefined,
+      };
+      const safeTitle = String(pt.title).trim();
+      const safeKind = pt.kind === 'task' ? 'task' : 'game';
+      const safeDesc = String(pt.description || safeTitle);
+      const safeInstr = String(pt.instructions || 'Complete this challenge to unlock your special offer.');
+      const existingRecentTask = db
+        .prepare(
+          `SELECT id FROM tasks_and_games
+           WHERE LOWER(title) = LOWER(?) AND task_type = ? AND created_at >= datetime('now', '-30 seconds')
+           ORDER BY id DESC LIMIT 1`
+        )
+        .get(safeTitle, safeTaskType) as { id: number } | undefined;
+
+      const createdTaskId = existingRecentTask
+        ? Number(existingRecentTask.id)
+        : Number(
+            db
+              .prepare(
+                `INSERT INTO tasks_and_games (
+                  title, kind, task_type, description, instructions, verification_mode, config_json, is_active
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+              )
+              .run(safeTitle, safeKind, safeTaskType, safeDesc, safeInstr, verMode, JSON.stringify(cfg)).lastInsertRowid
+          );
+      mergedDraft.attachTaskIds = Array.from(new Set([...mergedDraft.attachTaskIds, createdTaskId]));
+      finalReply = `${params.turn.reply}\n\n[${existingRecentTask ? 'Linked existing' : 'Created & linked'} challenge "${safeTitle}" (#${createdTaskId}) to this draft.]`;
+    }
+
+    if (params.turn.proposedGameAction) {
+      const act = params.turn.proposedGameAction;
+      if (act.actionType === 'generate_batch' && act.coreType) {
+        const count = Math.max(1, Math.min(25, Number(act.count || 5)));
+        const difficulty: ChallengeDifficulty =
+          act.difficulty === 'standard' || act.difficulty === 'expert' ? act.difficulty : 'advanced';
+        const batch = await generateAiChallengesBatch({
+          coreType: act.coreType,
+          count,
+          difficulty,
+        });
+        const ins = db.prepare(
+          `INSERT INTO tasks_and_games (
+            title, kind, task_type, description, instructions, verification_mode, config_json, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+        );
+        const insertedIds: number[] = [];
+        for (const ch of batch.challenges) {
+          const resIns = ins.run(
+            ch.title,
+            ch.kind,
+            ch.taskType,
+            ch.description,
+            ch.instructions,
+            ch.verificationMode,
+            JSON.stringify(ch.config)
+          );
+          insertedIds.push(Number(resIns.lastInsertRowid));
+        }
+        // Auto-link newly generated challenges to all special-price products so customers immediately get fresh variety
+        const prodRows = db
+          .prepare(`SELECT id FROM products WHERE task_completion_price IS NOT NULL AND task_completion_price > 0`)
+          .all() as Array<{ id: number }>;
+        const linkStmt = db.prepare(
+          `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, 0)`
+        );
+        for (const pr of prodRows) {
+          for (const tid of insertedIds) linkStmt.run(Number(pr.id), tid);
+        }
+        finalReply = `${finalReply}\n\n[Saved ${insertedIds.length} validated ${difficulty} ${act.coreType.replace(/_/g, ' ')} challenges to Tasks & Games Studio.]`;
+      } else if (act.actionType === 'adjust_difficulty' && act.coreType) {
+        const allRows = db.prepare(`SELECT * FROM tasks_and_games`).all() as Array<Record<string, unknown>>;
+        let updatedCount = 0;
+        for (const r of allRows) {
+          if (normalizeCoreChallengeType(String(r.task_type) as TaskGameType) !== act.coreType) continue;
+          let cfg: TaskGameConfig = {};
+          try {
+            cfg = JSON.parse(String(r.config_json || '{}')) as TaskGameConfig;
+          } catch {
+            cfg = {};
+          }
+          if (act.difficulty) cfg.difficulty = act.difficulty;
+          if (typeof act.timeLimitSec === 'number' && act.timeLimitSec >= 0) cfg.timeLimitSec = act.timeLimitSec;
+          if (typeof act.maxAttempts === 'number' && act.maxAttempts > 0) cfg.maxAttempts = act.maxAttempts;
+          if (typeof act.maxMoves === 'number' && act.maxMoves > 0) cfg.maxMoves = act.maxMoves;
+          db.prepare(`UPDATE tasks_and_games SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+            JSON.stringify(cfg),
+            Number(r.id)
+          );
+          updatedCount++;
+        }
+        finalReply = `${finalReply}\n\n[Updated difficulty/parameters across ${updatedCount} ${act.coreType.replace(/_/g, ' ')} challenge(s).]`;
+      } else if (act.actionType === 'toggle_type' && act.coreType) {
+        const activeFlag = act.enable ? 1 : 0;
+        const allRows = db.prepare(`SELECT id, task_type FROM tasks_and_games`).all() as Array<{
+          id: number;
+          task_type: string;
+        }>;
+        let toggled = 0;
+        for (const r of allRows) {
+          if (normalizeCoreChallengeType(r.task_type as TaskGameType) === act.coreType) {
+            db.prepare(`UPDATE tasks_and_games SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(
+              activeFlag,
+              Number(r.id)
+            );
+            toggled++;
+          }
+        }
+        finalReply = `${finalReply}\n\n[${activeFlag ? 'Enabled' : 'Disabled'} ${toggled} ${act.coreType.replace(/_/g, ' ')} challenge(s).]`;
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'user', ?, ?)`
+    ).run(params.sessionId, params.messageText || 'Uploaded garment images', JSON.stringify(params.uploadedImages));
+
+    db.prepare(
+      `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+    ).run(params.sessionId, finalReply);
+
+    db.prepare(
+      `UPDATE ai_admin_sessions
+       SET draft_json = ?,
+           pending_action_json = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      JSON.stringify(mergedDraft),
+      JSON.stringify(params.turn.proposedOrderAction || params.currentState.pendingOrderAction || null),
+      params.sessionId
+    );
+
+    const updatedRow = db
+      .prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`)
+      .get(params.sessionId) as Record<string, unknown>;
+    return hydrateAiSessionState(updatedRow);
+  }
+
+  app.post('/api/admin/ai/chat-stream', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(sessionRow.id);
+    const currentState = hydrateAiSessionState(sessionRow);
+
+    const body = (req.body || {}) as { message?: string; imageUrls?: string[] };
+    const messageText = String(body.message || '').trim();
+    const uploadedImages = Array.isArray(body.imageUrls)
+      ? body.imageUrls.map((u) => String(u || '').trim()).filter((u) => u && isSafeLocalImage(u))
+      : [];
+
+    if (!messageText && uploadedImages.length === 0) {
+      res.status(400).json({ error: 'Enter a message or attach at least one garment photo.' });
+      return;
+    }
+
+    const { workingDraft, categories, availableTasks, recentOrders, gameAnalytics } = buildTurnContextAndPersistImages(
+      sessionId,
+      currentState,
+      uploadedImages
+    );
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        abortController.abort();
+      }
+    });
+
+    try {
+      const turn = await streamAdminAssistantTurn(
+        {
+          userMessage: messageText,
+          uploadedImages,
+          currentDraft: workingDraft,
+          history: currentState.messages,
+          categories,
+          availableTasks,
+          recentOrders,
+          gameAnalytics,
+        },
+        {
+          signal: abortController.signal,
+          onMeta: (meta) => sendEvent('meta', meta),
+          onReset: () => sendEvent('reset', {}),
+          onDelta: (text) => sendEvent('delta', { text }),
+        }
+      );
+
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const updatedSession = await persistAssistantTurnResult({
+        sessionId,
+        currentState,
+        workingDraft,
+        messageText,
+        uploadedImages,
+        turn,
+      });
+
+      sendEvent('done', { session: updatedSession, metrics: turn.metrics });
+      res.end();
+    } catch (err) {
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const status = err instanceof GeminiConfigError ? err.status : 500;
+      const errorMsg = err instanceof Error ? err.message : 'AI Assistant error.';
+      sendEvent('error', { error: errorMsg, status });
+      res.end();
+    }
+  });
+
+  app.post('/api/admin/ai/chat', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(sessionRow.id);
+    const currentState = hydrateAiSessionState(sessionRow);
+
+    const body = (req.body || {}) as { message?: string; imageUrls?: string[] };
+    const messageText = String(body.message || '').trim();
+    const uploadedImages = Array.isArray(body.imageUrls)
+      ? body.imageUrls.map((u) => String(u || '').trim()).filter((u) => u && isSafeLocalImage(u))
+      : [];
+
+    if (!messageText && uploadedImages.length === 0) {
+      res.status(400).json({ error: 'Enter a message or attach at least one garment photo.' });
+      return;
+    }
+
+    const { workingDraft, categories, availableTasks, recentOrders, gameAnalytics } = buildTurnContextAndPersistImages(
+      sessionId,
+      currentState,
+      uploadedImages
+    );
+
+    try {
+      const turn = await runAdminAssistantTurn({
+        userMessage: messageText,
+        uploadedImages,
+        currentDraft: workingDraft,
+        history: currentState.messages,
+        categories,
+        availableTasks,
+        recentOrders,
+        gameAnalytics,
+      });
+
+      const session = await persistAssistantTurnResult({
+        sessionId,
+        currentState,
+        workingDraft,
+        messageText,
+        uploadedImages,
+        turn,
+      });
+      res.json({ session });
+    } catch (err) {
+      if (err instanceof GeminiConfigError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'AI Assistant error.' });
+    }
+  });
+
+  app.post('/api/admin/ai/confirm-action', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(sessionRow.id);
+    if (activeOrderActionSessions.has(sessionId)) {
+      res.status(409).json({ error: 'Order update is already in progress. Please wait a moment.' });
+      return;
+    }
+    activeOrderActionSessions.add(sessionId);
+    try {
+      const state = hydrateAiSessionState(sessionRow);
+      const body = (req.body || {}) as { confirm?: boolean };
+
+      if (!state.pendingOrderAction) {
+        res.status(400).json({ error: 'No pending order authorization action.' });
+        return;
+      }
+
+      const pending = state.pendingOrderAction;
+      if (!body.confirm) {
+        db.prepare(
+          `UPDATE ai_admin_sessions SET pending_action_json = 'null', updated_at = datetime('now') WHERE id = ?`
+        ).run(sessionId);
+        db.prepare(
+          `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+        ).run(sessionId, `Action cancelled. Order ${pending.orderNumber} was left unchanged.`);
+        const updated = db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+        res.json({ session: hydrateAiSessionState(updated) });
+        return;
+      }
+
+      // Execute explicit Admin-authorized status mutation atomically so retries cannot duplicate updates
+      const orderRow = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(pending.orderId) as Record<string, unknown> | undefined;
+      if (!orderRow) {
+        res.status(404).json({ error: 'Order no longer exists.' });
+        return;
+      }
+
+      const nextOrderStatus = pending.proposedOrderStatus || String(orderRow.order_status);
+      const nextPaymentStatus = pending.proposedPaymentStatus || String(orderRow.payment_status);
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(
+          `UPDATE orders
+           SET order_status = ?,
+               payment_status = ?,
+               delivered_at = CASE WHEN ? = 'Delivered' THEN COALESCE(delivered_at, datetime('now')) ELSE delivered_at END,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(nextOrderStatus, nextPaymentStatus, nextOrderStatus, pending.orderId);
+
+        const parcelRow = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(pending.orderId) as { id: number } | undefined;
+        if (parcelRow && ['Delivered', 'Shipped', 'Packed', 'Returned'].includes(nextOrderStatus)) {
+          const mappedParcel =
+            nextOrderStatus === 'Delivered'
+              ? 'Delivered'
+              : nextOrderStatus === 'Shipped'
+                ? 'Dispatched'
+                : nextOrderStatus === 'Packed'
+                  ? 'Packed'
+                  : 'Returned';
+          updateParcelStatus({
+            parcelId: Number(parcelRow.id),
+            status: mappedParcel,
+            note: `Authorized via Admin AI confirmation (${pending.reason})`,
+            actorEmail: req.user!.email,
+          });
+        }
+
+        logBusinessAudit({
+          entityType: 'order',
+          entityId: pending.orderNumber,
+          action: 'admin_ai_confirmed_update',
+          summary: `Admin confirmed update on ${pending.orderNumber}: status=${nextOrderStatus}, payment=${nextPaymentStatus}`,
+          before: { orderStatus: pending.currentOrderStatus, paymentStatus: pending.currentPaymentStatus },
+          after: { orderStatus: nextOrderStatus, paymentStatus: nextPaymentStatus },
+          actorEmail: req.user!.email,
+        });
+
+        db.prepare(
+          `UPDATE ai_admin_sessions SET pending_action_json = 'null', updated_at = datetime('now') WHERE id = ?`
+        ).run(sessionId);
+        db.prepare(
+          `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+        ).run(
+          sessionId,
+          `Authorized & saved: Order ${pending.orderNumber} updated (Order Status: ${nextOrderStatus}, Payment Status: ${nextPaymentStatus}).`
+        );
+        db.exec('COMMIT;');
+      } catch (txErr) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        res.status(500).json({ error: txErr instanceof Error ? txErr.message : 'Failed to update order.' });
+        return;
+      }
+
+      const updated = db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+      res.json({ session: hydrateAiSessionState(updated) });
+    } finally {
+      activeOrderActionSessions.delete(sessionId);
+    }
+  });
+
+  app.post('/api/admin/ai/publish-draft', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const sessionRow = getOrCreateAdminAiSession(req.user!.email);
+    const sessionId = Number(sessionRow.id);
+    if (activePublishSessions.has(sessionId)) {
+      res.status(409).json({ error: 'Publish is already in progress. Please wait a moment.' });
+      return;
+    }
+    activePublishSessions.add(sessionId);
+    try {
+      const state = hydrateAiSessionState(sessionRow);
+      const draft = normalizeDraft({ ...state.draft, ...((req.body as { draft?: Partial<AiProductDraft> })?.draft || {}) });
+      const pricingEval = evaluateSmartPricing(draft);
+
+      if (!draft.name.trim()) {
+        res.status(400).json({ error: 'Product name is required before publishing.' });
+        return;
+      }
+      if (!draft.normalPrice || draft.normalPrice <= 0) {
+        res.status(400).json({ error: 'A valid Normal Selling Price greater than ₹0 is required.' });
+        return;
+      }
+      if ((pricingEval.hasMismatch || pricingEval.hasLossRisk) && !draft.pricingMismatchConfirmed) {
+        res.status(400).json({
+          error:
+            'Smart Pricing Alert: Entered selling price differs from Cost + Profit target (or is below cost). Confirm the mismatch checkbox before publishing.',
+        });
+        return;
+      }
+
+      const collectionLabel = draft.department === 'Mens' ? 'ZENZE Menswear' : 'ZENZE Womenswear';
+      const recentDuplicate = db
+        .prepare(
+          `SELECT id, product_code FROM products
+           WHERE LOWER(name) = LOWER(?) AND collection_name = ? AND created_at >= datetime('now', '-20 seconds')
+           LIMIT 1`
+        )
+        .get(draft.name.trim(), collectionLabel) as { id: number; product_code: string } | undefined;
+      if (recentDuplicate) {
+        res.status(409).json({
+          error: `Product "${draft.name.trim()}" (${recentDuplicate.product_code}) was just published. Check the Products tab before publishing again.`,
+        });
+        return;
+      }
+
+    // Resolve category matching department if not explicitly selected
+    let resolvedCategoryId = draft.categoryId;
+    if (!resolvedCategoryId) {
+      const targetParent = draft.department === 'Mens' ? 'Mens' : 'Womens';
+      const catRow = db
+        .prepare(`SELECT id FROM categories WHERE parent_section = ? AND is_active = 1 ORDER BY id ASC LIMIT 1`)
+        .get(targetParent) as { id: number } | undefined;
+      if (catRow) {
+        resolvedCategoryId = Number(catRow.id);
+      } else {
+        const anyCat = db.prepare(`SELECT id FROM categories ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+        resolvedCategoryId = anyCat ? Number(anyCat.id) : 1;
+      }
+    }
+
+    const slug = `${slugify(draft.name)}-${crypto.randomBytes(2).toString('hex')}`;
+    const productCode = generateUniqueProductCode();
+    const supplierInfo = resolveOrCreateSupplierForProduct({
+      supplierId: null,
+      supplierName: draft.supplierName,
+      supplierContact: draft.supplierContact,
+    });
+
+    const studioViews =
+      draft.generatedViews.length > 0
+        ? draft.generatedViews
+        : buildStudioViewsFromPhotos(draft.frontImageUrl, draft.backImageUrl, draft.name);
+
+    const styleTags = Array.from(
+      new Set([
+        ...draft.styleTags,
+        ...(draft.dressType ? [draft.dressType] : []),
+        ...(draft.categorySuggestion ? [draft.categorySuggestion] : []),
+      ])
+    ).filter(Boolean);
+
+    const taxCfg = getTaxRegistrationConfig();
+    const effectiveGstRate =
+      taxCfg.isGstRegistered && taxCfg.enableTaxCalculation ? taxCfg.defaultGstRate : 0;
+    const computedCost = computeProductCostSummary({
+      dressCost:
+        draft.wholesaleCost !== null && draft.wholesaleCost !== undefined
+          ? Number(draft.wholesaleCost)
+          : 150,
+      deliveryExpense:
+        draft.deliveryCharge !== null && draft.deliveryCharge !== undefined
+          ? Number(draft.deliveryCharge)
+          : 50,
+      packagingExpense:
+        draft.packagingCharge !== null && draft.packagingCharge !== undefined
+          ? Number(draft.packagingCharge)
+          : 50,
+      otherExpenses:
+        draft.otherCharges !== null && draft.otherCharges !== undefined ? Number(draft.otherCharges) : 0,
+      companyCommission:
+        draft.companyProfit !== null && draft.companyProfit !== undefined
+          ? Number(draft.companyProfit)
+          : 50,
+      gstRate: effectiveGstRate,
+      gstMode: taxCfg.taxMode,
+      sellingPrice: Number(draft.normalPrice),
+      taskCompletionPrice:
+        draft.taskCompletionPrice !== null && draft.taskCompletionPrice !== undefined
+          ? draft.taskCompletionPrice > 0
+            ? Number(draft.taskCompletionPrice)
+            : null
+          : 350,
+    });
+
+    db.exec('BEGIN IMMEDIATE;');
+    let productId = 0;
+    try {
+      const prodIns = db
+        .prepare(
+          `INSERT INTO products (
+            slug, product_code, supplier_id, supplier_name, supplier_contact,
+            name, product_type, category_id, collection_name, description,
+            dress_type, seo_title, search_keywords, product_tags_json, product_highlights_json, product_caption,
+            generated_views_json, task_completion_price,
+            is_published, is_trending, is_new_arrival, is_best_seller, style_tags_json, estimated_stitching_days,
+            approval_status, approved_by, approved_at,
+            fabric_name, fabric_composition, fabric_quality, dress_material,
+            neck_design, sleeve_type, fit_type, pattern,
+            country_of_origin, preparation_or_stitching_time, return_policy, advance_percentage
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?, 'approved', ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, 'India', ?, ?, 30)`
+        )
+        .run(
+          slug,
+          productCode,
+          supplierInfo.supplierId,
+          supplierInfo.supplierName,
+          supplierInfo.supplierContact,
+          draft.name.trim(),
+          draft.productType,
+          resolvedCategoryId,
+          draft.department === 'Mens' ? 'ZENZE Menswear' : 'ZENZE Womenswear',
+          draft.description.trim() || `${draft.name} crafted with ${draft.fabricName || 'atelier fabric'}.`,
+          draft.dressType.trim(),
+          draft.seoTitle.trim() || `${draft.name} | ZENZE`,
+          draft.searchKeywords.trim(),
+          JSON.stringify(draft.productTags),
+          JSON.stringify(draft.productHighlights),
+          draft.productCaption.trim(),
+          JSON.stringify(studioViews),
+          computedCost.taskCompletionPrice,
+          draft.isPublished === false ? 0 : 1,
+          JSON.stringify(styleTags),
+          draft.productType === 'custom_stitching' ? 10 : 3,
+          req.user!.email,
+          draft.fabricName.trim() || 'Cotton Blend',
+          draft.fabricComposition.trim(),
+          draft.fabricQuality.trim() || 'ZENZE Verified Quality',
+          draft.fabricName.trim() || 'Cotton Blend',
+          draft.neckDesign.trim(),
+          draft.sleeveType.trim(),
+          draft.fitType.trim() || 'Modern Tailored Fit',
+          draft.pattern.trim() || 'Solid / Minimalist',
+          draft.productType === 'custom_stitching' ? '7–10 business days custom stitching' : 'Ships within 48 hours',
+          'Standard ZENZE return policy applies.'
+        );
+      productId = Number(prodIns.lastInsertRowid);
+
+      // Zero extra checkout fees so customer payable price stays exact
+      db.prepare(
+        `INSERT INTO product_pricing (
+          product_id, dress_cost, fabric_cost, stitching_cost, design_cost, embroidery_cost, customization_cost,
+          additional_material_cost, packaging_expense, delivery_expense, other_expenses, company_commission,
+          gst_rate, gst_mode, gst_amount, selling_price, discount_type, discount_value, tax_type, tax_value,
+          override_packaging_charge, override_delivery_charge, override_convenience_charge, override_urgent_stitching_charge
+        ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'none', 0, ?, ?, 0, 0, 0, 0)`
+      ).run(
+        productId,
+        computedCost.dressCost,
+        computedCost.packagingExpense,
+        computedCost.deliveryExpense,
+        computedCost.otherExpenses,
+        computedCost.companyCommission,
+        computedCost.gstRate,
+        computedCost.gstMode,
+        computedCost.gstAmount,
+        computedCost.sellingPrice,
+        effectiveGstRate > 0 ? 'percent' : 'global',
+        effectiveGstRate
+      );
+
+      const allImages = Array.from(
+        new Set([draft.frontImageUrl, draft.backImageUrl, ...draft.extraImages].filter((u) => u && isSafeLocalImage(u)))
+      );
+      const fallbackImg = '/src/assets/images/dress_ivory_bandhgala_1796290088754.jpg';
+      const prodImages = allImages.length > 0 ? allImages : [fallbackImg];
+
+      prodImages.forEach((url, idx) => {
+        db.prepare(
+          `INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary) VALUES (?, ?, ?, ?, ?)`
+        ).run(productId, url, draft.name, idx, idx === 0 ? 1 : 0);
+      });
+
+      const colors =
+        draft.colors.length > 0 ? draft.colors : [{ name: 'Signature Black', hex: '#141413' }];
+      const sizes = draft.availableSizes.length > 0 ? draft.availableSizes : ['S', 'M', 'L', 'XL'];
+      const stockQty = Math.max(0, Number(draft.stockPerSize ?? 10) || 10);
+
+      colors.forEach((col, cIdx) => {
+        const vIns = db
+          .prepare(
+            `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, sort_order) VALUES (?, ?, ?, 0, 1, ?)`
+          )
+          .run(productId, col.name, col.hex || '#141413', cIdx);
+        const variantId = Number(vIns.lastInsertRowid);
+        prodImages.forEach((url, iIdx) => {
+          db.prepare(
+            `INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`
+          ).run(variantId, url, iIdx, iIdx === 0 ? 1 : 0);
+        });
+        sizes.forEach((sz) => {
+          db.prepare(
+            `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+          ).run(productId, variantId, sz, stockQty, `ZK-${productId}-${variantId}-${sz}`);
+        });
+      });
+
+      // Attach linked tasks if provided, otherwise attach active flagship ZENZE STYLE CHALLENGE items when special price is configured
+      if (draft.attachTaskIds.length > 0) {
+        draft.attachTaskIds.forEach((taskId, tIdx) => {
+          const exists = db.prepare(`SELECT id FROM tasks_and_games WHERE id = ?`).get(taskId);
+          if (exists) {
+            db.prepare(
+              `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+            ).run(productId, taskId, tIdx);
+          }
+        });
+      } else if (computedCost.taskCompletionPrice !== null) {
+        const activeFlagships = db
+          .prepare(`SELECT id FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+          .all() as Array<{ id: number }>;
+        activeFlagships.forEach((t, tIdx) => {
+          db.prepare(
+            `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+          ).run(productId, Number(t.id), tIdx);
+        });
+      }
+
+      logBusinessAudit({
+        entityType: 'product',
+        entityId: productCode,
+        action: 'ai_publish',
+        summary: `Published product "${draft.name}" (${productCode}) via AI Assistant at ₹${draft.normalPrice}.`,
+        after: { productId, productCode, normalPrice: draft.normalPrice, taskCompletionPrice: draft.taskCompletionPrice },
+        actorEmail: req.user!.email,
+      });
+
+      // Reset draft cleanly for next upload while keeping chat record
+      db.prepare(
+        `UPDATE ai_admin_sessions SET draft_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(JSON.stringify(createEmptyAiProductDraft()), sessionId);
+
+      db.prepare(
+        `INSERT INTO ai_admin_messages (session_id, role, content, image_urls_json) VALUES (?, 'assistant', ?, '[]')`
+      ).run(
+        sessionId,
+        `Published "${draft.name}" (${productCode}) to the ${draft.department === 'Mens' ? 'Boys / Men' : 'Girls / Women'} catalog at ₹${draft.normalPrice}${
+          draft.taskCompletionPrice ? ` (Special Task Price: ₹${draft.taskCompletionPrice})` : ''
+        }. Ready for your next garment whenever you are!`
+      );
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish AI product draft.' });
+      return;
+    }
+
+      const createdRow = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
+      const updatedSessionRow = db.prepare(`SELECT * FROM ai_admin_sessions WHERE id = ?`).get(sessionId) as Record<string, unknown>;
+      res.status(201).json({
+        product: hydrateProduct(createdRow, true),
+        session: hydrateAiSessionState(updatedSessionRow),
+      });
+    } finally {
+      activePublishSessions.delete(sessionId);
+    }
+  });
+
+  // ==================== ADMIN TASKS & GAMES CRUD + REVIEWS ====================
+
+  app.get('/api/admin/tasks-games', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const rows = db.prepare(`SELECT * FROM tasks_and_games ORDER BY id DESC`).all() as Array<Record<string, unknown>>;
+    res.json({ tasks: rows.map(mapTaskGameRow) });
+  });
+
+  app.get('/api/admin/game-analytics', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(computeGameAbandonmentAnalytics());
+  });
+
+  app.post('/api/admin/tasks-games/ai-generate', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as {
+      coreType?: CoreChallengeType;
+      count?: number;
+      difficulty?: ChallengeDifficulty;
+      theme?: string;
+      saveImmediately?: boolean;
+    };
+    const coreType = normalizeCoreChallengeType(body.coreType || 'word_intelligence');
+    const count = Math.max(1, Math.min(25, Number(body.count || 3)));
+    const difficulty: ChallengeDifficulty =
+      body.difficulty === 'standard' || body.difficulty === 'expert' ? body.difficulty : 'advanced';
+
+    const result = await generateAiChallengesBatch({
+      coreType,
+      count,
+      difficulty,
+      theme: body.theme ? String(body.theme).trim() : undefined,
+    });
+
+    const createdTasks: TaskGameRecord[] = [];
+    if (body.saveImmediately) {
+      const ins = db.prepare(
+        `INSERT INTO tasks_and_games (
+          title, kind, task_type, description, instructions, verification_mode, config_json, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+      );
+      const prodRows = db
+        .prepare(`SELECT id FROM products WHERE task_completion_price IS NOT NULL AND task_completion_price > 0`)
+        .all() as Array<{ id: number }>;
+      const linkStmt = db.prepare(
+        `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, 0)`
+      );
+      for (const c of result.challenges) {
+        const resIns = ins.run(
+          c.title,
+          c.kind,
+          c.taskType,
+          c.description,
+          c.instructions,
+          c.verificationMode,
+          JSON.stringify(c.config)
+        );
+        const newId = Number(resIns.lastInsertRowid);
+        for (const pr of prodRows) linkStmt.run(Number(pr.id), newId);
+        const row = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ?`).get(newId) as Record<string, unknown>;
+        createdTasks.push(mapTaskGameRow(row));
+      }
+    }
+
+    res.json({
+      candidates: result.challenges,
+      createdTasks,
+      usedAi: result.usedAi,
+      note: result.note,
+    });
+  });
+
+  app.post('/api/admin/tasks-games', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const title = String(b.title || '').trim();
+    const taskType = String(b.taskType || 'fashion_intelligence') as TaskGameType;
+    if (!title) {
+      res.status(400).json({ error: 'Task/game title is required.' });
+      return;
+    }
+    const coreType = normalizeCoreChallengeType(taskType);
+    const kind = b.kind === 'task' ? 'task' : b.kind === 'game' ? 'game' : ['social_share', 'style_opinion', 'referral_challenge'].includes(coreType) ? 'task' : 'game';
+    const verificationMode =
+      b.verificationMode && ['deterministic', 'ai_vision', 'admin_review'].includes(String(b.verificationMode))
+        ? String(b.verificationMode)
+        : coreType === 'social_share'
+          ? 'ai_vision'
+          : 'deterministic';
+
+    const config = (b.config && typeof b.config === 'object' ? b.config : {}) as TaskGameConfig;
+    const expiresAt = b.expiresAt ? String(b.expiresAt).trim() || null : null;
+
+    const info = db
+      .prepare(
+        `INSERT INTO tasks_and_games (
+          title, kind, task_type, description, instructions, verification_mode, config_json, is_active, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        title,
+        kind,
+        taskType,
+        String(b.description || ''),
+        String(b.instructions || ''),
+        verificationMode,
+        JSON.stringify(config),
+        b.isActive === false ? 0 : 1,
+        expiresAt
+      );
+    const createdId = Number(info.lastInsertRowid);
+
+    if (Array.isArray(b.assignedProductIds)) {
+      const insLink = db.prepare(
+        `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, 0)`
+      );
+      for (const pid of b.assignedProductIds) {
+        if (Number(pid) > 0) insLink.run(Number(pid), createdId);
+      }
+    }
+
+    const row = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ?`).get(createdId) as Record<string, unknown>;
+    res.status(201).json({ task: mapTaskGameRow(row) });
+  });
+
+  app.put('/api/admin/tasks-games/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Task/game not found.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const taskType = String(b.taskType ?? existing.task_type);
+    const verificationMode =
+      b.verificationMode && ['deterministic', 'ai_vision', 'admin_review'].includes(String(b.verificationMode))
+        ? String(b.verificationMode)
+        : String(existing.verification_mode);
+
+    const nextConfigJson =
+      b.config && typeof b.config === 'object' ? JSON.stringify(b.config) : String(existing.config_json || '{}');
+
+    db.prepare(
+      `UPDATE tasks_and_games
+       SET title = ?, kind = ?, task_type = ?, description = ?, instructions = ?, verification_mode = ?,
+           config_json = ?, is_active = ?, expires_at = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      b.title !== undefined ? String(b.title).trim() || String(existing.title) : String(existing.title),
+      b.kind === 'task' ? 'task' : b.kind === 'game' ? 'game' : String(existing.kind),
+      taskType,
+      b.description !== undefined ? String(b.description) : String(existing.description),
+      b.instructions !== undefined ? String(b.instructions) : String(existing.instructions),
+      verificationMode,
+      nextConfigJson,
+      b.isActive !== undefined ? (b.isActive ? 1 : 0) : Number(existing.is_active),
+      b.expiresAt !== undefined ? (b.expiresAt ? String(b.expiresAt) : null) : existing.expires_at,
+      id
+    );
+
+    if (Array.isArray(b.assignedProductIds)) {
+      db.prepare(`DELETE FROM product_tasks WHERE task_id = ?`).run(id);
+      const insLink = db.prepare(
+        `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, 0)`
+      );
+      for (const pid of b.assignedProductIds) {
+        if (Number(pid) > 0) insLink.run(Number(pid), id);
+      }
+    }
+
+    const row = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ?`).get(id) as Record<string, unknown>;
+    res.json({ task: mapTaskGameRow(row) });
+  });
+
+  app.delete('/api/admin/tasks-games/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    db.prepare(`DELETE FROM tasks_and_games WHERE id = ?`).run(Number(req.params.id));
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/admin/products/:id/tasks', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const b = (req.body || {}) as { taskIds?: number[]; taskCompletionPrice?: number | null };
+    if (b.taskCompletionPrice !== undefined) {
+      const priceVal =
+        b.taskCompletionPrice !== null && Number(b.taskCompletionPrice) > 0 ? Number(b.taskCompletionPrice) : null;
+      db.prepare(`UPDATE products SET task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        priceVal,
+        productId
+      );
+    }
+    if (Array.isArray(b.taskIds)) {
+      db.prepare(`DELETE FROM product_tasks WHERE product_id = ?`).run(productId);
+      const ins = db.prepare(
+        `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+      );
+      b.taskIds.forEach((tid, idx) => {
+        if (Number(tid) > 0) ins.run(productId, Number(tid), idx);
+      });
+    }
+    const updatedProd = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
+    res.json({ product: hydrateProduct(updatedProd, true) });
+  });
+
+  app.get('/api/admin/task-submissions', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT s.*, p.name AS product_name, tg.title AS task_title, tg.task_type AS task_type,
+                u.email AS customer_email, u.name AS customer_name
+         FROM customer_task_submissions s
+         JOIN products p ON p.id = s.product_id
+         JOIN tasks_and_games tg ON tg.id = s.task_id
+         LEFT JOIN users u ON u.id = s.user_id
+         ORDER BY CASE WHEN s.status = 'Admin Review' THEN 0 ELSE 1 END, s.updated_at DESC
+         LIMIT 150`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const submissions: AdminTaskSubmissionRecord[] = rows.map((r) => ({
+      id: Number(r.id),
+      sessionKey: String(r.session_key),
+      productId: Number(r.product_id),
+      productName: String(r.product_name),
+      taskId: Number(r.task_id),
+      taskTitle: String(r.task_title),
+      taskType: String(r.task_type) as TaskGameType,
+      userId: r.user_id ? Number(r.user_id) : null,
+      customerEmail: String(r.customer_email || 'Guest Visitor'),
+      customerName: String(r.customer_name || 'Customer'),
+      status: String(r.status) as TaskSubmissionStatus,
+      submittedAnswer: String(r.submitted_answer || ''),
+      proofImageUrl: String(r.proof_image_url || ''),
+      aiVerdictJson: String(r.ai_verdict_json || '{}'),
+      aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : null,
+      aiVerificationNotes: String(r.ai_verification_notes || ''),
+      adminReviewNotes: String(r.admin_review_notes || ''),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+
+    res.json({ submissions });
+  });
+
+  app.post('/api/admin/task-submissions/:id/review', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const sub = db.prepare(`SELECT * FROM customer_task_submissions WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'Submission not found.' });
+      return;
+    }
+    const body = (req.body || {}) as { status?: string; notes?: string };
+    const nextStatus = body.status === 'Rejected' ? 'Rejected' : 'Approved';
+    const notes = String(body.notes || '').trim();
+
+    db.prepare(
+      `UPDATE customer_task_submissions
+       SET status = ?, admin_review_notes = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextStatus, notes, id);
+
+    // Recompute unlock status for this customer session
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(sub.product_id)) as
+      | Record<string, unknown>
+      | undefined;
+    if (prod) {
+      buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey: String(sub.session_key),
+        userId: sub.user_id ? Number(sub.user_id) : null,
+      });
+    }
+
+    res.json({ updated: true, status: nextStatus });
+  });
+
+  // ==================== CUSTOMER TASKS, GAMES & SPECIAL UNLOCK ====================
+
+  app.get('/api/products/:slug/tasks', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const prod = db
+      .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
+      .get(String(req.params.slug || '')) as Record<string, unknown> | undefined;
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const headerKey = req.headers['x-zenze-task-session'];
+    const sessionKey =
+      (typeof req.query.sessionKey === 'string' && req.query.sessionKey.trim()) ||
+      (typeof headerKey === 'string' && headerKey.trim()) ||
+      `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+
+    const session = buildCustomerTaskSessionResponse({
+      productRow: prod,
+      sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ session });
+  });
+
+  app.post('/api/products/:slug/tasks/:taskId/start', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const prod = db
+      .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
+      .get(String(req.params.slug || '')) as Record<string, unknown> | undefined;
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const taskId = Number(req.params.taskId);
+    const body = (req.body || {}) as { sessionKey?: string };
+    const sessionKey = String(body.sessionKey || req.headers['x-zenze-task-session'] || '').trim();
+    if (!sessionKey) {
+      res.status(400).json({ error: 'Task sessionKey is required.' });
+      return;
+    }
+    const productId = Number(prod.id);
+
+    db.prepare(
+      `INSERT INTO customer_task_submissions (session_key, product_id, task_id, user_id, status)
+       VALUES (?, ?, ?, ?, 'In Progress')
+       ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+         status = CASE WHEN customer_task_submissions.status IN ('Not Started', 'Rejected') THEN 'In Progress' ELSE customer_task_submissions.status END,
+         user_id = COALESCE(customer_task_submissions.user_id, excluded.user_id),
+         updated_at = datetime('now')`
+    ).run(sessionKey, productId, taskId, req.user?.id ?? null);
+
+    // Build session first to guarantee instance row exists, then stamp started_at
+    buildCustomerTaskSessionResponse({
+      productRow: prod,
+      sessionKey,
+      userId: req.user?.id ?? null,
+    });
+
+    db.prepare(
+      `UPDATE session_challenge_instances
+       SET started_at = COALESCE(started_at, datetime('now')),
+           updated_at = datetime('now')
+       WHERE session_key = ? AND product_id = ? AND task_id = ?`
+    ).run(sessionKey, productId, taskId);
+
+    const session = buildCustomerTaskSessionResponse({
+      productRow: prod,
+      sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ session });
+  });
+
+  app.post('/api/products/:slug/tasks/:taskId/action', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const prod = db
+      .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
+      .get(String(req.params.slug || '')) as Record<string, unknown> | undefined;
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const taskId = Number(req.params.taskId);
+    const taskRow = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ? AND is_active = 1`).get(taskId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!taskRow) {
+      res.status(404).json({ error: 'Challenge is no longer active.' });
+      return;
+    }
+    const task = mapTaskGameRow(taskRow);
+    const body = (req.body || {}) as {
+      sessionKey?: string;
+      action?: 'flip' | 'pick_round' | 'hint' | 'reset_challenge';
+      index?: number;
+      chosenIndex?: number;
+    };
+    const sessionKey = String(body.sessionKey || req.headers['x-zenze-task-session'] || '').trim();
+    if (!sessionKey) {
+      res.status(400).json({ error: 'Task sessionKey is required.' });
+      return;
+    }
+
+    const productId = Number(prod.id);
+    if (body.action === 'reset_challenge') {
+      db.prepare(`DELETE FROM session_challenge_instances WHERE session_key = ? AND product_id = ? AND task_id = ?`).run(
+        sessionKey,
+        productId,
+        taskId
+      );
+      db.prepare(
+        `INSERT INTO customer_task_submissions (session_key, product_id, task_id, user_id, status, ai_verification_notes)
+         VALUES (?, ?, ?, ?, 'In Progress', '')
+         ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+           status = CASE WHEN customer_task_submissions.status = 'Approved' THEN 'Approved' ELSE 'In Progress' END,
+           ai_verification_notes = CASE WHEN customer_task_submissions.status = 'Approved' THEN customer_task_submissions.ai_verification_notes ELSE '' END,
+           updated_at = datetime('now')`
+      ).run(sessionKey, productId, taskId, req.user?.id ?? null);
+      const session = buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey,
+        userId: req.user?.id ?? null,
+      });
+      res.json({ reset: true, session });
+      return;
+    }
+
+    // Ensure instance exists
+    buildCustomerTaskSessionResponse({
+      productRow: prod,
+      sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    const inst = db
+      .prepare(`SELECT * FROM session_challenge_instances WHERE session_key = ? AND product_id = ? AND task_id = ?`)
+      .get(sessionKey, productId, taskId) as Record<string, unknown> | undefined;
+    if (!inst) {
+      res.status(404).json({ error: 'Challenge session could not be initialized.' });
+      return;
+    }
+
+    const coreType = normalizeCoreChallengeType(task.taskType);
+    const sol = JSON.parse(String(inst.solution_json || '{}')) as Record<string, unknown>;
+    const pub = JSON.parse(String(inst.public_config_json || '{}')) as Record<string, unknown>;
+    const runtime = JSON.parse(String(inst.runtime_state_json || '{}')) as Record<string, unknown>;
+
+    if (body.action === 'hint') {
+      const revealed = Array.isArray(pub.hintsRevealed) ? (pub.hintsRevealed as string[]) : [];
+      if (coreType === 'word_intelligence') {
+        if (revealed.length === 0 && sol.hint) {
+          revealed.push(String(sol.hint));
+        } else if (revealed.length === 1 && sol.firstLastHint) {
+          revealed.push(String(sol.firstLastHint));
+        }
+      } else if (task.config.hint && revealed.length === 0) {
+        revealed.push(String(task.config.hint));
+      }
+      pub.hintsRevealed = revealed;
+      db.prepare(
+        `UPDATE session_challenge_instances SET public_config_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(JSON.stringify(pub), Number(inst.id));
+      const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+      res.json({ hintsRevealed: revealed, session });
+      return;
+    }
+
+    if (body.action === 'flip' && coreType === 'memory_intelligence') {
+      const idx = Number(body.index);
+      const deck = Array.isArray(sol.deck)
+        ? (sol.deck as Array<{
+            index: number;
+            pairId: string;
+            label: string;
+            subtitle: string;
+            imageUrl: string;
+            toneHex: string;
+          }>)
+        : [];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= deck.length) {
+        res.status(400).json({ error: 'Invalid card index.' });
+        return;
+      }
+      const maxMoves = Number(sol.maxMoves || 56);
+      const matchedIndices = Array.isArray(runtime.matchedIndices) ? (runtime.matchedIndices as number[]) : [];
+      const matchedPairIds = Array.isArray(runtime.matchedPairIds) ? (runtime.matchedPairIds as string[]) : [];
+      const openIndices = Array.isArray(runtime.openIndices) ? (runtime.openIndices as number[]) : [];
+      let movesUsed = Number(runtime.movesUsed || 0);
+
+      if (matchedIndices.includes(idx) || openIndices.includes(idx)) {
+        res.status(400).json({ error: 'Select an unmatched hidden card.' });
+        return;
+      }
+
+      if (movesUsed >= maxMoves && matchedPairIds.length < 18) {
+        res.status(400).json({ error: 'Move allowance exhausted. Resetting gives a fresh matrix.' });
+        return;
+      }
+
+      const card = deck[idx];
+      if (openIndices.length === 0) {
+        runtime.openIndices = [idx];
+        db.prepare(
+          `UPDATE session_challenge_instances SET runtime_state_json = ?, started_at = COALESCE(started_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
+        ).run(JSON.stringify(runtime), Number(inst.id));
+        res.json({
+          phase: 'first',
+          card,
+          movesUsed,
+          maxMoves,
+          matchedPairs: matchedPairIds.length,
+          isMatch: false,
+          gameWon: false,
+          gameOver: false,
+        });
+        return;
+      }
+
+      // Second card flipped
+      const firstIdx = openIndices[0];
+      const firstCard = deck[firstIdx];
+      movesUsed += 1;
+      const isMatch = Boolean(firstCard && firstCard.pairId === card.pairId);
+      if (isMatch) {
+        matchedIndices.push(firstIdx, idx);
+        if (!matchedPairIds.includes(card.pairId)) matchedPairIds.push(card.pairId);
+      }
+
+      const gameWon = matchedPairIds.length >= 18;
+      const gameOver = !gameWon && movesUsed >= maxMoves;
+
+      runtime.openIndices = [];
+      runtime.movesUsed = movesUsed;
+      runtime.matchedIndices = matchedIndices;
+      runtime.matchedPairIds = matchedPairIds;
+
+      db.prepare(
+        `UPDATE session_challenge_instances
+         SET runtime_state_json = ?,
+             completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, datetime('now')) ELSE completed_at END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(JSON.stringify(runtime), gameWon ? 1 : 0, Number(inst.id));
+
+      if (gameWon) {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'Approved', ?, ?)
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = 'Approved',
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(
+          sessionKey,
+          productId,
+          taskId,
+          req.user?.id ?? null,
+          `18/18 pairs in ${movesUsed} moves`,
+          `Memory matrix solved in ${movesUsed} moves.`
+        );
+      } else if (gameOver) {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'Rejected', ?, ?)
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = 'Rejected',
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(
+          sessionKey,
+          productId,
+          taskId,
+          req.user?.id ?? null,
+          `${matchedPairIds.length}/18 pairs in ${movesUsed} moves`,
+          `Move limit reached (${movesUsed}/${maxMoves}). Reset board to try a fresh arrangement.`
+        );
+      }
+
+      const session =
+        gameWon || gameOver
+          ? buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null })
+          : undefined;
+
+      res.json({
+        phase: 'second',
+        firstIndex: firstIdx,
+        card,
+        movesUsed,
+        maxMoves,
+        matchedPairs: matchedPairIds.length,
+        isMatch,
+        gameWon,
+        gameOver,
+        session,
+      });
+      return;
+    }
+
+    if (body.action === 'pick_round' && coreType === 'colour_precision') {
+      const rounds = Array.isArray(sol.rounds)
+        ? (sol.rounds as Array<{
+            roundNumber: number;
+            targetHex: string;
+            targetDescriptor: string;
+            correctIndex: number;
+            swatches: unknown[];
+          }>)
+        : [];
+      const currRound = Math.max(1, Number(runtime.currentRound || 1));
+      const activeRound = rounds[currRound - 1];
+      if (!activeRound) {
+        res.status(400).json({ error: 'Colour calibration session already finished.' });
+        return;
+      }
+
+      const chosenIndex = Number(body.chosenIndex);
+      if (!Number.isInteger(chosenIndex) || chosenIndex < 0 || chosenIndex >= activeRound.swatches.length) {
+        res.status(400).json({ error: 'Select one calibration swatch.' });
+        return;
+      }
+
+      const timeLimitSec = Number(inst.time_limit_sec || 0);
+      if (timeLimitSec > 0 && inst.started_at) {
+        const startedMs = Date.parse(String(inst.started_at) + (String(inst.started_at).endsWith('Z') ? '' : 'Z'));
+        if (Number.isFinite(startedMs) && (Date.now() - startedMs) / 1000 > timeLimitSec + 8) {
+          db.prepare(
+            `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Time limit exceeded. Reset to calibrate a fresh palette.', updated_at = datetime('now')
+             WHERE session_key = ? AND product_id = ? AND task_id = ?`
+          ).run(sessionKey, productId, taskId);
+          const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+          res.json({ correct: false, timedOut: true, attemptsRemaining: 0, completedAll: false, session });
+          return;
+        }
+      }
+
+      const isCorrect = chosenIndex === activeRound.correctIndex;
+      let attemptsUsed = Number(inst.attempts_used || 0);
+      const maxAttempts = Number(inst.max_attempts || 3);
+
+      if (!isCorrect) {
+        attemptsUsed += 1;
+        const exhausted = attemptsUsed >= maxAttempts;
+        db.prepare(`UPDATE session_challenge_instances SET attempts_used = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          attemptsUsed,
+          Number(inst.id)
+        );
+        if (exhausted) {
+          db.prepare(
+            `INSERT INTO customer_task_submissions (
+              session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+            ) VALUES (?, ?, ?, ?, 'Rejected', ?, ?)
+            ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+              status = 'Rejected',
+              ai_verification_notes = excluded.ai_verification_notes,
+              updated_at = datetime('now')`
+          ).run(
+            sessionKey,
+            productId,
+            taskId,
+            req.user?.id ?? null,
+            `Round ${currRound}/${rounds.length}`,
+            'Calibration attempt allowance reached. Reset to generate a new colour sequence.'
+          );
+        }
+        const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+        res.json({
+          correct: false,
+          exhausted,
+          attemptsUsed,
+          attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+          completedAll: false,
+          session,
+        });
+        return;
+      }
+
+      // Matched current round
+      const completedAll = currRound >= rounds.length;
+      runtime.currentRound = completedAll ? currRound : currRound + 1;
+      db.prepare(
+        `UPDATE session_challenge_instances
+         SET runtime_state_json = ?,
+             completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, datetime('now')) ELSE completed_at END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(JSON.stringify(runtime), completedAll ? 1 : 0, Number(inst.id));
+
+      if (completedAll) {
+        db.prepare(
+          `INSERT INTO customer_task_submissions (
+            session_key, product_id, task_id, user_id, status, submitted_answer, ai_verification_notes
+          ) VALUES (?, ?, ?, ?, 'Approved', ?, ?)
+          ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+            status = 'Approved',
+            submitted_answer = excluded.submitted_answer,
+            ai_verification_notes = excluded.ai_verification_notes,
+            updated_at = datetime('now')`
+        ).run(
+          sessionKey,
+          productId,
+          taskId,
+          req.user?.id ?? null,
+          `${rounds.length}/${rounds.length} rounds calibrated`,
+          'All colour precision rounds matched.'
+        );
+      }
+
+      const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+      res.json({
+        correct: true,
+        attemptsUsed,
+        attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+        completedAll,
+        session,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported challenge action.' });
+  });
+
+  app.post('/api/products/tasks/upload-proof', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = (req.body || {}) as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Proof image is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP proof screenshots are allowed.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Proof image exceeds 8MB limit.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'proof')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 16) || 'proof';
+    const targetName = `${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload destination.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  app.post(
+    '/api/products/:slug/tasks/:taskId/submit',
+    optionalAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const prod = db
+        .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
+        .get(String(req.params.slug || '')) as Record<string, unknown> | undefined;
+      if (!prod) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      const taskId = Number(req.params.taskId);
+      const taskRow = db.prepare(`SELECT * FROM tasks_and_games WHERE id = ? AND is_active = 1`).get(taskId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!taskRow) {
+        res.status(404).json({ error: 'Challenge is no longer active.' });
+        return;
+      }
+      const task = mapTaskGameRow(taskRow);
+      if (isTaskExpired(task.expiresAt)) {
+        res.status(400).json({ error: 'This challenge has expired.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        sessionKey?: string;
+        answer?: string;
+        selectedOptionIndex?: number;
+        selectedOptionId?: string;
+        opinionNote?: string;
+        moves?: number[];
+        proofImageUrl?: string;
+      };
+      const sessionKey = String(body.sessionKey || req.headers['x-zenze-task-session'] || '').trim();
+      if (!sessionKey) {
+        res.status(400).json({ error: 'Valid task sessionKey is required.' });
+        return;
+      }
+
+      const productId = Number(prod.id);
+      buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey,
+        userId: req.user?.id ?? null,
+      });
+
+      const inst = db
+        .prepare(`SELECT * FROM session_challenge_instances WHERE session_key = ? AND product_id = ? AND task_id = ?`)
+        .get(sessionKey, productId, taskId) as Record<string, unknown> | undefined;
+      if (!inst) {
+        res.status(404).json({ error: 'Challenge instance could not be found.' });
+        return;
+      }
+
+      const coreType = normalizeCoreChallengeType(task.taskType);
+      const sol = JSON.parse(String(inst.solution_json || '{}')) as Record<string, unknown>;
+      const pub = JSON.parse(String(inst.public_config_json || '{}')) as Record<string, unknown>;
+      const runtime = JSON.parse(String(inst.runtime_state_json || '{}')) as Record<string, unknown>;
+      const attemptsUsed = Number(inst.attempts_used || 0);
+      const maxAttempts = Number(inst.max_attempts || 3);
+      const timeLimitSec = Number(inst.time_limit_sec || 0);
+
+      // Server-side timer validation (grace +8s)
+      if (timeLimitSec > 0 && inst.started_at && ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'image_reconstruction', 'memory_intelligence', 'colour_precision'].includes(coreType)) {
+        const startedMs = Date.parse(String(inst.started_at) + (String(inst.started_at).endsWith('Z') ? '' : 'Z'));
+        if (Number.isFinite(startedMs) && (Date.now() - startedMs) / 1000 > timeLimitSec + 8) {
+          db.prepare(
+            `UPDATE customer_task_submissions SET status = 'Rejected', ai_verification_notes = 'Challenge timer expired. Reset to attempt a fresh round.', updated_at = datetime('now')
+             WHERE session_key = ? AND product_id = ? AND task_id = ?`
+          ).run(sessionKey, productId, taskId);
+          const session = buildCustomerTaskSessionResponse({ productRow: prod, sessionKey, userId: req.user?.id ?? null });
+          res.json({ submissionStatus: 'Rejected', feedback: 'Time allowance elapsed — reset to launch a fresh challenge.', session });
+          return;
+        }
+      }
+
+      if (attemptsUsed >= maxAttempts && ['word_intelligence', 'fashion_intelligence', 'number_intelligence', 'colour_precision'].includes(coreType)) {
+        res.status(400).json({ error: 'Maximum attempts used for this round. Click New Challenge to try again.' });
+        return;
+      }
+
+      let nextStatus: TaskSubmissionStatus = 'Submitted';
+      let aiFeedback = '';
+      let aiConfidence: number | null = null;
+      let aiVerdictJson = '{}';
+      let submittedAnswer = String(
+        body.selectedOptionIndex !== undefined ? body.selectedOptionIndex : body.selectedOptionId || body.answer || ''
+      ).trim();
+      const proofImageUrl = String(body.proofImageUrl || '').trim();
+
+      if (coreType === 'word_intelligence') {
+        const expected = String(sol.answer || task.config.answer || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+        const actual = submittedAnswer.toUpperCase().replace(/[^A-Z]/g, '');
+        if (!actual) {
+          res.status(400).json({ error: 'Assemble or enter your decoded word first.' });
+          return;
+        }
+        if (expected && actual === expected) {
+          nextStatus = 'Approved';
+          aiFeedback = `Verified "${expected}".`;
+        } else {
+          db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
+          const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
+          nextStatus = 'Rejected';
+          aiFeedback =
+            rem > 0
+              ? `Incorrect arrangement (${rem} attempt${rem === 1 ? '' : 's'} remaining).`
+              : 'Attempt limit reached. Tap New Challenge to draw another word.';
+        }
+      } else if (coreType === 'fashion_intelligence') {
+        const chosenIdx = Number(body.selectedOptionIndex);
+        const correctIdx = Number(sol.correctOptionIndex ?? task.config.correctOptionIndex ?? 0);
+        if (!Number.isFinite(chosenIdx) || chosenIdx < 0) {
+          res.status(400).json({ error: 'Select one option to submit.' });
+          return;
+        }
+        if (chosenIdx === correctIdx) {
+          nextStatus = 'Approved';
+          aiFeedback = 'Correct atelier insight verified.';
+        } else {
+          db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
+          const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
+          nextStatus = 'Rejected';
+          aiFeedback =
+            rem > 0
+              ? `Not quite accurate (${rem} attempt${rem === 1 ? '' : 's'} left).`
+              : 'Attempt limit reached. Tap New Challenge for another question.';
+        }
+      } else if (coreType === 'number_intelligence') {
+        const expected = Number(sol.answer ?? task.config.answer);
+        const actual = Number(submittedAnswer.replace(/,/g, ''));
+        if (!submittedAnswer || !Number.isFinite(actual)) {
+          res.status(400).json({ error: 'Enter a valid numeric solution.' });
+          return;
+        }
+        if (Number.isFinite(expected) && Math.abs(actual - expected) < 0.0001) {
+          nextStatus = 'Approved';
+          aiFeedback = `Sequence solved (${expected}).`;
+        } else {
+          db.prepare(`UPDATE session_challenge_instances SET attempts_used = attempts_used + 1, updated_at = datetime('now') WHERE id = ?`).run(Number(inst.id));
+          const rem = Math.max(0, maxAttempts - (attemptsUsed + 1));
+          nextStatus = 'Rejected';
+          aiFeedback =
+            rem > 0
+              ? `Incorrect value (${rem} attempt${rem === 1 ? '' : 's'} remaining).`
+              : 'Attempt limit reached. Reset to receive a new sequence.';
+        }
+      } else if (coreType === 'image_reconstruction') {
+        const moves = Array.isArray(body.moves) ? body.moves.map(Number) : [];
+        const initialBoard = Array.isArray(sol.initialBoard) ? sol.initialBoard.map(Number) : [];
+        const maxMoves = Number(sol.maxMoves || 220);
+        if (moves.length === 0 || moves.length > maxMoves) {
+          res.status(400).json({ error: `Submit a valid move sequence (1–${maxMoves} moves).` });
+          return;
+        }
+        const check = replaySlidingPuzzleMoves(initialBoard, moves, 5);
+        if (!check.valid || !check.solved) {
+          nextStatus = 'Rejected';
+          aiFeedback = check.reason || 'Reconstruction tiles are not yet aligned in solved order.';
+        } else {
+          submittedAnswer = `5x5 reconstructed in ${moves.length} moves`;
+          nextStatus = 'Approved';
+          aiFeedback = `Image reconstructed in ${moves.length} verified moves.`;
+        }
+      } else if (coreType === 'memory_intelligence') {
+        const matchedPairs = Array.isArray(runtime.matchedPairIds) ? (runtime.matchedPairIds as string[]).length : 0;
+        const movesUsed = Number(runtime.movesUsed || 0);
+        const maxMoves = Number(sol.maxMoves || 56);
+        if (matchedPairs >= 18 && movesUsed <= maxMoves) {
+          nextStatus = 'Approved';
+          submittedAnswer = `18/18 pairs in ${movesUsed} moves`;
+          aiFeedback = '6×6 memory matrix verified.';
+        } else {
+          nextStatus = 'Rejected';
+          aiFeedback = `Complete all 18 pairs (${matchedPairs}/18 matched) within ${maxMoves} moves.`;
+        }
+      } else if (coreType === 'colour_precision') {
+        const rounds = Array.isArray(sol.rounds) ? sol.rounds : [];
+        const currRound = Number(runtime.currentRound || 1);
+        const completed = Boolean(inst.completed_at) || currRound > rounds.length;
+        if (completed) {
+          nextStatus = 'Approved';
+          aiFeedback = 'All colour precision rounds verified.';
+        } else {
+          nextStatus = 'Rejected';
+          aiFeedback = `Finish all ${rounds.length} colour calibration rounds to unlock.`;
+        }
+      } else if (coreType === 'style_opinion') {
+        const options = Array.isArray(pub.pairingOptions) ? (pub.pairingOptions as Array<{ id: string; title: string }>) : [];
+        const opt = options.find((o) => o.id === String(body.selectedOptionId || ''));
+        if (!opt) {
+          res.status(400).json({ error: 'Select a curated styling direction first.' });
+          return;
+        }
+        const note = String(body.opinionNote || body.answer || '').trim().slice(0, 300);
+        submittedAnswer = note ? `${opt.title} — "${note}"` : opt.title;
+        nextStatus = 'Approved';
+        aiFeedback = 'Thank you for your styling perspective. Editorial preference recorded.';
+      } else if (coreType === 'referral_challenge') {
+        const reqCnt = Math.max(1, Number(task.config.requiredQualifiedReferrals || 1));
+        const progress = getReferralProgressForSession({
+          sessionKey,
+          productId,
+          taskId,
+          requiredCount: reqCnt,
+        });
+        submittedAnswer = `${progress.referralCode} (${progress.qualifiedCount}/${reqCnt} qualified)`;
+        if (progress.met) {
+          nextStatus = 'Approved';
+          aiFeedback = 'Verified friend referral completed.';
+        } else {
+          nextStatus = 'In Progress';
+          aiFeedback = `Invited clicks alone do not unlock this challenge. ${progress.qualifiedCount}/${reqCnt} qualified friend engagement(s) verified so far.`;
+        }
+      } else if (coreType === 'social_share' || task.verificationMode === 'ai_vision') {
+        if (!proofImageUrl || !proofImageUrl.startsWith('/uploads/')) {
+          res.status(400).json({ error: 'Sharing link alone does not complete this task. Upload your screenshot proof below.' });
+          return;
+        }
+        try {
+          const verdict = await verifyTaskProofWithAi({
+            taskTitle: task.title,
+            taskType: task.taskType,
+            instructions: task.instructions || task.description,
+            accountHandle: task.config.accountHandle,
+            proofImageUrl,
+            submittedNote: submittedAnswer,
+          });
+          aiConfidence = verdict.confidence;
+          aiFeedback = verdict.feedback;
+          aiVerdictJson = JSON.stringify(verdict);
+          if (verdict.needsAdminReview) {
+            nextStatus = 'Admin Review';
+          } else if (verdict.matched) {
+            nextStatus = 'Approved';
+          } else {
+            nextStatus = 'Rejected';
+          }
+        } catch (err) {
+          if (err instanceof GeminiConfigError) {
+            nextStatus = 'Admin Review';
+            aiFeedback = 'Proof uploaded — queued for ZENZE Admin Review.';
+          } else {
+            nextStatus = 'Admin Review';
+            aiFeedback = 'Proof queued for Admin Review.';
+          }
+        }
+      } else {
+        if (!submittedAnswer && (!proofImageUrl || !proofImageUrl.startsWith('/uploads/'))) {
+          res.status(400).json({ error: 'Provide proof details or upload a screenshot for Admin Review.' });
+          return;
+        }
+        nextStatus = 'Admin Review';
+        aiFeedback = 'Submitted to ZENZE Admin for verification.';
+      }
+
+      if (nextStatus === 'Approved') {
+        db.prepare(
+          `UPDATE session_challenge_instances SET completed_at = COALESCE(completed_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`
+        ).run(Number(inst.id));
+      }
+
+      db.prepare(
+        `INSERT INTO customer_task_submissions (
+          session_key, product_id, task_id, user_id, status, submitted_answer,
+          proof_image_url, ai_verdict_json, ai_confidence, ai_verification_notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_key, product_id, task_id) DO UPDATE SET
+          user_id = COALESCE(customer_task_submissions.user_id, excluded.user_id),
+          status = excluded.status,
+          submitted_answer = excluded.submitted_answer,
+          proof_image_url = CASE WHEN excluded.proof_image_url != '' THEN excluded.proof_image_url ELSE customer_task_submissions.proof_image_url END,
+          ai_verdict_json = excluded.ai_verdict_json,
+          ai_confidence = excluded.ai_confidence,
+          ai_verification_notes = excluded.ai_verification_notes,
+          updated_at = datetime('now')`
+      ).run(
+        sessionKey,
+        productId,
+        taskId,
+        req.user?.id ?? null,
+        nextStatus,
+        submittedAnswer,
+        proofImageUrl,
+        aiVerdictJson,
+        aiConfidence,
+        aiFeedback
+      );
+
+      const session = buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey,
+        userId: req.user?.id ?? null,
+      });
+
+      res.json({
+        submissionStatus: nextStatus,
+        feedback: aiFeedback,
+        session,
+      });
+    }
+  );
+
+  // ==================== PUBLIC REFERRAL TRACKING ENDPOINTS ====================
+
+  app.post('/api/referrals/track-visit', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as {
+      referralCode?: string;
+      visitorKey?: string;
+      qualifyEngagement?: boolean;
+    };
+    const code = String(body.referralCode || '').trim().toUpperCase();
+    const visitorKey = String(body.visitorKey || req.headers['x-zenze-task-session'] || '').trim();
+    const ipHash = hashSignal(req.ip || req.socket.remoteAddress || 'unknown');
+    const uaHash = hashSignal(String(req.headers['user-agent'] || 'ua'));
+
+    // Anti-self-referral: raw clicks or unauthenticated same-IP+UA never qualify;
+    // only distinct authenticated users or explicitly verified distinct-device engagements qualify.
+    const result = qualifyReferralVisitOrSignup({
+      referralCode: code,
+      visitorKey,
+      visitorUserId: req.user?.id ?? null,
+      visitorEmail: req.user?.email || '',
+      ipHash,
+      uaHash,
+      isSignup: Boolean(req.user?.id && body.qualifyEngagement),
+    });
+
+    res.json(result);
+  });
+
+  // ==================== RETURN POLICY CONFIG & SIMPLIFIED ADMIN ORDERS ====================
+
+  app.get('/api/admin/return-policy', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ policy: getReturnPolicyConfig() });
+  });
+
+  app.put('/api/admin/return-policy', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const updated = saveReturnPolicyConfig((req.body || {}) as Record<string, unknown>);
+    logBusinessAudit({
+      entityType: 'return_policy',
+      entityId: 'zenze_return_policy_config',
+      action: 'update',
+      summary: `Updated return policy config (Normal deduction: ₹${updated.normalOrderDeductionEnabled ? updated.normalOrderDeductionAmount : 0})`,
+      after: updated,
+      actorEmail: req.user!.email,
+    });
+    res.json({ policy: updated });
+  });
+
+  app.get('/api/admin/simple-orders', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const orders = db.prepare(`SELECT * FROM orders ORDER BY id DESC`).all() as Array<Record<string, unknown>>;
+    const hydrated = orders.map((o) => {
+      const orderId = Number(o.id);
+      const items = db
+        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+        .all(orderId) as Array<Record<string, unknown>>;
+      const returnReq = db
+        .prepare(`SELECT * FROM return_requests WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(orderId) as Record<string, unknown> | undefined;
+
+      let refundCalc = null;
+      if (returnReq && items[0]) {
+        refundCalc = calculateReturnRefundBreakdown({
+          orderId,
+          orderItemId: Number(items[0].id),
+          reasonCode: String(returnReq.reason_code || ''),
+        });
+      }
+
+      const refundRec = returnReq
+        ? (db
+            .prepare(`SELECT * FROM refund_records WHERE return_request_id = ?`)
+            .get(Number(returnReq.id)) as Record<string, unknown> | undefined)
+        : undefined;
+
+      const payRow = db
+        .prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(orderId) as { method: string } | undefined;
+
+      return {
+        ...o,
+        paymentMethod: payRow ? String(payRow.method) : 'upi',
+        orderPricingType: String(o.order_pricing_type || 'normal'),
+        deliveryAddress: (() => {
+          try {
+            return JSON.parse(String(o.delivery_address_json || '{}'));
+          } catch {
+            return {};
+          }
+        })(),
+        items,
+        returnSummary: returnReq
+          ? {
+              returnId: Number(returnReq.id),
+              returnNumber: String(returnReq.return_number),
+              requestType: String(returnReq.request_type),
+              reasonCode: String(returnReq.reason_code),
+              reasonLabel: String(returnReq.reason_label),
+              status: String(returnReq.status),
+              refundStatus: refundRec ? String(refundRec.status) : 'pending',
+              refundCalculation: refundCalc,
+            }
+          : null,
+      };
+    });
+    res.json({ orders: hydrated, returnPolicy: getReturnPolicyConfig() });
+  });
+
+  app.put('/api/admin/orders/:id/simple-update', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      orderStatus?: string;
+      paymentStatus?: 'pending' | 'advance_paid' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+    };
+
+    const nextOrderStatus = body.orderStatus ? String(body.orderStatus).trim() : String(existing.order_status);
+    const validPaymentStatuses = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+    const nextPaymentStatus =
+      body.paymentStatus && validPaymentStatuses.includes(body.paymentStatus)
+        ? body.paymentStatus
+        : String(existing.payment_status);
+
+    db.prepare(
+      `UPDATE orders
+       SET order_status = ?,
+           payment_status = ?,
+           delivered_at = CASE WHEN ? = 'Delivered' THEN COALESCE(delivered_at, datetime('now')) ELSE delivered_at END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextOrderStatus, nextPaymentStatus, nextOrderStatus, orderId);
+
+    const parcelRow = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(orderId) as { id: number } | undefined;
+    if (parcelRow && ['Order Confirmed', 'Preparing', 'Packed', 'Shipped', 'Dispatched', 'Delivered', 'Returned'].includes(nextOrderStatus)) {
+      const parcelStatus =
+        nextOrderStatus === 'Shipped'
+          ? 'Dispatched'
+          : (nextOrderStatus as
+              | 'Order Confirmed'
+              | 'Preparing'
+              | 'Packed'
+              | 'Dispatched'
+              | 'Delivered'
+              | 'Returned');
+      updateParcelStatus({
+        parcelId: Number(parcelRow.id),
+        status: parcelStatus,
+        note: `Updated manually by Admin (${req.user!.email})`,
+        actorEmail: req.user!.email,
+      });
+    }
+
+    logBusinessAudit({
+      entityType: 'order',
+      entityId: String(existing.order_number),
+      action: 'admin_manual_order_update',
+      summary: `Manual Admin update: status=${nextOrderStatus}, payment=${nextPaymentStatus}`,
+      before: { orderStatus: existing.order_status, paymentStatus: existing.payment_status },
+      after: { orderStatus: nextOrderStatus, paymentStatus: nextPaymentStatus },
+      actorEmail: req.user!.email,
+    });
+
+    res.json({ updated: true, orderStatus: nextOrderStatus, paymentStatus: nextPaymentStatus });
+  });
+}
