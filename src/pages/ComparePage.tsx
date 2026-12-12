@@ -89,11 +89,11 @@ export function ComparePage() {
           return (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#15803D] dark:text-[#86EFAC]">
               <Check className="w-3.5 h-3.5" />
-              <span>Made to Order ({p.preparationOrStitchingTime || 'Atelier Tailored'})</span>
+              <span>Made to Order ({p.preparationOrStitchingTime || 'Tailored'})</span>
             </span>
           );
         }
-        return p.totalStockQty > 0 ? (
+        return (p.totalStockQty ?? 0) > 0 ? (
           <span className="inline-flex items-center gap-1 text-xs font-medium text-[#15803D] dark:text-[#86EFAC]">
             <Check className="w-3.5 h-3.5" />
             <span>In Stock ({p.totalStockQty} available)</span>

@@ -57,7 +57,7 @@ export const ACCOUNT_I18N: Record<LanguageCode, AccountTranslations> = {
     menuMyOrders: 'My Orders',
     menuMyOrdersSub: 'View, track, cancel and return orders',
     menuMyRewards: 'My Rewards',
-    menuMyRewardsSub: 'Earned savings, atelier tier & referral code',
+    menuMyRewardsSub: 'Earned savings, tier & referral code',
     menuMyCoupons: 'My Coupons',
     menuMyCouponsSub: 'Available valid coupons & used order codes',
     menuSavedAddresses: 'Saved Addresses',

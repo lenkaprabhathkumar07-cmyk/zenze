@@ -12,6 +12,7 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  Gift,
   Globe,
   Headphones,
   Lock,
@@ -20,11 +21,14 @@ import {
   MapPin,
   Package,
   Phone,
+  PhoneCall,
+  PhoneOff,
   Plus,
   RotateCcw,
   Ruler,
   Send,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -46,6 +50,7 @@ import type {
   Address,
   CustomerAccountOverview,
   LanguageCode,
+  OrderStatusHistoryItem,
   PreferredPaymentMethod,
   Product,
   ReturnEligibilityInfo,
@@ -79,6 +84,7 @@ interface CustomerOrder {
   order_status: string;
   created_at: string;
   delivered_at?: string | null;
+  statusHistory?: OrderStatusHistoryItem[];
   items: CustomerOrderItem[];
   measurements: Array<{ status: string }>;
   payments?: Array<{ method?: string; status?: string }>;
@@ -183,6 +189,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     wishlistIds,
     homepageBanners,
     settings,
+    supportSettings,
     navigate,
     navigateBannerDestination,
     showToast,
@@ -359,19 +366,91 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     }
   }, [accountBanners.length, bannerIdx]);
 
+  const loadRazorpayScript = (): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
+        resolve(true);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
+
   const handlePayBalance = async (orderNumber: string) => {
     if (!customerToken) return;
     try {
       const init = await apiRequest<{
         orderNumber: string;
         dueNow: number;
-        gatewayOrder: { gatewayOrderId: string; mode: 'live' | 'demo' };
+        gatewayOrder: {
+          gatewayOrderId: string;
+          amountPaise: number;
+          currency: string;
+          keyId: string;
+          mode: 'live' | 'demo';
+        };
       }>(`/api/orders/${encodeURIComponent(orderNumber)}/pay-balance`, {
         method: 'POST',
         token: customerToken,
         body: { method: 'upi' },
       });
-      if (init.gatewayOrder.mode === 'demo') {
+      if (init.gatewayOrder.mode === 'live' && init.gatewayOrder.keyId) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded) {
+          throw new Error('Could not load Razorpay checkout SDK.');
+        }
+        const RazorpayCtor = (window as unknown as {
+          Razorpay: new (opts: Record<string, unknown>) => { open: () => void };
+        }).Razorpay;
+
+        await new Promise<void>((resolve, reject) => {
+          const rzp = new RazorpayCtor({
+            key: init.gatewayOrder.keyId,
+            amount: init.gatewayOrder.amountPaise,
+            currency: init.gatewayOrder.currency,
+            name: 'ZENZE',
+            description: `Remaining Balance — ${init.orderNumber}`,
+            order_id: init.gatewayOrder.gatewayOrderId,
+            prefill: {
+              name: customerUser?.name || '',
+              email: customerUser?.email || '',
+              contact: customerUser?.phone || '',
+            },
+            handler: async (resp: {
+              razorpay_payment_id: string;
+              razorpay_order_id: string;
+              razorpay_signature: string;
+            }) => {
+              try {
+                await apiRequest('/api/payments/verify', {
+                  method: 'POST',
+                  token: customerToken,
+                  body: {
+                    orderNumber: init.orderNumber,
+                    gatewayOrderId: resp.razorpay_order_id,
+                    razorpayPaymentId: resp.razorpay_payment_id,
+                    razorpaySignature: resp.razorpay_signature,
+                    method: 'upi',
+                  },
+                });
+                showToast(`Remaining balance paid for ${orderNumber}.`);
+                loadOrders();
+                resolve();
+              } catch (err) {
+                reject(err);
+              }
+            },
+            modal: {
+              ondismiss: () => reject(new Error('Payment window closed before completion.')),
+            },
+          });
+          rzp.open();
+        });
+      } else {
         await apiRequest('/api/payments/verify', {
           method: 'POST',
           token: customerToken,
@@ -383,8 +462,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         });
         showToast(`Remaining balance paid for ${orderNumber}.`);
         loadOrders();
-      } else {
-        showToast('Remaining balance payment initialized.');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to process balance payment.');
@@ -1111,10 +1188,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Reward Balance</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E] mt-1">
+                          {formatINR(rewards.rewardBalance ?? 0)}
+                        </div>
+                      </div>
                       <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
                         <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Total Savings Earned</div>
-                        <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E] mt-1">
+                        <div className="font-mono-tabular text-xl font-bold text-[#141413] dark:text-[#F5F3EE] mt-1">
                           {formatINR(rewards.totalSavingsEarned)}
                         </div>
                       </div>
@@ -1124,7 +1207,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           {rewards.completedOrdersCount}
                         </div>
                       </div>
-                      <div className="min-[360px]:col-span-2 sm:col-span-1 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
                         <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Current Tier</div>
                         <div className="text-base font-semibold text-[#141413] dark:text-[#F5F3EE] mt-1 flex items-center gap-1.5">
                           <Sparkles className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
@@ -1133,14 +1216,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
+                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                            Your Personal Referral Code
+                          <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] flex items-center gap-1.5">
+                            <Gift className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                            <span>Invite Friends &amp; Earn ZENZE Rewards</span>
                           </div>
-                          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                            Share this code when inviting friends to ZENZE Atelier.
+                          <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                            {rewards.eligibilityConfig?.programDescription ||
+                              'Share your unique referral link. Rewards unlock after your friend completes a qualifying verified order.'}
                           </p>
                         </div>
                         <button
@@ -1152,7 +1237,140 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           <Copy className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      {rewards.referralLink && (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+                          <input
+                            type="text"
+                            readOnly
+                            value={rewards.referralLink}
+                            className="flex-1 text-xs font-mono-tabular bg-transparent text-[#141413] dark:text-[#F5F3EE] focus:outline-none truncate"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(rewards.referralLink || '', 'Referral link')}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#8C1D2F] text-white hover:bg-[#701625] cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                              <span>Copy Referral Link</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {rewards.eligibilityConfig && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
+                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Your Bonus</span>
+                            <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                              {formatINR(rewards.eligibilityConfig.referrerRewardAmount)} per qualifying friend
+                            </strong>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
+                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Friend Bonus</span>
+                            <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                              {formatINR(rewards.eligibilityConfig.refereeRewardAmount)} on 1st qualifying order
+                            </strong>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
+                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Eligibility Rule</span>
+                            <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                              Min {formatINR(rewards.eligibilityConfig.minOrderAmount)}
+                              {rewards.eligibilityConfig.requirePaidOrder ? ' · Paid' : ''}
+                              {rewards.eligibilityConfig.requireDeliveredOrder ? ' · Delivered' : ''}
+                            </strong>
+                          </div>
+                        </div>
+                      )}
                     </div>
+
+                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          Referral History
+                        </div>
+                        {rewards.referralStats && (
+                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
+                            Invited: {rewards.referralStats.totalInvited} · Rewarded: {rewards.referralStats.rewardedCount}
+                          </div>
+                        )}
+                      </div>
+
+                      {!rewards.referralHistory || rewards.referralHistory.length === 0 ? (
+                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                          No referred friends yet. Share your link above — rewards credit automatically only once your friend&apos;s order meets all eligibility rules.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {rewards.referralHistory.map((ref) => (
+                            <div
+                              key={ref.id}
+                              className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div>
+                                <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                  {ref.referredName}
+                                </div>
+                                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                                  Joined {formatDate(ref.createdAt)}
+                                  {ref.qualifyingOrderNumber ? ` · Order ${ref.qualifyingOrderNumber}` : ''}
+                                  {ref.blockReason ? ` · ${ref.blockReason}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                    ref.status === 'rewarded'
+                                      ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                      : ref.status === 'blocked' || ref.status === 'reversed'
+                                        ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                                        : 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]'
+                                  }`}
+                                >
+                                  {ref.status.replace('_', ' ')}
+                                </span>
+                                {ref.status === 'rewarded' && (
+                                  <span className="font-mono-tabular font-semibold text-[#15803D] dark:text-[#86EFAC]">
+                                    +{formatINR(ref.referrerRewardAmount)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {rewards.rewardTransactions && rewards.rewardTransactions.length > 0 && (
+                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
+                        <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          Reward Wallet Ledger
+                        </div>
+                        <div className="space-y-2">
+                          {rewards.rewardTransactions.map((tx) => (
+                            <div
+                              key={tx.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-xs py-1.5 border-b border-[#E8E4DC]/60 dark:border-[#27272C]/60 last:border-none"
+                            >
+                              <div>
+                                <div className="text-[#141413] dark:text-[#F5F3EE]">{tx.description}</div>
+                                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                                  {formatDate(tx.createdAt)}
+                                </div>
+                              </div>
+                              <span
+                                className={`font-mono-tabular font-semibold ${
+                                  tx.amount >= 0 ? 'text-[#15803D] dark:text-[#86EFAC]' : 'text-[#DC2626]'
+                                }`}
+                              >
+                                {tx.amount >= 0 ? `+${formatINR(tx.amount)}` : `−${formatINR(Math.abs(tx.amount))}`}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2">
                       <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
@@ -1176,7 +1394,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           </button>
                         </li>
                         <li className="flex items-center justify-between">
-                          <span>Atelier Patron Unlock Threshold</span>
+                          <span>Patron Unlock Threshold</span>
                           <span className="font-mono-tabular">
                             {Math.min(rewards.completedOrdersCount, 3)} / 3 verified orders
                           </span>
@@ -1586,23 +1804,37 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       >
                         <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                           <Mail className="w-4 h-4" />
-                          <span>Email Atelier Concierge</span>
+                          <span>Email Concierge</span>
                         </div>
                         <div className="text-sm font-medium">{settings.supportEmail}</div>
                         <div className="text-xs text-[#6B6862]">Replies within 24 business hours</div>
                       </a>
 
-                      <a
-                        href={`tel:${settings.supportPhone.replace(/\s+/g, '')}`}
-                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                          <Phone className="w-4 h-4" />
-                          <span>Call Client Support</span>
+                      {supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone ? (
+                        <a
+                          href={`tel:${supportSettings.dialablePhone}`}
+                          className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1.5"
+                        >
+                          <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                            <PhoneCall className="w-4 h-4" />
+                            <span>Call Support</span>
+                          </div>
+                          <div className="text-sm font-medium font-mono-tabular">{supportSettings.supportPhone}</div>
+                          <div className="text-xs text-[#6B6862]">
+                            {supportSettings.supportHours || 'Monday – Saturday · 10:00 AM to 7:00 PM IST'}
+                          </div>
+                        </a>
+                      ) : (
+                        <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-1.5">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-[#6B6862] dark:text-[#A39F97]">
+                            <PhoneOff className="w-4 h-4" />
+                            <span>Phone Support Unavailable</span>
+                          </div>
+                          <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                            Direct telephone support is currently disabled. Please email us or submit a ticket below.
+                          </div>
                         </div>
-                        <div className="text-sm font-medium font-mono-tabular">{settings.supportPhone}</div>
-                        <div className="text-xs text-[#6B6862]">Mon – Sat · 10:00 AM to 7:00 PM IST</div>
-                      </a>
+                      )}
                     </div>
 
                     <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex flex-wrap items-center justify-between gap-3">
@@ -1887,7 +2119,14 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             {n.measurementLink && (
                               <button
                                 type="button"
-                                onClick={() => navigate(`/measurements/${n.orderNumber}`)}
+                                onClick={() => {
+                                  try {
+                                    const parsed = new URL(n.measurementLink, window.location.origin);
+                                    navigate(parsed.pathname + parsed.search);
+                                  } catch {
+                                    navigate(`/measurements/${n.orderNumber}`);
+                                  }
+                                }}
                                 className="text-xs font-semibold text-[#8C1D2F] hover:underline cursor-pointer"
                               >
                                 Open Measurement Form →
@@ -2028,6 +2267,55 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                     )}
                   </div>
                 </div>
+
+                {/* Manual Admin Order Status Timeline */}
+                {order.statusHistory && order.statusHistory.length > 0 && (
+                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      <span>Order Status Timeline</span>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/contact')}
+                        className="text-[#8C1D2F] dark:text-[#E06D7E] hover:underline normal-case font-medium cursor-pointer"
+                      >
+                        Need Help? Support Center
+                      </button>
+                    </div>
+                    <ol className="space-y-1.5 text-xs">
+                      {order.statusHistory.map((step, sIdx) => {
+                        const isLatest = sIdx === order.statusHistory!.length - 1;
+                        return (
+                          <li key={step.id} className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-start gap-2">
+                              <span
+                                className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                                  isLatest ? 'bg-[#8C1D2F] dark:bg-[#E06D7E]' : 'bg-[#B8B2A7] dark:bg-[#4B4B55]'
+                                }`}
+                              />
+                              <div>
+                                <span
+                                  className={`font-semibold ${
+                                    isLatest
+                                      ? 'text-[#141413] dark:text-[#F5F3EE]'
+                                      : 'text-[#57544F] dark:text-[#A39F97]'
+                                  }`}
+                                >
+                                  {step.status}
+                                </span>
+                                {step.note && (
+                                  <span className="text-[#6B6862] dark:text-[#A39F97] ml-1.5">· {step.note}</span>
+                                )}
+                              </div>
+                            </div>
+                            <span className="font-mono-tabular text-[11px] text-[#6B6862] dark:text-[#A39F97] shrink-0">
+                              {formatDate(step.createdAt)}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
+                )}
 
                 <div className="space-y-3">
                   {order.items.map((item) => {
@@ -2270,7 +2558,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
 
                           {rr.customerComment && (
                             <div className="p-2.5 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] text-xs">
-                              <strong>Atelier Admin Update:</strong> {rr.customerComment}
+                              <strong>Admin Update:</strong> {rr.customerComment}
                             </div>
                           )}
 

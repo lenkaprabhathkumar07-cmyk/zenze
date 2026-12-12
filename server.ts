@@ -1,9 +1,8 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
-import { initDatabase } from './src/server/db.ts';
-import { registerApiRoutes } from './src/server/routes.ts';
 
 dotenv.config({ quiet: true });
 
@@ -27,83 +26,118 @@ const HOST = parseCliFlag('--host') || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer(): Promise<void> {
-  initDatabase();
-
   const app = express();
   app.set('trust proxy', true);
 
+  let apiError: Error | null = null;
+  let frontendError: Error | null = null;
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   app.get('/api/health', (_req, res) => {
+    if (apiError || frontendError) {
+      res.status(500).json({ ok: false, error: (apiError || frontendError)!.message });
+      return;
+    }
     res.json({ ok: true });
   });
 
-  registerApiRoutes(app);
+  const server = http.createServer(app);
+  const apiRouter = express.Router();
+  const viteRouter = express.Router();
 
-  if (!isProd) {
-    const hmrEnabled = process.env.DISABLE_HMR !== 'true';
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-      createViteServer({
+  const apiReadyPromise = (async () => {
+    const [{ initDatabase }, { registerApiRoutes }] = await Promise.all([
+      import('./src/server/db.ts'),
+      import('./src/server/routes.ts'),
+    ]);
+    initDatabase();
+    registerApiRoutes(apiRouter as unknown as express.Express);
+  })().catch((err) => {
+    apiError = err instanceof Error ? err : new Error(String(err));
+    console.error('ZENZE API initialization failed:', apiError);
+    throw apiError;
+  });
+
+  const frontendReadyPromise = (async () => {
+    if (!isProd) {
+      const hmrEnabled = process.env.DISABLE_HMR !== 'true';
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
         server: {
           middlewareMode: true,
           allowedHosts: true,
           hmr: hmrEnabled,
-          ws: hmrEnabled ? undefined : false,
-          watch: hmrEnabled ? {} : null,
+          ws: hmrEnabled ? { server } : false,
+          watch: hmrEnabled
+            ? { ignored: ['**/data/**', '**/uploads/**', '**/.git/**', '**/node_modules/**'] }
+            : null,
         },
         appType: 'spa',
-      })
-    );
+      });
+      viteServer = vite;
 
-    vitePromise.catch((err) => {
-      console.error('Failed to initialize Vite dev middleware:', err);
-    });
+      viteRouter.use(vite.middlewares);
 
-    app.use(async (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
-        next();
-        return;
-      }
-      try {
-        const vite = await vitePromise;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        next(err);
-      }
-    });
+      viteRouter.get('*', async (req, res, next) => {
+        try {
+          const indexPath = path.resolve(process.cwd(), 'index.html');
+          const rawHtml = fs.readFileSync(indexPath, 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          res.status(200).set({ 'Content-Type': 'text/html' }).end(transformed);
+        } catch (err) {
+          next(err);
+        }
+      });
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      viteRouter.use(express.static(distDir));
+      viteRouter.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  })().catch((err) => {
+    frontendError = err instanceof Error ? err : new Error(String(err));
+    console.error('ZENZE frontend initialization failed:', frontendError);
+    throw frontendError;
+  });
 
-    app.get('*', async (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
-        next();
-        return;
-      }
-      try {
-        const vite = await vitePromise;
-        const indexPath = path.resolve(process.cwd(), 'index.html');
-        const rawHtml = fs.readFileSync(indexPath, 'utf8');
-        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(transformed);
-      } catch (err) {
-        next(err);
-      }
-    });
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
-        next();
-        return;
-      }
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
+  app.use((req, res, next) => {
+    if (!req.path.startsWith('/api/') && !req.path.startsWith('/uploads/')) {
+      next();
+      return;
+    }
+    apiReadyPromise.then(() => apiRouter(req, res, next), next);
+  });
 
-  const server = app.listen(PORT, HOST, () => {
-    console.log(`ZENZE server listening on http://${HOST}:${PORT}`);
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
+      next();
+      return;
+    }
+    frontendReadyPromise.then(() => viteRouter(req, res, next), next);
   });
 
   server.on('error', (err) => {
     console.error('ZENZE HTTP server error:', err);
     process.exit(1);
+  });
+
+  const shutdown = () => {
+    server.close(() => {
+      if (viteServer) {
+        viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+
+  server.listen(PORT, HOST, () => {
+    console.log(`ZENZE server listening on http://${HOST}:${PORT}`);
   });
 }
 

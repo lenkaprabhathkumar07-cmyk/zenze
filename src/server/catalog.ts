@@ -163,7 +163,7 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     name: String(productRow.name),
     productType,
     categoryId,
-    categoryName: cat?.name || 'Atelier Collection',
+    categoryName: cat?.name || 'Collection',
     parentSection: cat?.parent_section || 'Womens',
     collectionName: String(productRow.collection_name),
     description: String(productRow.description),
@@ -212,6 +212,7 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
       reviewCount: totalReviews,
       ratingCounts,
     },
+    isDemo: Boolean(productRow.is_demo),
     createdAt: String(productRow.created_at),
   };
 

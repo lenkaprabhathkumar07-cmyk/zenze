@@ -191,6 +191,17 @@ import {
   setManualOrderStatus,
 } from './featureService.ts';
 
+function parseJsonObject(raw: unknown): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(String(raw || '{}'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function generateCustomerReferralCode(userId: number): string {
   const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
   return `ZK${String(userId).padStart(4, '0')}${suffix}`;
@@ -290,7 +301,7 @@ const DEFAULT_BRAND_IDENTITY_CONFIG: BrandIdentityConfig = {
   submarkLogoDark: '/brand/zenze-submark-white.svg',
   faviconUrl: '/brand/favicon.svg',
   supportEmail: 'concierge@zenze.fashion',
-  footerHeritageLine: 'ZENZE Atelier · Modern Black & White Couture',
+  footerHeritageLine: 'ZENZE · Modern Black & White Couture',
 };
 
 function getBrandIdentityConfig(): BrandIdentityConfig {
@@ -342,7 +353,7 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
     supportEmail: String(input.supportEmail ?? current.supportEmail).trim().slice(0, 100) || 'concierge@zenze.fashion',
     footerHeritageLine:
       String(input.footerHeritageLine ?? current.footerHeritageLine).trim().slice(0, 140) ||
-      'ZENZE Atelier · Modern Black & White Couture',
+      'ZENZE · Modern Black & White Couture',
     updatedAt: new Date().toISOString(),
   };
 
@@ -1647,7 +1658,7 @@ export function registerApiRoutes(app: Express): void {
 
     const memberTier: CustomerRewardsSummary['memberTier'] =
       completedOrdersCount >= 3
-        ? 'Atelier Patron'
+        ? 'Patron'
         : completedOrdersCount >= 1
           ? 'Style Insider'
           : 'Member';
@@ -2552,7 +2563,7 @@ export function registerApiRoutes(app: Express): void {
       }
       return {
         ...o,
-        deliveryAddress: JSON.parse(String(o.delivery_address_json)),
+        deliveryAddress: parseJsonObject(o.delivery_address_json),
         items,
         measurements,
         payments,
@@ -2593,7 +2604,7 @@ export function registerApiRoutes(app: Express): void {
     res.json({
       order: {
         ...order,
-        deliveryAddress: JSON.parse(String(order.delivery_address_json)),
+        deliveryAddress: parseJsonObject(order.delivery_address_json),
         items,
         measurements,
         customizations,
@@ -2899,7 +2910,7 @@ export function registerApiRoutes(app: Express): void {
     if (isCustomStitching && requestType === 'exchange') {
       res.status(400).json({
         error:
-          'Instant ready-stock exchanges are not available for bespoke custom-stitched garments. Please submit a Return / Defect Review request so our Atelier Admin can resolve it manually.',
+          'Instant ready-stock exchanges are not available for bespoke custom-stitched garments. Please submit a Return / Defect Review request so our Admin can resolve it manually.',
       });
       return;
     }
@@ -3011,7 +3022,7 @@ export function registerApiRoutes(app: Express): void {
           eligibility.deliveredAt,
           eligibility.returnDeadlineAt,
           isCustomStitching || reasonMeta.isStatutory
-            ? 'Received and queued for Atelier Admin review.'
+            ? 'Received and queued for Admin review.'
             : 'Return requested and awaiting Admin review.'
         );
       createdReturnId = Number(reqInsert.lastInsertRowid);
@@ -3554,7 +3565,7 @@ export function registerApiRoutes(app: Express): void {
           name,
           productType,
           Number(b.categoryId) || 1,
-          String(b.collectionName || 'ZENZE Atelier'),
+          String(b.collectionName || 'ZENZE'),
           String(b.description || ''),
           requestedTasksEnabled ? 1 : 0,
           rawCreateTaskPrice,
@@ -4433,6 +4444,22 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true });
   });
 
+  app.post('/api/admin/demo-products/visibility', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as { isPublished?: boolean };
+    const nextPublished = body.isPublished ? 1 : 0;
+    const result = db
+      .prepare(`UPDATE products SET is_published = ?, updated_at = datetime('now') WHERE is_demo = 1`)
+      .run(nextPublished);
+    logBusinessAudit({
+      entityType: 'demo_products',
+      entityId: 'bulk',
+      action: nextPublished ? 'publish_all' : 'hide_all',
+      summary: `Admin ${nextPublished ? 'published' : 'hidden'} all ${Number(result.changes || 0)} DEMO / TEST products.`,
+      actorEmail: req.user!.email,
+    });
+    res.json({ updatedCount: Number(result.changes || 0), isPublished: Boolean(nextPublished) });
+  });
+
   // Admin & Product Manager Colour Variants
   app.post(
     '/api/admin/products/:id/variants',
@@ -4662,7 +4689,7 @@ export function registerApiRoutes(app: Express): void {
       const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
       const hydrated = orders.map((o) => ({
         ...o,
-        deliveryAddress: JSON.parse(String(o.delivery_address_json)),
+        deliveryAddress: parseJsonObject(o.delivery_address_json),
         items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
         measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
         customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),

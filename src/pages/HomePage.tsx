@@ -5,7 +5,8 @@ import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
-import type { HomepageBanner } from '../shared/types';
+import { apiRequest } from '../lib/api';
+import type { HomepageBanner, Product } from '../shared/types';
 
 type CollectionTab =
   | 'all'
@@ -160,7 +161,7 @@ function HeroBannerSlider({
       <section className="relative w-full min-h-[340px] h-[clamp(340px,62svh,560px)] overflow-hidden bg-[#141413]">
         <SmartImage
           src="/src/assets/images/hero_zenkart_atelier_1796290087456.jpg"
-          alt="ZENZE Couture Atelier Campaign"
+          alt="ZENZE Couture Campaign"
           className="w-full h-full object-cover object-center"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/15" />
@@ -169,7 +170,7 @@ function HeroBannerSlider({
           <div className="max-w-2xl space-y-2.5 sm:space-y-3.5">
             <div className="inline-flex items-center gap-2 text-[11px] sm:text-xs tracking-[0.18em] text-[#E6D5B8] font-medium flex-wrap">
               <BrandLogo variant="submark" tone="dark" imgClassName="h-4" />
-              <span>ZENZE ATELIER · {defaultTagline}</span>
+              <span>ZENZE · {defaultTagline}</span>
             </div>
             <h1 className="font-display text-[clamp(1.75rem,4.8vw,3.75rem)] font-semibold text-white leading-[1.08] text-balance">
               {defaultHeroTitle}
@@ -502,7 +503,7 @@ export function HomePage() {
               <Ticket className="w-5 h-5 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  Live Atelier Coupon Codes
+                  Live Coupon Codes
                 </h2>
                 <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
                   Tap a code to copy and apply in your Shopping Basket.
@@ -881,6 +882,9 @@ export function HomePage() {
         )}
       </section>
 
+      {/* 10B. Recommended for You (Personalized / Real Popularity) */}
+      <HomeRecommendationsSection />
+
       {/* 11. Recently Viewed Products Shelf */}
       {recentlyViewedProducts.length > 0 && (
         <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-6 pb-10 sm:pb-12">
@@ -920,7 +924,7 @@ export function HomePage() {
                 Ready-to-Ship Couture
               </h3>
               <p className="text-sm text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
-                Pre-tailored signature silhouettes inspected in our atelier and held in live size-by-colour inventory. Select your exact shade, check real-time stock, and receive dispatch within 24–48 hours.
+                Pre-tailored signature silhouettes inspected and held in live size-by-colour inventory. Select your exact shade, check real-time stock, and receive dispatch within 24–48 hours.
               </p>
             </div>
             <div>
@@ -942,7 +946,7 @@ export function HomePage() {
                 <span>Made to Order · 20%–40% Advance</span>
               </div>
               <h3 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                Custom-Stitching Atelier
+                Custom-Stitching
               </h3>
               <p className="text-sm text-[#B5B0A8] leading-relaxed">
                 Reserve your bespoke dress by paying only the configured advance percentage. Within 12 hours of verified payment, receive your secure WhatsApp measurement link to submit custom body measurements and neckline, sleeve, or length preferences.
@@ -962,5 +966,59 @@ export function HomePage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function HomeRecommendationsSection() {
+  const { customerToken, recentlyViewedIds, navigate } = useStore();
+  const [items, setItems] = useState<Product[]>([]);
+  const [basis, setBasis] = useState('');
+
+  useEffect(() => {
+    let visitorKey = '';
+    try {
+      visitorKey = window.localStorage.getItem('zenze_task_session_id') || '';
+    } catch {
+      visitorKey = '';
+    }
+    apiRequest<{ products: Product[]; basisSummary: string }>(
+      `/api/recommendations?viewedIds=${encodeURIComponent(recentlyViewedIds.join(','))}&visitorKey=${encodeURIComponent(visitorKey)}&limit=4`,
+      { token: customerToken || undefined }
+    )
+      .then((res) => {
+        setItems(res.products || []);
+        setBasis(res.basisSummary || '');
+      })
+      .catch(() => {});
+  }, [customerToken, recentlyViewedIds]);
+
+  if (items.length === 0) return null;
+
+  return (
+    <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-6 pb-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3.5 mb-6">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+            Personalized Selection
+          </p>
+          <h2 className="font-display text-xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            Recommended for You
+          </h2>
+          {basis && <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">{basis}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/shop')}
+          className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+        >
+          Explore All →
+        </button>
+      </div>
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6">
+        {items.map((product) => (
+          <ProductCard key={`home-rec-${product.id}`} product={product} />
+        ))}
+      </div>
+    </section>
   );
 }

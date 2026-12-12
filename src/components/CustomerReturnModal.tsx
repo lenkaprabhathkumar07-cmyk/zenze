@@ -455,7 +455,7 @@ export function CustomerReturnModal({
                   <div>
                     <strong>Custom-Stitched Garment Policy:</strong> Tailored pieces cannot be
                     returned for change of mind, but stitching defects, measurement discrepancies
-                    against confirmed specifications, or transit damage qualify for manual Atelier
+                    against confirmed specifications, or transit damage qualify for manual
                     Admin review. Upload clear photos to speed up verification.
                   </div>
                 </div>

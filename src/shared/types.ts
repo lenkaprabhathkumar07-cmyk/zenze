@@ -248,6 +248,7 @@ export interface Product {
   approvedBy?: string;
   approvedAt?: string | null;
   reviewSummary?: ProductReviewSummary;
+  isDemo?: boolean;
   createdAt: string;
 }
 
@@ -413,7 +414,7 @@ export interface CustomerRewardsSummary {
   totalSpent: number;
   totalSavingsEarned: number;
   firstOrderEligible: boolean;
-  memberTier: 'Member' | 'Style Insider' | 'Atelier Patron';
+  memberTier: 'Member' | 'Style Insider' | 'Patron';
   unlockedCouponsCount: number;
   referralCode: string;
   rewardBalance?: number;

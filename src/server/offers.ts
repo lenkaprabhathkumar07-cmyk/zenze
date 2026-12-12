@@ -89,7 +89,12 @@ export function normalizeIsoDate(raw: string, fallbackMs: number): string {
 export function isSafeBannerUrl(url: string): boolean {
   const clean = url.trim();
   if (!clean) return true;
-  if (clean.startsWith('/uploads/') || clean.startsWith('/src/assets/')) return true;
+  if (
+    !clean.includes('..') &&
+    (clean.startsWith('/uploads/') || clean.startsWith('/src/assets/') || clean.startsWith('/demo-products/'))
+  ) {
+    return true;
+  }
   try {
     const parsed = new URL(clean);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -211,7 +216,7 @@ function hydrateOfferRow(row: Record<string, unknown>, nowMs = Date.now()): Offe
       productName: String(pr.product_name),
       productSlug: String(pr.product_slug),
       productType: pr.product_type as ProductType,
-      categoryName: pr.category_name ? String(pr.category_name) : 'Atelier Collection',
+      categoryName: pr.category_name ? String(pr.category_name) : 'Collection',
       isPublished: Boolean(pr.is_published),
       baseSellingPrice: Number(pr.base_selling_price || 0),
       computedUnitPrice: breakdown.unitTotal,
@@ -535,7 +540,7 @@ const SECTION_DEFINITIONS: Array<{
   {
     sectionKey: 'deal_of_the_day',
     defaultTitle: 'Deal of the Day',
-    defaultSubtitle: 'Limited-time atelier steals curated fresh for today',
+    defaultSubtitle: 'Limited-time steals curated fresh for today',
     defaultPriority: 90,
     maxPriceCap: null,
   },
@@ -570,7 +575,7 @@ const SECTION_DEFINITIONS: Array<{
   {
     sectionKey: 'trending_now',
     defaultTitle: 'Trending Now',
-    defaultSubtitle: 'Most coveted silhouettes across our atelier right now',
+    defaultSubtitle: 'Most coveted silhouettes right now',
     defaultPriority: 130,
     maxPriceCap: null,
   },
@@ -626,14 +631,14 @@ const SECTION_DEFINITIONS: Array<{
   {
     sectionKey: 'new_arrivals',
     defaultTitle: 'New Arrivals',
-    defaultSubtitle: 'Fresh seasonal releases crafted in limited atelier batches',
+    defaultSubtitle: 'Fresh seasonal releases crafted in limited batches',
     defaultPriority: 160,
     maxPriceCap: null,
   },
   {
     sectionKey: 'best_deals',
     defaultTitle: 'Best Deals',
-    defaultSubtitle: 'Exclusive markdowns and seasonal atelier promotions',
+    defaultSubtitle: 'Exclusive markdowns and seasonal promotions',
     defaultPriority: 170,
     maxPriceCap: null,
   },

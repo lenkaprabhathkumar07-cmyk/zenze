@@ -345,12 +345,14 @@ export async function getGeminiModelOverview(): Promise<{
 
 function resolveLocalUploadToPart(imageUrl: string): { inlineData: { data: string; mimeType: string } } | null {
   const clean = String(imageUrl || '').trim();
-  if (!clean.startsWith('/uploads/') && !clean.startsWith('/src/assets/')) {
+  const isPublicDemo = clean.startsWith('/demo-products/');
+  if (!clean.startsWith('/uploads/') && !clean.startsWith('/src/assets/') && !isPublicDemo) {
     return null;
   }
   const relPath = clean.replace(/^\/+/, '');
-  const fullPath = path.resolve(process.cwd(), relPath);
-  if (!fullPath.startsWith(process.cwd()) || !fs.existsSync(fullPath)) {
+  const baseDir = isPublicDemo ? path.resolve(process.cwd(), 'public') : process.cwd();
+  const fullPath = path.resolve(baseDir, relPath);
+  if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
     return null;
   }
   const ext = path.extname(fullPath).toLowerCase();

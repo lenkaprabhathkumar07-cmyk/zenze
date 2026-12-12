@@ -644,7 +644,7 @@ export function CartCheckoutPage() {
                   onChange={(e) => setDeliveryMode(e.target.value as 'standard' | 'express')}
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 >
-                  <option value="standard">Standard Atelier Delivery</option>
+                  <option value="standard">Standard Delivery</option>
                   <option value="express">Express Priority Courier</option>
                 </select>
               </div>

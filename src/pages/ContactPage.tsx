@@ -20,7 +20,7 @@ export function ContactPage() {
             <span>Help &amp; Support Center</span>
           </div>
           <h1 className="font-display text-[clamp(1.75rem,3.6vw,2.5rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            {brandName} Client Care &amp; Atelier Support
+            {brandName} Client Care &amp; Support
           </h1>
           <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
             {supportSettings.supportNote ||
@@ -52,7 +52,7 @@ export function ContactPage() {
       <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-6 space-y-5">
           <h2 className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            Direct Atelier Channels
+            Direct Channels
           </h2>
           <div className="space-y-4 text-sm text-[#57544F] dark:text-[#B5B0A8]">
             <div className="flex items-start gap-3">
@@ -93,7 +93,7 @@ export function ContactPage() {
             <div className="flex items-start gap-3">
               <MapPin className="w-4 h-4 mt-1 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
               <div>
-                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Atelier Studios</div>
+                <div className="font-medium text-[#141413] dark:text-[#F5F3EE]">Studios</div>
                 <div>{settings.atelierCity || 'Mumbai · Bengaluru · New Delhi'}</div>
               </div>
             </div>

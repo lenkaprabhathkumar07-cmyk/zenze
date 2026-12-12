@@ -18,7 +18,6 @@ export function CustomerHeader() {
     compareIds,
   } = useStore();
 
-  const [bannerDismissed, setBannerDismissed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -34,21 +33,6 @@ export function CustomerHeader() {
 
   return (
     <div className="sticky top-0 z-40 bg-[#FAF9F7]/95 dark:bg-[#0E0E10]/95 backdrop-blur-md border-b border-[#E8E4DC] dark:border-[#27272C]">
-      {settings.showAnnouncement && settings.announcementText && !bannerDismissed && (
-        <div className="hidden sm:flex items-center justify-between px-6 h-8 bg-[#141413] text-[#F5F3EE] dark:bg-[#1A1A1E] text-xs">
-          <div className="w-4" />
-          <p className="truncate text-center tracking-wide">{settings.announcementText}</p>
-          <button
-            type="button"
-            onClick={() => setBannerDismissed(true)}
-            aria-label="Dismiss announcement"
-            className="text-[#A39F97] hover:text-white transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       <header className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
         {/* Zone 1: Single-element Brand Logo (Secondary on Desktop, Simplified on Mobile) */}
         <button
@@ -58,7 +42,6 @@ export function CustomerHeader() {
           className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer py-1 min-h-[40px]"
         >
           <BrandLogo variant="secondary" imgClassName="h-8 sm:h-9 lg:h-11" className="hidden md:inline-flex" />
-          <BrandLogo variant="simplified" imgClassName="h-6 min-[360px]:h-7 sm:h-8" className="inline-flex md:hidden" />
         </button>
 
         {/* Zone 2a: Balanced Tablet quick navigation (768px - 1023px) */}

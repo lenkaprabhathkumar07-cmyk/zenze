@@ -614,7 +614,7 @@ export function AdminFashionManagement({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-[11px] uppercase tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E] font-medium">
-            Atelier Experience & Bespoke Management
+            Experience & Bespoke Management
           </p>
           <h2 className="font-display text-2xl font-semibold mt-1">
             {staffMode ? 'Tailor Designs & Custom Orders Studio' : 'Fashion Experience Studio'}
@@ -910,7 +910,7 @@ export function AdminFashionManagement({
                     <span>
                       {uploadingField === 'stitchCoutureBannerImage'
                         ? 'Uploading...'
-                        : 'Upload Atelier Couture Banner'}
+                        : 'Upload Couture Banner'}
                     </span>
                     <input
                       type="file"
@@ -1350,7 +1350,7 @@ export function AdminFashionManagement({
                                 [req.id]: { ...draft, adminNotes: e.target.value },
                               }))
                             }
-                            placeholder="Atelier feedback / tailoring notes visible to customer"
+                            placeholder="Feedback / tailoring notes visible to customer"
                             className="w-full px-3 py-1.5 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                           />
                         </div>
@@ -1404,7 +1404,7 @@ export function AdminFashionManagement({
                       required
                       value={tdTailorName}
                       onChange={(e) => setTdTailorName(e.target.value)}
-                      placeholder="e.g. Master Karim & Atelier Team"
+                      placeholder="e.g. Master Karim & Team"
                       className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     />
                   </div>
@@ -1417,7 +1417,7 @@ export function AdminFashionManagement({
                       onChange={(e) => setTdDepartment(e.target.value as 'Womens' | 'Mens')}
                       className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     >
-                      <option value="Womens">Women&apos;s Atelier</option>
+                      <option value="Womens">Women&apos;s</option>
                       <option value="Mens">Men&apos;s Bespoke</option>
                     </select>
                   </div>

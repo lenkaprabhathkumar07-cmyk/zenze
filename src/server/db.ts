@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -58,7 +59,7 @@ export function initDatabase(): void {
       name TEXT NOT NULL,
       product_type TEXT NOT NULL CHECK (product_type IN ('ready_to_ship', 'custom_stitching')),
       category_id INTEGER NOT NULL REFERENCES categories(id),
-      collection_name TEXT NOT NULL DEFAULT 'ZENZE Atelier',
+      collection_name TEXT NOT NULL DEFAULT 'ZENZE',
       description TEXT NOT NULL DEFAULT '',
       is_published INTEGER NOT NULL DEFAULT 1,
       is_trending INTEGER NOT NULL DEFAULT 0,
@@ -2712,7 +2713,7 @@ function seedInitialData(): void {
     [
       'tailor',
       'Master Tailor',
-      'Registered atelier tailor who creates, edits, and manages their own Stitch My Dress designs pending Admin approval.',
+      'Registered tailor who creates, edits, and manages their own Stitch My Dress designs pending Admin approval.',
       ['tailor.manage_own_designs'],
     ],
   ];
@@ -2732,7 +2733,7 @@ function seedInitialData(): void {
         announcementText: 'Complimentary standard delivery on orders above ₹4,999 · Custom-Stitched pieces ship in 10–14 days',
         showAnnouncement: true,
         heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
-        heroSubtitle: 'Discover Ready-to-Ship couture or commission a Custom-Stitched piece crafted exclusively in our atelier.',
+        heroSubtitle: 'Discover Ready-to-Ship couture or commission a Custom-Stitched piece.',
         supportEmail: 'concierge@zenze.fashion',
         supportPhone: '',
         atelierCity: 'Mumbai · Bengaluru · New Delhi',
@@ -2759,7 +2760,7 @@ function seedInitialData(): void {
       submarkLogoDark: '/brand/zenze-submark-white.svg',
       faviconUrl: '/brand/favicon.svg',
       supportEmail: 'concierge@zenze.fashion',
-      footerHeritageLine: 'ZENZE Atelier · Modern Black & White Couture',
+      footerHeritageLine: 'ZENZE · Modern Black & White Couture',
     })
   );
 
@@ -2792,11 +2793,11 @@ function seedInitialData(): void {
     const insertRule = db.prepare(
       `INSERT INTO pricing_rules (rule_name, rule_type, charge_name, calc_mode, amount, is_enabled, applies_to) VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
-    insertRule.run('Standard Atelier Packaging', 'packaging', 'Garment Box & Tissue Packaging', 'flat', 0, 0, 'all');
+    insertRule.run('Standard Packaging', 'packaging', 'Garment Box & Tissue Packaging', 'flat', 0, 0, 'all');
     insertRule.run('Luxury Keepsake Box', 'premium_packaging', 'Premium Keepsake Packaging', 'flat', 0, 0, 'all');
     insertRule.run('Platform Convenience Fee', 'convenience', 'Convenience & Order Care', 'flat', 0, 0, 'all');
     insertRule.run('Standard Tailoring Customization', 'customization', 'Pattern & Fit Customization', 'flat', 0, 0, 'custom_stitching');
-    insertRule.run('Urgent 5-Day Stitching', 'urgent_stitching', 'Priority Atelier Stitching', 'flat', 0, 0, 'custom_stitching');
+    insertRule.run('Urgent 5-Day Stitching', 'urgent_stitching', 'Priority Stitching', 'flat', 0, 0, 'custom_stitching');
     insertRule.run('GST Apparel Tax', 'tax', 'GST (Apparel)', 'percent', 0, 0, 'all');
   }
 
@@ -2906,7 +2907,7 @@ function seedInitialData(): void {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'account_carousel', ?, ?, ?, 1)
       `);
       insertBanner.run(
-        'Refer & Earn Atelier Privileges',
+        'Refer & Earn Privileges',
         'Share your personal ZENZE referral code with friends and unlock seasonal couture rewards.',
         'Refer Now',
         'none',
@@ -3093,6 +3094,74 @@ function seedInitialData(): void {
   const taskCountRow = db.prepare(`SELECT COUNT(*) AS cnt FROM tasks_and_games`).get() as { cnt: number };
   if (taskCountRow.cnt === 0) {
     // Flagship Medium General Knowledge suite will seed below; keep empty so no legacy fashion placeholders appear
+  }
+
+  const removeAtelierMigration = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_remove_atelier_v1_migrated'`)
+    .get();
+  if (!removeAtelierMigration) {
+    const wsRow = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = 'website_settings'`)
+      .get() as { value_json: string } | undefined;
+    if (wsRow?.value_json) {
+      try {
+        const ws = JSON.parse(wsRow.value_json);
+        if (typeof ws.heroSubtitle === 'string' && /atelier/i.test(ws.heroSubtitle)) {
+          ws.heroSubtitle = ws.heroSubtitle
+            .replace(/\s*crafted exclusively in our atelier\.?/gi, '.')
+            .replace(/\s*\batelier\b\s*/gi, ' ')
+            .replace(/\s+\./g, '.')
+            .trim();
+          db.prepare(`UPDATE admin_settings SET value_json = ? WHERE key = 'website_settings'`).run(
+            JSON.stringify(ws)
+          );
+        }
+      } catch {}
+    }
+
+    const biRow = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = 'brand_identity'`)
+      .get() as { value_json: string } | undefined;
+    if (biRow?.value_json) {
+      try {
+        const bi = JSON.parse(biRow.value_json);
+        if (typeof bi.footerHeritageLine === 'string' && /atelier/i.test(bi.footerHeritageLine)) {
+          bi.footerHeritageLine = bi.footerHeritageLine
+            .replace(/\s*\batelier\b/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+          db.prepare(`UPDATE admin_settings SET value_json = ? WHERE key = 'brand_identity'`).run(
+            JSON.stringify(bi)
+          );
+        }
+      } catch {}
+    }
+
+    db.prepare(
+      `UPDATE products SET fabric_quality = 'Grade A · 110 GSM' WHERE fabric_quality = 'Atelier Grade A · 110 GSM'`
+    ).run();
+    db.prepare(
+      `UPDATE products SET collection_name = 'ZENZE Mens' WHERE collection_name = 'ZENZE Mens Atelier'`
+    ).run();
+    db.prepare(
+      `UPDATE products SET collection_name = 'ZENZE' WHERE collection_name = 'ZENZE Atelier'`
+    ).run();
+    db.prepare(
+      `UPDATE homepage_banners SET title = 'Refer & Earn Privileges' WHERE title = 'Refer & Earn Atelier Privileges'`
+    ).run();
+    db.prepare(
+      `UPDATE pricing_rules SET rule_name = 'Standard Packaging' WHERE rule_name = 'Standard Atelier Packaging'`
+    ).run();
+    db.prepare(
+      `UPDATE pricing_rules SET charge_name = 'Priority Stitching' WHERE charge_name = 'Priority Atelier Stitching'`
+    ).run();
+    db.prepare(
+      `UPDATE role_permissions SET description = 'Registered tailor who creates, edits, and manages their own Stitch My Dress designs pending Admin approval.' WHERE role_key = 'tailor' AND description LIKE '%atelier%'`
+    ).run();
+
+    db.prepare(`INSERT INTO admin_settings (key, value_json) VALUES ('zenze_remove_atelier_v1_migrated', ?)`).run(
+      JSON.stringify({ migratedAt: new Date().toISOString() })
+    );
   }
 
   // One-time migration to enforce ZENZE fixed catalog structure (₹150 wholesale / ₹50 pack / ₹50 deliv / ₹50 alloc, ₹499 normal / ₹350 task, ₹0 extra checkout fees, 0% default GST)
@@ -3424,6 +3493,14 @@ function seedInitialData(): void {
       JSON.stringify({ migratedAt: new Date().toISOString(), count: createdIds.length })
     );
   }
+
+  // 25. Add is_demo marker column and seed 100 realistic demo products (50 Mens, 50 Womens) idempotently
+  const prodCols25 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
+  const prodColSet25 = new Set(prodCols25.map((c) => c.name));
+  if (!prodColSet25.has('is_demo')) {
+    db.exec(`ALTER TABLE products ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;`);
+  }
+  seedDemo100ProductsIfNeeded(db);
 }
 
 function seedProducts(): void {
@@ -3485,7 +3562,7 @@ function seedProducts(): void {
       1,
       'Mulberry Chanderi Silk',
       '100% Pure Mulberry Silk',
-      'Atelier Grade A · 110 GSM',
+      'Grade A · 110 GSM',
       'Pure Silk with Mulmul Lining',
       '56 inches (Floor Length)',
       'Sculpted Jewel Neckline',
@@ -3618,7 +3695,7 @@ function seedProducts(): void {
       'Ivory Raw Silk Tailored Bandhgala Set',
       'custom_stitching',
       catMap.get('mens-bandhgala') || 4,
-      'ZENZE Mens Atelier',
+      'ZENZE Mens',
       'Bespoke two-piece ivory raw silk Bandhgala jacket paired with crisp tapered trousers. Finished with tonal thread embroidery along the mandarin collar, placket, and cuffs.',
       1,
       1,

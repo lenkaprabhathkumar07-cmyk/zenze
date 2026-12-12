@@ -19,7 +19,7 @@ export function CustomerFooter() {
             <BrandLogo variant="primary" imgClassName="h-14 sm:h-20" />
           </button>
           <p className="text-sm text-[#6B6862] dark:text-[#A39F97] max-w-md leading-relaxed">
-            {brandIdentity.tagline || settings.tagline} Curated Ready-to-Ship apparel and bespoke Custom-Stitched couture crafted in our signature atelier.
+            {brandIdentity.tagline || settings.tagline} Curated Ready-to-Ship apparel and bespoke Custom-Stitched couture.
           </p>
           <p className="text-xs text-[#8E8980] pt-1 break-words">
             {settings.atelierCity} · {brandIdentity.supportEmail || settings.supportEmail}
@@ -104,8 +104,8 @@ export function CustomerFooter() {
       </div>
 
       <div className="border-t border-[#E8E4DC] dark:border-[#27272C] py-5 px-4 sm:px-6 max-w-7xl 2xl:max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 sm:gap-3 text-center sm:text-left text-xs text-[#8E8980]">
-        <span>© {new Date().getFullYear()} {brandName} Atelier. All rights reserved.</span>
-        <span>{brandIdentity.footerHeritageLine || 'ZENZE Atelier · Modern Black & White Couture'}</span>
+        <span>© {new Date().getFullYear()} {brandName}. All rights reserved.</span>
+        <span>{brandIdentity.footerHeritageLine || 'ZENZE · Modern Black & White Couture'}</span>
       </div>
     </footer>
   );

@@ -333,7 +333,7 @@ export function TailorDesignStudio({
               onChange={(e) => setDepartment(e.target.value as FashionDepartment)}
               className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             >
-              <option value="Womens">Women&apos;s Atelier</option>
+              <option value="Womens">Women&apos;s</option>
               <option value="Mens">Men&apos;s Bespoke</option>
             </select>
           </div>

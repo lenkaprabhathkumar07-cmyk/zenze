@@ -58,7 +58,7 @@ const VARIANT_META: Array<{
   {
     variant: 'submark',
     title: '4. Submark Logo',
-    usage: 'Editorial monogram dividers, atelier seal & luxury packaging emblem',
+    usage: 'Editorial monogram dividers, seal & luxury packaging emblem',
     lightKey: 'submarkLogoLight',
     darkKey: 'submarkLogoDark',
   },
@@ -332,7 +332,7 @@ export function AdminBrandIdentity({
                 previewSurface === 'dark' ? 'text-white/60' : 'text-black/55'
               }`}
             >
-              {previewViewport === 'desktop' ? 'Atelier · Collections · Shop' : 'Menu'}
+              {previewViewport === 'desktop' ? 'Collections · Shop' : 'Menu'}
             </div>
           </div>
 
@@ -388,7 +388,7 @@ export function AdminBrandIdentity({
               previewSurface === 'dark' ? 'border-white/10 text-white/70' : 'border-black/10 text-black/65'
             }`}
           >
-            <span>{draft.footerHeritageLine || `${draft.brandName} Atelier`}</span>
+            <span>{draft.footerHeritageLine || draft.brandName}</span>
             <span>{draft.supportEmail}</span>
           </div>
         </div>
@@ -447,7 +447,7 @@ export function AdminBrandIdentity({
                 type="text"
                 value={draft.footerHeritageLine}
                 onChange={(e) => setDraft({ ...draft, footerHeritageLine: e.target.value })}
-                placeholder="ZENZE Atelier · Modern Black & White Couture"
+                placeholder="ZENZE · Modern Black & White Couture"
                 className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>

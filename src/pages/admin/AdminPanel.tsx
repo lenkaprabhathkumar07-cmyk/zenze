@@ -3,6 +3,8 @@ import {
   Bot,
   Edit3,
   Gamepad2,
+  Gift,
+  Headphones,
   LogOut,
   Menu,
   Moon,
@@ -12,6 +14,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Star,
   Sun,
   Users,
   X,
@@ -24,9 +27,12 @@ import { formatINR } from '../../lib/format';
 import type { Category, Product, UserProfile } from '../../shared/types';
 import { AdminAiAssistant } from './AdminAiAssistant';
 import { AdminProductEditor } from './AdminProductEditor';
+import { AdminReferralsRewards } from './AdminReferralsRewards';
+import { AdminReviewsModeration } from './AdminReviewsModeration';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
 import { AdminStaffManagement } from './AdminStaffManagement';
 import { AdminStitchRequests } from './AdminStitchRequests';
+import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminTasksGames } from './AdminTasksGames';
 
 type AdminNavId =
@@ -36,7 +42,10 @@ type AdminNavId =
   | 'stitch_requests'
   | 'staff_tailors'
   | 'tasks_games'
-  | 'orders';
+  | 'orders'
+  | 'reviews'
+  | 'referrals_rewards'
+  | 'support_settings';
 
 const NAV_ITEMS: Array<{
   id: Exclude<AdminNavId, 'add_product'>;
@@ -47,6 +56,9 @@ const NAV_ITEMS: Array<{
   { id: 'products', label: 'Products', icon: ShoppingBag },
   { id: 'stitch_requests', label: 'Stitch My Dress Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
+  { id: 'reviews', label: 'Reviews Moderation', icon: Star },
+  { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
+  { id: 'support_settings', label: 'Support Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
   { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
 ];
@@ -64,7 +76,11 @@ interface AdminOverviewData {
 export function AdminPanel() {
   const { adminUser, adminToken, setAdminAuth, theme, toggleTheme, refreshStorefront } = useStore();
   const [activeNav, setActiveNav] = useState<AdminNavId>('ai_assistant');
-  const [productFilter, setProductFilter] = useState<'all' | 'ready_to_ship' | 'custom_stitching'>('all');
+  const [productFilter, setProductFilter] = useState<
+    'all' | 'ready_to_ship' | 'custom_stitching' | 'real_only' | 'demo_only'
+  >('all');
+  const [productSearch, setProductSearch] = useState('');
+  const [demoBulkBusy, setDemoBulkBusy] = useState(false);
   const [setupState, setSetupState] = useState<{ requiresSetup: boolean; hasEnvAdmin: boolean } | null>(null);
 
   const [email, setEmail] = useState('');
@@ -220,10 +236,26 @@ export function AdminPanel() {
     await Promise.all([loadAdminData(), refreshStorefront()]);
   };
 
-  const filteredProducts =
-    productFilter === 'all'
-      ? adminProducts
-      : adminProducts.filter((p) => p.productType === productFilter);
+  const realProductsCount = adminProducts.filter((p) => !p.isDemo).length;
+  const demoProductsCount = adminProducts.filter((p) => p.isDemo).length;
+  const publishedDemoCount = adminProducts.filter((p) => p.isDemo && p.isPublished).length;
+
+  const filteredProducts = adminProducts.filter((p) => {
+    if (productFilter === 'ready_to_ship' && p.productType !== 'ready_to_ship') return false;
+    if (productFilter === 'custom_stitching' && p.productType !== 'custom_stitching') return false;
+    if (productFilter === 'real_only' && p.isDemo) return false;
+    if (productFilter === 'demo_only' && !p.isDemo) return false;
+    if (productSearch.trim()) {
+      const q = productSearch.trim().toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.productCode || '').toLowerCase().includes(q) ||
+        p.categoryName.toLowerCase().includes(q) ||
+        p.parentSection.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
 
   const activeTitle =
     activeNav === 'add_product'
@@ -394,7 +426,15 @@ export function AdminPanel() {
                     <h2 className="font-display text-xl sm:text-2xl font-semibold mr-2">
                       Products Catalog
                     </h2>
-                    {(['all', 'ready_to_ship', 'custom_stitching'] as const).map((key) => (
+                    {(
+                      [
+                        ['all', `All (${adminProducts.length})`],
+                        ['real_only', `Real (${realProductsCount})`],
+                        ['demo_only', `Demo / Test (${demoProductsCount})`],
+                        ['ready_to_ship', 'Ready-to-Ship'],
+                        ['custom_stitching', 'Custom Stitching'],
+                      ] as const
+                    ).map(([key, label]) => (
                       <button
                         key={key}
                         type="button"
@@ -405,11 +445,7 @@ export function AdminPanel() {
                             : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
                         }`}
                       >
-                        {key === 'all'
-                          ? `All (${adminProducts.length})`
-                          : key === 'ready_to_ship'
-                            ? 'Ready-to-Ship'
-                            : 'Custom Stitching'}
+                        {label}
                       </button>
                     ))}
                   </div>
@@ -436,13 +472,51 @@ export function AdminPanel() {
                   </div>
                 </div>
 
+                {demoProductsCount > 0 && (
+                  <div className="p-3.5 rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/70 dark:bg-[#422006]/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="text-[#92400E] dark:text-[#FCD34D]">
+                      <strong>DEMO / TEST CATALOG:</strong> {demoProductsCount} testing products ({publishedDemoCount} visible on storefront, {demoProductsCount - publishedDemoCount} hidden). Real products: {realProductsCount}.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={productSearch}
+                        onChange={(e) => setProductSearch(e.target.value)}
+                        placeholder="Search by name, code, category..."
+                        className="px-3 py-1.5 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs min-w-[210px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={demoBulkBusy}
+                        onClick={async () => {
+                          setDemoBulkBusy(true);
+                          try {
+                            await apiRequest('/api/admin/demo-products/visibility', {
+                              method: 'POST',
+                              token: adminToken,
+                              body: { isPublished: publishedDemoCount === 0 },
+                            });
+                            await refreshAll();
+                          } finally {
+                            setDemoBulkBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-md border border-[#141413]/20 dark:border-white/20 bg-white dark:bg-[#16161A] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {publishedDemoCount > 0 ? 'Hide All Demo Products' : 'Publish All Demo Products'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
-                  <table className="w-full min-w-[700px] text-left text-xs">
+                  <table className="w-full min-w-[760px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
                         <th className="py-2 pr-4">Dress</th>
                         <th className="py-2 pr-4">Type</th>
                         <th className="py-2 pr-4">Normal Price</th>
+                        <th className="py-2 pr-4">Stock</th>
                         <th className="py-2 pr-4">Task Special</th>
                         <th className="py-2 pr-4">Status</th>
                         <th className="py-2 text-right">Actions</th>
@@ -461,9 +535,16 @@ export function AdminPanel() {
                                 />
                               </div>
                               <div>
-                                <div className="font-semibold">{p.name}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold">{p.name}</span>
+                                  {p.isDemo && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#422006] dark:text-[#FCD34D] text-[10px] font-semibold">
+                                      DEMO / TEST PRODUCT
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-[11px] text-[#6B6862]">
-                                  <span className="font-mono-tabular">{p.productCode}</span> · {p.categoryName} · {p.variants.length} shades
+                                  <span className="font-mono-tabular">{p.productCode}</span> · {p.parentSection} · {p.categoryName} · {p.variants.length} shades
                                 </div>
                               </div>
                             </div>
@@ -474,7 +555,15 @@ export function AdminPanel() {
                               : 'Ready-to-Ship'}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular font-semibold">
-                            {formatINR(p.adminPricing?.sellingPrice || 0)}
+                            {formatINR(p.priceBreakdown?.unitTotal ?? p.adminPricing?.sellingPrice ?? 0)}
+                            {p.priceBreakdown && p.priceBreakdown.originalUnitPrice > p.priceBreakdown.unitTotal && (
+                              <span className="ml-1.5 text-[11px] text-[#8E8980] line-through font-normal">
+                                {formatINR(p.priceBreakdown.originalUnitPrice)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 pr-4 font-mono-tabular">
+                            {p.totalStockQty ?? 0}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular text-[#8C1D2F]">
                             {p.tasksEnabled && p.taskCompletionPrice != null
@@ -570,6 +659,18 @@ export function AdminPanel() {
 
             {activeNav === 'orders' && (
               <AdminSimpleOrders token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'reviews' && (
+              <AdminReviewsModeration token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'referrals_rewards' && (
+              <AdminReferralsRewards token={adminToken} />
+            )}
+
+            {activeNav === 'support_settings' && (
+              <AdminSupportSettings token={adminToken} onRefresh={refreshAll} />
             )}
           </div>
         </main>

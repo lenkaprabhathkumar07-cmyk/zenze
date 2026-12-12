@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
-import type { Category, Product } from '../../shared/types';
+import { MANUAL_ORDER_STATUSES, type Category, type Product } from '../../shared/types';
 
 export type AdminOperationsSection =
   | 'categories'
@@ -17,30 +17,9 @@ export type AdminOperationsSection =
   | 'refunds'
   | 'reports';
 
-const READY_STATUSES = [
-  'Order Confirmed',
-  'Processing',
-  'Packed',
-  'Shipped',
-  'Out for Delivery',
-  'Delivered',
-  'Cancelled',
-];
+const READY_STATUSES: readonly string[] = MANUAL_ORDER_STATUSES;
 
-const CUSTOM_STATUSES = [
-  'Advance Payment Received',
-  'Measurement Pending',
-  'Measurements Received',
-  'Customization Review',
-  'Stitching Started',
-  'Stitching Completed',
-  'Quality Check',
-  'Packed',
-  'Shipped',
-  'Out for Delivery',
-  'Delivered',
-  'Cancelled',
-];
+const CUSTOM_STATUSES: readonly string[] = MANUAL_ORDER_STATUSES;
 
 export function AdminOperations({
   section,

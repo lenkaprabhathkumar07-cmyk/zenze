@@ -49,7 +49,7 @@ export async function dispatchCustomMeasurementWhatsApp(params: {
     `Order ID: ${params.orderNumber}`,
     `Design: ${params.designName}`,
     `Colour: ${params.colorName}`,
-    `Fabric: ${params.fabricSelected || 'Atelier Selected'}`,
+    `Fabric: ${params.fabricSelected || 'Selected'}`,
     `Please submit your body measurements & customization preferences within 12 hours using your secure link:`,
     measurementLink,
   ].join('\n');

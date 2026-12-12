@@ -70,7 +70,13 @@ import type {
 
 function isSafeLocalImage(url: string): boolean {
   const clean = String(url || '').trim();
-  return clean.startsWith('/uploads/') || clean.startsWith('/src/assets/') || clean.startsWith('/challenge-art/');
+  if (clean.includes('..')) return false;
+  return (
+    clean.startsWith('/uploads/') ||
+    clean.startsWith('/src/assets/') ||
+    clean.startsWith('/challenge-art/') ||
+    clean.startsWith('/demo-products/')
+  );
 }
 
 function parseSqlTimestampMs(ts: unknown): number | null {
@@ -1804,7 +1810,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           draft.productType,
           resolvedCategoryId,
           draft.department === 'Mens' ? 'ZENZE Menswear' : 'ZENZE Womenswear',
-          draft.description.trim() || `${draft.name} crafted with ${draft.fabricName || 'atelier fabric'}.`,
+          draft.description.trim() || `${draft.name}${draft.fabricName ? ` crafted with ${draft.fabricName}` : ''}.`,
           draft.dressType.trim(),
           draft.seoTitle.trim() || `${draft.name} | ZENZE`,
           draft.searchKeywords.trim(),

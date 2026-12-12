@@ -82,7 +82,7 @@ export function StitchMyDressPage() {
   const [s1MeasurementMode, setS1MeasurementMode] = useState<'standard' | 'custom'>('custom');
   const [s1StandardSize, setS1StandardSize] = useState('M');
   const [s1Measurements, setS1Measurements] = useState(EMPTY_MEASUREMENTS);
-  const [s1NeckPref, setS1NeckPref] = useState('Original Atelier Design');
+  const [s1NeckPref, setS1NeckPref] = useState('Original Design');
   const [s1SleevePref, setS1SleevePref] = useState('Original Sleeve Spec');
   const [s1FitPref, setS1FitPref] = useState('Tailored Fit');
   const [s1Urgent, setS1Urgent] = useState(false);
@@ -91,7 +91,7 @@ export function StitchMyDressPage() {
   useEffect(() => {
     setS1VariantIdx(0);
     if (activeProd) {
-      setS1NeckPref(activeProd.neckDesign || 'Original Atelier Design');
+      setS1NeckPref(activeProd.neckDesign || 'Original Design');
       setS1SleevePref(activeProd.sleeveLength || 'Original Sleeve Spec');
       setS1FitPref(activeProd.fitType || 'Tailored Fit');
     }
@@ -597,7 +597,7 @@ export function StitchMyDressPage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Design Selector Column */}
             <div className="lg:col-span-5 space-y-4">
-              <h2 className="font-display text-2xl font-semibold">1. Select Atelier Design</h2>
+              <h2 className="font-display text-2xl font-semibold">1. Select Design</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 max-h-[540px] overflow-y-auto pr-1">
                 {stitchableProducts.map((p) => {
                   const selected = activeProd?.id === p.id;
@@ -659,7 +659,7 @@ export function StitchMyDressPage() {
                           Material: <strong>{activeProd.dressMaterial || activeProd.fabricName}</strong>
                         </span>
                         <span>
-                          Craft: <strong>{activeProd.embroideryDetails || 'Tailored Atelier Finish'}</strong>
+                          Craft: <strong>{activeProd.embroideryDetails || 'Tailored Finish'}</strong>
                         </span>
                       </div>
                     </div>
@@ -787,8 +787,8 @@ export function StitchMyDressPage() {
                         onChange={(e) => setS1NeckPref(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                       >
-                        <option value={activeProd.neckDesign || 'Original Atelier Design'}>
-                          {activeProd.neckDesign || 'Original Atelier Design'}
+                        <option value={activeProd.neckDesign || 'Original Design'}>
+                          {activeProd.neckDesign || 'Original Design'}
                         </option>
                         <option value="Sweetheart Neck">Sweetheart Neck</option>
                         <option value="Round Boat Neck">Round Boat Neck</option>
@@ -844,7 +844,7 @@ export function StitchMyDressPage() {
                       onChange={(e) => setS1Urgent(e.target.checked)}
                       className="rounded border-[#E8E4DC]"
                     />
-                    <span>Priority Urgent Stitching (cuts ~3 days · +₹450 express atelier priority)</span>
+                    <span>Priority Urgent Stitching (cuts ~3 days · +₹450 express priority)</span>
                   </label>
 
                   {/* Summary + Add to Cart */}

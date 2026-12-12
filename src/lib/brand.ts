@@ -15,7 +15,7 @@ export const DEFAULT_BRAND_IDENTITY: BrandIdentityConfig = {
   submarkLogoDark: '/brand/zenze-submark-white.svg',
   faviconUrl: '/brand/favicon.svg',
   supportEmail: 'concierge@zenze.fashion',
-  footerHeritageLine: 'ZENZE Atelier · Modern Black & White Couture',
+  footerHeritageLine: 'ZENZE · Modern Black & White Couture',
 };
 
 export const ZENZE_LOGO_PRESETS: Record<

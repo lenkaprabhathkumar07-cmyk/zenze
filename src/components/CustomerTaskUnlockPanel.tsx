@@ -219,7 +219,7 @@ export function CustomerTaskUnlockPanel({
         <div className="grid grid-cols-2 gap-3 pt-2">
           <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
             <span className="block text-[10px] uppercase tracking-[0.16em] text-[#6B6862]">
-              Normal Atelier Price
+              Normal Price
             </span>
             <span className="font-mono-tabular text-sm sm:text-base font-medium line-through text-[#8E8980]">
               {formatINR(session.normalPrice)}

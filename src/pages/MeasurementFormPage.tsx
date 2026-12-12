@@ -103,7 +103,7 @@ export function MeasurementFormPage({ orderNumber }: { orderNumber: string }) {
         },
       });
       setSaved(true);
-      showToast('Measurements and customization requests saved for our atelier tailors.');
+      showToast('Measurements and customization requests saved for our tailors.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not submit measurements.');
     } finally {
@@ -159,7 +159,7 @@ export function MeasurementFormPage({ orderNumber }: { orderNumber: string }) {
       <div className="pb-6 border-b border-[#E8E4DC] dark:border-[#27272C] mb-6 sm:mb-8 space-y-1">
         <div className="inline-flex items-center gap-2 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
           <Ruler className="w-4 h-4" />
-          <span>ZENZE Atelier Measurement Concierge</span>
+          <span>ZENZE Measurement Concierge</span>
         </div>
         <h1 className="font-display text-[clamp(1.5rem,3.5vw,2rem)] leading-[1.15] font-semibold text-[#141413] dark:text-[#F5F3EE] break-words">
           Measurements & Customizations · {data.order.orderNumber}
@@ -330,7 +330,7 @@ export function MeasurementFormPage({ orderNumber }: { orderNumber: string }) {
           disabled={submitting}
           className="w-full sm:w-auto min-h-[44px] px-6 py-3 text-sm font-medium bg-[#8C1D2F] text-white hover:bg-[#701625] rounded-lg cursor-pointer disabled:opacity-50"
         >
-          {submitting ? 'Saving Measurements...' : 'Submit Measurements to Atelier'}
+          {submitting ? 'Saving Measurements...' : 'Submit Measurements'}
         </button>
       </form>
     </div>

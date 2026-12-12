@@ -61,7 +61,7 @@ const HOMEPAGE_SECTION_TARGETS = [
 
 function filenameToTitle(name: string): string {
   const base = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-  if (!base) return 'ZENZE Atelier Collection';
+  if (!base) return 'ZENZE Collection';
   return base.replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
@@ -315,8 +315,8 @@ export function AdminHeroBannerManagement({
           token: adminToken,
           body: {
             title: filenameToTitle(file.name),
-            subtitle: 'ZENZE ATELIER · YOUR VISION, OUR CREATION',
-            description: 'Discover Ready-to-Ship couture or commission a Custom-Stitched piece crafted exclusively in our atelier.',
+            subtitle: 'ZENZE · YOUR VISION, OUR CREATION',
+            description: 'Discover Ready-to-Ship couture or commission a Custom-Stitched piece.',
             buttonText: 'Explore Collection',
             offerText: '',
             discountType: 'none',
@@ -589,7 +589,7 @@ export function AdminHeroBannerManagement({
                   type="text"
                   value={subtitle}
                   onChange={(e) => setSubtitle(e.target.value)}
-                  placeholder="e.g. ZENZE ATELIER · FESTIVE EDIT"
+                  placeholder="e.g. ZENZE · FESTIVE EDIT"
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
@@ -626,7 +626,7 @@ export function AdminHeroBannerManagement({
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="e.g. Discover Ready-to-Ship couture or commission a Custom-Stitched piece crafted exclusively in our atelier."
+                  placeholder="e.g. Discover Ready-to-Ship couture or commission a Custom-Stitched piece."
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
@@ -840,7 +840,7 @@ export function AdminHeroBannerManagement({
               <Images className="w-9 h-9 text-[#8C1D2F] mx-auto opacity-80" />
               <p className="text-sm font-semibold">No dynamic hero banners uploaded yet</p>
               <p className="text-xs text-[#6B6862] max-w-md mx-auto">
-                The customer homepage currently displays the default ZENZE Atelier hero banner. Upload single or multiple hero images (20+ supported) to enable automatic 3-second fade rotation.
+                The customer homepage currently displays the default ZENZE hero banner. Upload single or multiple hero images (20+ supported) to enable automatic 3-second fade rotation.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <label className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer">

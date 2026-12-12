@@ -81,7 +81,7 @@ function buildSimplePdfBlob(lines: string[]): Blob {
 function downloadMonthlyReportPdf(report: MonthlyStaffReport) {
   const monthLabel = `${MONTHS[report.month - 1] || report.month} ${report.year}`;
   const lines: string[] = [
-    `ZENZE ATELIER - MONTHLY EMPLOYEE SALARY & DELIVERY REPORT (${monthLabel})`,
+    `ZENZE - MONTHLY EMPLOYEE SALARY & DELIVERY REPORT (${monthLabel})`,
     `Period: ${report.startDate} to ${report.endDate}`,
     `--------------------------------------------------------------------------------`,
     `Employee Name: ${report.staff.fullName}    Staff ID: ${report.staff.staffCode}`,

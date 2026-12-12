@@ -70,9 +70,6 @@ export function StyleSelectionPage() {
           <div className="flex justify-center">
             <BrandLogo variant="primary" imgClassName="h-12 sm:h-16" />
           </div>
-          <div className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E] break-words">
-            <span>{customerUser ? `Signed in as ${customerUser.name}` : 'ZENZE Wardrobe Entry'}</span>
-          </div>
           <h1 className="font-display text-[clamp(2rem,5vw,3.75rem)] font-semibold tracking-tight text-balance uppercase leading-[1.08]">
             {pageHeading}
           </h1>
@@ -82,32 +79,6 @@ export function StyleSelectionPage() {
               : 'Select your curated fashion universe.'}
           </p>
         </header>
-
-        {/* Returning customer preserved preference quick-continue bar */}
-        {savedStyle && (
-          <div className="max-w-3xl mx-auto rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-            <div className="space-y-0.5 text-center sm:text-left">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                Saved Style Preference
-              </div>
-              <p className="text-sm font-medium">
-                Continue in{' '}
-                <span className="font-semibold">
-                  {savedStyle === 'Mens' ? "BOY — Men's Fashion" : "GIRL — Women's Fashion"}
-                </span>
-                , or choose a card below to switch anytime.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate(savedStyle === 'Mens' ? '/mens' : '/womens')}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Continue to {savedStyle === 'Mens' ? "Men's Fashion" : "Women's Fashion"}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
 
         {/* Two Large Premium Visual Fashion Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8">

@@ -465,13 +465,10 @@ export function AdminPricingDelivery({
               />
             </div>
             <div>
-              <label className="block font-medium mb-1">Support Phone</label>
-              <input
-                type="text"
-                value={webSettings.supportPhone}
-                onChange={(e) => setWebSettings({ ...webSettings, supportPhone: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
+              <label className="block font-medium mb-1">Customer Support Phone</label>
+              <div className="px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#6B6862] dark:text-[#A39F97]">
+                Managed in Admin → <strong>Support Settings</strong> (validated &amp; toggle-controlled).
+              </div>
             </div>
           </div>
           <button

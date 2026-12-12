@@ -57,7 +57,15 @@ export const DEFAULT_FASHION_CONFIG: FashionExperienceConfig = {
 export function isSafeAssetOrUploadUrl(url: string): boolean {
   const clean = url.trim();
   if (!clean) return true;
-  if (clean.startsWith('/uploads/') || clean.startsWith('/src/assets/') || clean.startsWith('/brand/')) return true;
+  if (
+    !clean.includes('..') &&
+    (clean.startsWith('/uploads/') ||
+      clean.startsWith('/src/assets/') ||
+      clean.startsWith('/brand/') ||
+      clean.startsWith('/demo-products/'))
+  ) {
+    return true;
+  }
   try {
     const parsed = new URL(clean);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -389,7 +397,7 @@ export function mapTailorDesignBooking(
     designImages,
     fabricDetails: row.fabric_details ? String(row.fabric_details) : undefined,
     stitchingDetails: row.stitching_details ? String(row.stitching_details) : undefined,
-    tailorName: String(row.tailor_name || row.tailor_name_snapshot || 'Atelier Master Tailor'),
+    tailorName: String(row.tailor_name || row.tailor_name_snapshot || 'Master Tailor'),
     userId: Number(row.user_id),
     customerName: String(row.customer_name || ''),
     customerEmail: String(row.customer_email || ''),

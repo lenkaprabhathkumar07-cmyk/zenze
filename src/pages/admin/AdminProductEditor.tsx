@@ -61,7 +61,7 @@ export function AdminProductEditor({
     initialProduct?.categoryId || categories[0]?.id || 1
   );
   const [collectionName, setCollectionName] = useState(
-    initialProduct?.collectionName || 'ZENZE Atelier'
+    initialProduct?.collectionName || 'ZENZE'
   );
   const [supplierName, setSupplierName] = useState(initialProduct?.supplierName || '');
   const [supplierContact, setSupplierContact] = useState(initialProduct?.supplierContact || '');
@@ -495,6 +495,14 @@ export function AdminProductEditor({
           </button>
         )}
       </div>
+
+      {initialProduct?.isDemo && (
+        <div className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#422006]/60 border border-[#F59E0B]/40 text-[#92400E] dark:text-[#FCD34D] text-xs flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>DEMO / TEST PRODUCT:</strong> This item is part of the 100-item catalog test dataset. Any edits to price, stock, images, or status will persist cleanly in the database.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">

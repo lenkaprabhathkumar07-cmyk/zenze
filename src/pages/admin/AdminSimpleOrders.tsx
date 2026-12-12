@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, Clock, Loader2, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
-import type { ReturnPolicyConfig } from '../../shared/types';
+import {
+  MANUAL_ORDER_STATUSES,
+  type OrderStatusHistoryItem,
+  type ReturnPolicyConfig,
+} from '../../shared/types';
 import { AdminReturnManagement } from './AdminReturnManagement';
 
 interface Props {
@@ -34,6 +38,7 @@ interface SimpleOrderRecord {
   orderPricingType: string;
   created_at: string;
   items: SimpleOrderItem[];
+  statusHistory?: OrderStatusHistoryItem[];
   returnSummary: {
     returnId: number;
     returnNumber: string;
@@ -52,20 +57,7 @@ interface SimpleOrderRecord {
   } | null;
 }
 
-const ORDER_STATUS_OPTIONS = [
-  'New Order',
-  'Confirmed',
-  'Processing',
-  'Packed',
-  'Shipped',
-  'Delivered',
-  'Cancelled',
-  'Return Requested',
-  'Return Approved',
-  'Returned',
-  'Refund Pending',
-  'Refunded',
-];
+const ORDER_STATUS_OPTIONS: readonly string[] = MANUAL_ORDER_STATUSES;
 
 const PAYMENT_STATUS_OPTIONS = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
 
@@ -77,6 +69,9 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const [savingId, setSavingId] = useState<number | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [draftStatusById, setDraftStatusById] = useState<Record<number, string>>({});
+  const [draftPaymentById, setDraftPaymentById] = useState<Record<number, string>>({});
+  const [draftNoteById, setDraftNoteById] = useState<Record<number, string>>({});
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -100,13 +95,17 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
     setSavingId(orderId);
     setToast(null);
     try {
+      const statusNote = (draftNoteById[orderId] || '').trim();
       await apiRequest(`/api/admin/orders/${orderId}/simple-update`, {
         method: 'PUT',
         token,
-        body: { orderStatus, paymentStatus },
+        body: { orderStatus, paymentStatus, statusNote: statusNote || undefined },
       });
+      setDraftNoteById((prev) => ({ ...prev, [orderId]: '' }));
       setToast(`Order updated manually (${orderStatus} · ${paymentStatus}).`);
       await Promise.all([loadOrders(), onRefresh()]);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Unable to update order status.');
     } finally {
       setSavingId(null);
     }
@@ -362,22 +361,50 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   </div>
                 )}
 
-                <div className="pt-2 border-t border-[#E8E4DC]/60 dark:border-[#27272C]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#6B6862]">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#8C1D2F]" />
-                    <span>Manual Admin Authorization Only</span>
+                {ord.statusHistory && ord.statusHistory.length > 0 && (
+                  <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC]/80 dark:border-[#27272C] space-y-1.5 text-[11px]">
+                    <div className="font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] flex items-center gap-1.5">
+                      <Clock className="w-3 h-3" />
+                      <span>Manual Order Status History</span>
+                    </div>
+                    <ul className="space-y-1">
+                      {ord.statusHistory.map((h) => (
+                        <li key={h.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong className="text-[#141413] dark:text-[#F5F3EE]">{h.status}</strong>
+                            {h.note ? <span className="text-[#6B6862]"> — {h.note}</span> : null}
+                          </span>
+                          <span className="font-mono-tabular text-[#6B6862]">
+                            {formatDate(h.createdAt)} · {h.updatedBy}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#E8E4DC]/60 dark:border-[#27272C]/60 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#6B6862]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#8C1D2F]" />
+                      <span>Manual Admin Control Only · Latest: <strong>{ord.order_status}</strong></span>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <select
                       aria-label={`Order status for ${ord.order_number}`}
-                      value={ord.order_status}
+                      value={draftStatusById[ord.id] ?? ord.order_status}
                       disabled={savingId === ord.id}
-                      onChange={(e) => handleManualUpdate(ord.id, e.target.value, ord.payment_status)}
+                      onChange={(e) =>
+                        setDraftStatusById((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                      }
                       className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     >
-                      {!ORDER_STATUS_OPTIONS.includes(ord.order_status) && (
-                        <option value={ord.order_status}>{ord.order_status}</option>
+                      {!ORDER_STATUS_OPTIONS.includes(draftStatusById[ord.id] ?? ord.order_status) && (
+                        <option value={draftStatusById[ord.id] ?? ord.order_status}>
+                          {draftStatusById[ord.id] ?? ord.order_status}
+                        </option>
                       )}
                       {ORDER_STATUS_OPTIONS.map((st) => (
                         <option key={st} value={st}>
@@ -388,9 +415,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
 
                     <select
                       aria-label={`Payment status for ${ord.order_number}`}
-                      value={ord.payment_status}
+                      value={draftPaymentById[ord.id] ?? ord.payment_status}
                       disabled={savingId === ord.id}
-                      onChange={(e) => handleManualUpdate(ord.id, ord.order_status, e.target.value)}
+                      onChange={(e) =>
+                        setDraftPaymentById((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                      }
                       className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     >
                       {PAYMENT_STATUS_OPTIONS.map((ps) => (
@@ -399,6 +428,31 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                         </option>
                       ))}
                     </select>
+
+                    <input
+                      type="text"
+                      value={draftNoteById[ord.id] ?? ''}
+                      onChange={(e) =>
+                        setDraftNoteById((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                      }
+                      placeholder="Optional status note (e.g. Packed & checked)"
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={savingId === ord.id}
+                      onClick={() =>
+                        handleManualUpdate(
+                          ord.id,
+                          draftStatusById[ord.id] ?? ord.order_status,
+                          draftPaymentById[ord.id] ?? ord.payment_status
+                        )
+                      }
+                      className="px-3.5 py-1.5 rounded bg-[#8C1D2F] hover:bg-[#701625] text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {savingId === ord.id ? 'Updating...' : 'Update Status'}
+                    </button>
                   </div>
                 </div>
               </div>

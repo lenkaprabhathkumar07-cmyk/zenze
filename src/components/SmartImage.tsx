@@ -27,7 +27,7 @@ export function SmartImage({ src, alt, className = '' }: SmartImageProps) {
         >
           <path d="M12 3l3 4 4 2-3 12H8L5 9l4-2 3-4z" />
         </svg>
-        <span className="font-display text-sm tracking-wide line-clamp-2">{alt || 'ZENZE Atelier'}</span>
+        <span className="font-display text-sm tracking-wide line-clamp-2">{alt || 'ZENZE'}</span>
       </div>
     );
   }

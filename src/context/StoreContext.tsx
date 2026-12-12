@@ -386,6 +386,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const recordRecentlyViewed = useCallback((productId: number) => {
     if (!Number.isInteger(productId) || productId <= 0) return;
     setRecentlyViewedIds((prev) => {
+      if (prev[0] === productId) return prev;
       const next = [productId, ...prev.filter((id) => id !== productId)].slice(0, 12);
       try {
         window.localStorage.setItem(RECENTLY_VIEWED_KEY, JSON.stringify(next));
@@ -620,15 +621,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         showToast('Please sign in to save pieces to your wishlist.');
         return;
       }
-      const res = await apiRequest<{ saved: boolean }>('/api/wishlist/toggle', {
-        method: 'POST',
-        body: { productId },
-        token: customerToken,
-      });
-      setWishlistIds((prev) =>
-        res.saved ? (prev.includes(productId) ? prev : [...prev, productId]) : prev.filter((id) => id !== productId)
-      );
-      showToast(res.saved ? 'Saved to your Wishlist.' : 'Removed from Wishlist.');
+      try {
+        const res = await apiRequest<{ saved: boolean }>('/api/wishlist/toggle', {
+          method: 'POST',
+          body: { productId },
+          token: customerToken,
+        });
+        setWishlistIds((prev) =>
+          res.saved ? (prev.includes(productId) ? prev : [...prev, productId]) : prev.filter((id) => id !== productId)
+        );
+        showToast(res.saved ? 'Saved to your Wishlist.' : 'Removed from Wishlist.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to update wishlist.');
+      }
     },
     [customerToken, showToast]
   );

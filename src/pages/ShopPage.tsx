@@ -3,6 +3,8 @@ import { Compass, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
+import { apiRequest } from '../lib/api';
+import type { Product } from '../shared/types';
 
 export type ShopPageMode = 'shop' | 'explore' | 'new_in';
 
@@ -14,7 +16,18 @@ export function ShopPage({
   isCategoriesView?: boolean;
 }) {
   const effectiveMode: ShopPageMode = mode || (isCategoriesView ? 'explore' : 'shop');
-  const { route, products, categories, offerSections, activeOffers, navigate } = useStore();
+  const {
+    route,
+    products,
+    categories,
+    offerSections,
+    activeOffers,
+    navigate,
+    customerToken,
+    recentlyViewedIds,
+  } = useStore();
+  const [recommendedProducts, setRecommendedProducts] = useState<Product[]>([]);
+  const [recommendBasis, setRecommendBasis] = useState('');
 
   const queryParams = useMemo(() => {
     const idx = route.indexOf('?');
@@ -53,6 +66,26 @@ export function ShopPage({
       setNewInScope('all_recent');
     }
   }, [queryParams, effectiveMode]);
+
+  useEffect(() => {
+    let visitorKey = '';
+    try {
+      visitorKey = window.localStorage.getItem('zenze_task_session_id') || '';
+    } catch {
+      visitorKey = '';
+    }
+    const viewedParam = recentlyViewedIds.join(',');
+    const deptParam = sectionFilter !== 'all' ? sectionFilter : '';
+    apiRequest<{ products: Product[]; basisSummary: string }>(
+      `/api/recommendations?viewedIds=${encodeURIComponent(viewedParam)}&visitorKey=${encodeURIComponent(visitorKey)}&department=${encodeURIComponent(deptParam)}&limit=4`,
+      { token: customerToken || undefined }
+    )
+      .then((res) => {
+        setRecommendedProducts(res.products || []);
+        setRecommendBasis(res.basisSummary || '');
+      })
+      .catch(() => {});
+  }, [customerToken, recentlyViewedIds, sectionFilter]);
 
   const availableColors = useMemo(() => {
     const map = new Map<string, string>();
@@ -587,6 +620,28 @@ export function ShopPage({
             <ProductCard key={product.id} product={product} />
           ))}
         </div>
+      )}
+
+      {/* Personalized Recommendations Shelf */}
+      {recommendedProducts.length > 0 && (
+        <section className="mt-14 pt-10 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-5">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              Curated Selection
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
+              Recommended for You
+            </h2>
+            {recommendBasis && (
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">{recommendBasis}</p>
+            )}
+          </div>
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6">
+            {recommendedProducts.map((product) => (
+              <ProductCard key={`shop-rec-${product.id}`} product={product} />
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );
