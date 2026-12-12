@@ -170,6 +170,29 @@ export function bindGuestTaskSessionToUser(sessionKey: string | undefined, userI
         userId,
         Number(gs.id)
       );
+    } else {
+      const guestApproved = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM tailor_design_task_submissions WHERE session_key = ? AND tailor_design_id = ? AND status = 'Approved'`
+          )
+          .get(cleanKey, tdId) as { cnt: number }
+      ).cnt;
+      const userApproved = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM tailor_design_task_submissions WHERE session_key = ? AND tailor_design_id = ? AND status = 'Approved'`
+          )
+          .get(String(existingTdUser.session_key), tdId) as { cnt: number }
+      ).cnt;
+
+      if (guestApproved > userApproved && !existingTdUser.unlocked_special_price) {
+        db.prepare(`UPDATE tailor_design_task_sessions SET user_id = NULL WHERE id = ?`).run(Number(existingTdUser.id));
+        db.prepare(`UPDATE tailor_design_task_sessions SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          userId,
+          Number(gs.id)
+        );
+      }
     }
   }
   db.prepare(
@@ -2237,23 +2260,48 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
   });
 
   app.get('/api/admin/task-submissions', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    const rows = db
+    const productRows = db
       .prepare(
         `SELECT s.*, p.name AS product_name, tg.title AS task_title, tg.task_type AS task_type,
-                u.email AS customer_email, u.name AS customer_name
+                u.email AS customer_email, u.name AS customer_name,
+                sci.started_at AS instance_started_at, sci.completed_at AS instance_completed_at,
+                sci.completion_duration_sec AS instance_duration_sec, sci.attempts_used AS instance_attempts_used
          FROM customer_task_submissions s
          JOIN products p ON p.id = s.product_id
          JOIN tasks_and_games tg ON tg.id = s.task_id
          LEFT JOIN users u ON u.id = s.user_id
+         LEFT JOIN session_challenge_instances sci
+           ON sci.session_key = s.session_key AND sci.product_id = s.product_id AND sci.task_id = s.task_id
          ORDER BY CASE WHEN s.status = 'Admin Review' THEN 0 ELSE 1 END, s.updated_at DESC
-         LIMIT 150`
+         LIMIT 120`
       )
       .all() as Array<Record<string, unknown>>;
 
-    const submissions: AdminTaskSubmissionRecord[] = rows.map((r) => ({
+    const tailorRows = db
+      .prepare(
+        `SELECT s.*, td.id AS product_id, td.title AS product_name, tg.title AS task_title, tg.task_type AS task_type,
+                u.email AS customer_email, u.name AS customer_name,
+                tdi.started_at AS instance_started_at, tdi.completed_at AS instance_completed_at,
+                tdi.completion_duration_sec AS instance_duration_sec, tdi.attempts_used AS instance_attempts_used
+         FROM tailor_design_task_submissions s
+         JOIN tailor_designs td ON td.id = s.tailor_design_id
+         JOIN tasks_and_games tg ON tg.id = s.task_id
+         LEFT JOIN users u ON u.id = s.user_id
+         LEFT JOIN tailor_design_challenge_instances tdi
+           ON tdi.session_key = s.session_key AND tdi.tailor_design_id = s.tailor_design_id AND tdi.task_id = s.task_id
+         ORDER BY CASE WHEN s.status = 'Admin Review' THEN 0 ELSE 1 END, s.updated_at DESC
+         LIMIT 60`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const mapSubmissionRow = (
+      r: Record<string, unknown>,
+      targetType: 'product' | 'tailor_design'
+    ): AdminTaskSubmissionRecord => ({
       id: Number(r.id),
+      targetType,
       sessionKey: String(r.session_key),
-      productId: Number(r.product_id),
+      productId: Number(r.product_id ?? r.tailor_design_id),
       productName: String(r.product_name),
       taskId: Number(r.task_id),
       taskTitle: String(r.task_title),
@@ -2268,15 +2316,78 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : null,
       aiVerificationNotes: String(r.ai_verification_notes || ''),
       adminReviewNotes: String(r.admin_review_notes || ''),
+      startedAt: r.instance_started_at ? String(r.instance_started_at) : null,
+      completedAt: r.instance_completed_at ? String(r.instance_completed_at) : null,
+      completionDurationSec:
+        r.instance_duration_sec !== null && r.instance_duration_sec !== undefined
+          ? Number(r.instance_duration_sec)
+          : null,
+      attemptsUsed: Number(r.instance_attempts_used || 0),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    }));
+    });
+
+    const submissions = [
+      ...productRows.map((r) => mapSubmissionRow(r, 'product')),
+      ...tailorRows.map((r) => mapSubmissionRow(r, 'tailor_design')),
+    ]
+      .sort((a, b) => {
+        const aPri = a.status === 'Admin Review' ? 0 : 1;
+        const bPri = b.status === 'Admin Review' ? 0 : 1;
+        if (aPri !== bPri) return aPri - bPri;
+        return String(b.updatedAt).localeCompare(String(a.updatedAt));
+      })
+      .slice(0, 150);
 
     res.json({ submissions });
   });
 
   app.post('/api/admin/task-submissions/:id/review', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id);
+    const body = (req.body || {}) as { status?: string; notes?: string; targetType?: 'product' | 'tailor_design' };
+    const nextStatus = body.status === 'Rejected' ? 'Rejected' : 'Approved';
+    const notes = String(body.notes || '').trim();
+    const isTailorDesign = body.targetType === 'tailor_design';
+
+    if (isTailorDesign) {
+      const sub = db.prepare(`SELECT * FROM tailor_design_task_submissions WHERE id = ?`).get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!sub) {
+        res.status(404).json({ error: 'Submission not found.' });
+        return;
+      }
+
+      db.prepare(
+        `UPDATE tailor_design_task_submissions
+         SET status = ?, admin_review_notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextStatus, notes, id);
+
+      if (nextStatus === 'Approved') {
+        db.prepare(
+          `UPDATE tailor_design_challenge_instances
+           SET completed_at = COALESCE(completed_at, datetime('now')),
+               updated_at = datetime('now')
+           WHERE session_key = ? AND tailor_design_id = ? AND task_id = ?`
+        ).run(String(sub.session_key), Number(sub.tailor_design_id), Number(sub.task_id));
+      }
+
+      const designRow = db.prepare(`SELECT * FROM tailor_designs WHERE id = ?`).get(Number(sub.tailor_design_id)) as
+        | Record<string, unknown>
+        | undefined;
+      if (designRow) {
+        buildTailorDesignTaskSessionResponse({
+          designRow,
+          sessionKey: String(sub.session_key),
+          userId: sub.user_id ? Number(sub.user_id) : null,
+        });
+      }
+
+      res.json({ updated: true, status: nextStatus, targetType: 'tailor_design' });
+      return;
+    }
+
     const sub = db.prepare(`SELECT * FROM customer_task_submissions WHERE id = ?`).get(id) as
       | Record<string, unknown>
       | undefined;
@@ -2284,15 +2395,21 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(404).json({ error: 'Submission not found.' });
       return;
     }
-    const body = (req.body || {}) as { status?: string; notes?: string };
-    const nextStatus = body.status === 'Rejected' ? 'Rejected' : 'Approved';
-    const notes = String(body.notes || '').trim();
 
     db.prepare(
       `UPDATE customer_task_submissions
        SET status = ?, admin_review_notes = ?, updated_at = datetime('now')
        WHERE id = ?`
     ).run(nextStatus, notes, id);
+
+    if (nextStatus === 'Approved') {
+      db.prepare(
+        `UPDATE session_challenge_instances
+         SET completed_at = COALESCE(completed_at, datetime('now')),
+             updated_at = datetime('now')
+         WHERE session_key = ? AND product_id = ? AND task_id = ?`
+      ).run(String(sub.session_key), Number(sub.product_id), Number(sub.task_id));
+    }
 
     // Recompute unlock status for this customer session
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(sub.product_id)) as
@@ -2306,7 +2423,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       });
     }
 
-    res.json({ updated: true, status: nextStatus });
+    res.json({ updated: true, status: nextStatus, targetType: 'product' });
   });
 
   // ==================== CUSTOMER TASKS, GAMES & SPECIAL UNLOCK ====================

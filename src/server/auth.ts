@@ -346,15 +346,138 @@ export function requireDriver(req: AuthenticatedRequest, res: Response, next: Ne
   next();
 }
 
+export const ADMIN_SESSION_COOKIE_NAME = 'zenze_admin_session';
+
+export function normalizeEnvSecret(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+export function hashEnvSecretFingerprint(secret: string): string {
+  return crypto.createHash('sha256').update(secret, 'utf8').digest('hex');
+}
+
+function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return proto.split(',')[0]?.trim() === 'https';
+}
+
+export function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = 60 * 60 * 24 * 7;
+  const parts = [
+    `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearAdminSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${ADMIN_SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function loadActiveAdminProfileById(adminId: number): UserProfile | null {
+  const row = db
+    .prepare(
+      `SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at
+       FROM users
+       WHERE id = ? AND role = 'admin' AND is_active = 1
+       LIMIT 1`
+    )
+    .get(adminId) as
+    | {
+        id: number;
+        email: string;
+        name: string;
+        phone: string;
+        role: UserRole;
+        is_active: number;
+        preferred_fashion_section: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  const prefSection =
+    row.preferred_fashion_section === 'Mens' || row.preferred_fashion_section === 'Womens'
+      ? row.preferred_fashion_section
+      : '';
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    phone: row.phone,
+    role: 'admin',
+    isActive: true,
+    permissions: [...ALL_PERMISSION_KEYS],
+    preferredFashionSection: prefSection,
+    createdAt: row.created_at,
+  };
+}
+
+export function getAdminUserFromSessionCookie(req: Request): { token: string; user: UserProfile } | null {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const rawToken = cookies[ADMIN_SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  const payload = verifyAuthToken(rawToken);
+  if (!payload || payload.role !== 'admin') return null;
+  const user = loadActiveAdminProfileById(payload.uid);
+  if (!user) return null;
+  return { token: rawToken, user };
+}
+
 export function getAdminSetupState(): {
   hasEnvAdmin: boolean;
   isClaimed: boolean;
   requiresSetup: boolean;
 } {
-  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
   const hasEnvAdmin = envPass.length > 0;
   const claimedRow = db
-    .prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`)
+    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1`)
     .get() as { id: number } | undefined;
   const isClaimed = Boolean(claimedRow);
   return {

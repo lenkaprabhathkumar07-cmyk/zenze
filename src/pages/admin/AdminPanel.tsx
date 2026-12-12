@@ -5,6 +5,7 @@ import {
   Gamepad2,
   Gift,
   Headphones,
+  KeyRound,
   LogOut,
   Menu,
   Moon,
@@ -22,7 +23,7 @@ import {
 import { BrandLogo } from '../../components/BrandLogo';
 import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
-import { apiRequest } from '../../lib/api';
+import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import type { Category, Product, UserProfile } from '../../shared/types';
 import { AdminAiAssistant } from './AdminAiAssistant';
@@ -82,12 +83,19 @@ export function AdminPanel() {
   const [productSearch, setProductSearch] = useState('');
   const [demoBulkBusy, setDemoBulkBusy] = useState(false);
   const [setupState, setSetupState] = useState<{ requiresSetup: boolean; hasEnvAdmin: boolean } | null>(null);
+  const [sessionChecking, setSessionChecking] = useState(!adminToken);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [ownerName, setOwnerName] = useState('ZENZE Owner');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwNotice, setPwNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [adminProducts, setAdminProducts] = useState<Product[]>([]);
@@ -97,10 +105,29 @@ export function AdminPanel() {
   const mainScrollRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean }>('/api/auth/admin/status')
-      .then(setSetupState)
-      .catch(() => setSetupState({ requiresSetup: false, hasEnvAdmin: false }));
-  }, []);
+    let active = true;
+    Promise.all([
+      apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean }>('/api/auth/admin/status').catch(() => ({
+        requiresSetup: false,
+        hasEnvAdmin: false,
+      })),
+      !adminToken
+        ? apiRequest<{ authenticated: boolean; token: string | null; user: UserProfile | null }>(
+            '/api/auth/admin/session'
+          ).catch(() => ({ authenticated: false, token: null, user: null }))
+        : Promise.resolve(null),
+    ]).then(([statusRes, sessionRes]) => {
+      if (!active) return;
+      setSetupState(statusRes);
+      if (sessionRes && sessionRes.authenticated && sessionRes.token && sessionRes.user) {
+        setAdminAuth(sessionRes.user, sessionRes.token);
+      }
+      setSessionChecking(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [adminToken, setAdminAuth]);
 
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
@@ -127,9 +154,14 @@ export function AdminPanel() {
 
   useEffect(() => {
     if (adminToken) {
-      loadAdminData().catch(() => {});
+      loadAdminData().catch((err: ApiRequestError) => {
+        if (err?.status === 401 || err?.status === 403) {
+          setAdminAuth(null, null);
+          setAuthError('Your administrator session has expired. Please sign in again.');
+        }
+      });
     }
-  }, [adminToken, loadAdminData]);
+  }, [adminToken, loadAdminData, setAdminAuth]);
 
   const handleAdminAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,6 +175,7 @@ export function AdminPanel() {
         body,
       });
       setAdminAuth(res.user, res.token);
+      setPassword('');
       setSetupState({ requiresSetup: false, hasEnvAdmin: Boolean(setupState?.hasEnvAdmin) });
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -150,6 +183,59 @@ export function AdminPanel() {
       setAuthLoading(false);
     }
   };
+
+  const handleAdminLogout = async () => {
+    try {
+      await apiRequest('/api/auth/admin/logout', { method: 'POST' });
+    } catch {
+      // clear local state even if request fails
+    }
+    setOverview(null);
+    setAdminProducts([]);
+    setAdminAuth(null, null);
+    setAuthError(null);
+  };
+
+  const handleAdminPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwNotice(null);
+    if (newPw.length < 8) {
+      setPwNotice({ type: 'err', text: 'New password must be at least 8 characters.' });
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwNotice({ type: 'err', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await apiRequest<{ updated: boolean; token: string; user: UserProfile }>(
+        '/api/auth/admin/change-password',
+        {
+          method: 'POST',
+          token: adminToken,
+          body: { currentPassword: currentPw, newPassword: newPw },
+        }
+      );
+      setAdminAuth(res.user, res.token);
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setPwNotice({ type: 'ok', text: 'Administrator password updated cleanly.' });
+    } catch (err) {
+      setPwNotice({ type: 'err', text: err instanceof Error ? err.message : 'Unable to update password.' });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  if (sessionChecking && (!adminUser || !adminToken)) {
+    return (
+      <div className="min-h-dvh py-6 flex items-center justify-center bg-[#FAF9F7] dark:bg-[#0E0E10] px-4">
+        <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">Verifying administrator session...</div>
+      </div>
+    );
+  }
 
   if (!adminUser || !adminToken) {
     return (
@@ -326,7 +412,18 @@ export function AdminPanel() {
           <div className="px-2 text-[11px] text-[#6B6862] truncate">{adminUser.email}</div>
           <button
             type="button"
-            onClick={() => setAdminAuth(null, null)}
+            onClick={() => {
+              setPwNotice(null);
+              setPwModalOpen(true);
+            }}
+            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Change Password</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleAdminLogout}
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -675,6 +772,85 @@ export function AdminPanel() {
           </div>
         </main>
       </div>
+
+      {pwModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-semibold">Change Admin Password</h3>
+              <button
+                type="button"
+                onClick={() => setPwModalOpen(false)}
+                aria-label="Close password dialog"
+                className="p-1 rounded hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {pwNotice && (
+              <div
+                className={`p-2.5 rounded-lg text-xs ${
+                  pwNotice.type === 'ok'
+                    ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                    : 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                }`}
+              >
+                {pwNotice.text}
+              </div>
+            )}
+            <form onSubmit={handleAdminPasswordChange} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">New Password (min 8 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPwModalOpen(false)}
+                  className="px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="px-4 py-2 rounded-lg bg-[#8C1D2F] text-white font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {pwBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

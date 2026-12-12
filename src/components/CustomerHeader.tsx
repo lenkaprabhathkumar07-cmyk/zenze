@@ -33,21 +33,21 @@ export function CustomerHeader() {
 
   return (
     <div className="sticky top-0 z-40 bg-[#FAF9F7]/95 dark:bg-[#0E0E10]/95 backdrop-blur-md border-b border-[#E8E4DC] dark:border-[#27272C]">
-      <header className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
-        {/* Zone 1: Single-element Brand Logo (Secondary on Desktop, Simplified on Mobile) */}
+      <header className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-2.5 min-[360px]:px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 min-[360px]:gap-2 sm:gap-3 lg:gap-5">
+        {/* Zone 1: Single-element Brand Logo (Secondary on Desktop/Tablet, Simplified on Mobile) */}
         <button
           type="button"
           onClick={() => navigate('/style-select')}
           aria-label={`${brandIdentity.brandName || settings.brandName || 'ZENZE'} — Choose Your Style`}
           className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer py-1 min-h-[40px]"
         >
-          <BrandLogo variant="secondary" imgClassName="h-8 sm:h-9 lg:h-11" className="hidden md:inline-flex" />
+          <BrandLogo variant="auto" imgClassName="h-7 min-[360px]:h-8 lg:h-9 xl:h-10" />
         </button>
 
         {/* Zone 2a: Balanced Tablet quick navigation (768px - 1023px) */}
         <nav
           aria-label="Tablet navigation"
-          className="hidden md:flex lg:hidden items-center gap-3.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]"
+          className="hidden md:flex lg:hidden items-center gap-2.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]"
         >
           {[
             { label: 'Men', to: '/mens' },
@@ -55,6 +55,7 @@ export function CustomerHeader() {
             { label: 'Explore', to: '/explore' },
             { label: 'New', to: '/new-in' },
             { label: 'GAMES & TASKS', to: '/games-tasks' },
+            { label: 'Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
@@ -81,7 +82,7 @@ export function CustomerHeader() {
         {/* Zone 2b: Clean single-line Desktop/Laptop navigation links */}
         <nav
           aria-label="Primary navigation"
-          className="hidden lg:flex items-center gap-4 xl:gap-5 text-sm font-medium text-[#57544F] dark:text-[#B5B0A8]"
+          className="hidden lg:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium text-[#57544F] dark:text-[#B5B0A8]"
         >
           {[
             { label: 'Men', to: '/mens' },
@@ -89,7 +90,6 @@ export function CustomerHeader() {
             { label: 'Explore', to: '/explore' },
             { label: 'New', to: '/new-in' },
             { label: 'GAMES & TASKS', to: '/games-tasks' },
-            { label: 'Wishlist', to: '/wishlist' },
             { label: 'My Orders', to: '/orders' },
           ].map((link) => {
             const active =
@@ -115,12 +115,12 @@ export function CustomerHeader() {
         </nav>
 
         {/* Zone 3: Primary action & compact utility affordances */}
-        <div className="flex items-center gap-1 min-[380px]:gap-1.5 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
             aria-label="Search dresses"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[36px] min-[360px]:min-w-[40px] flex items-center justify-center p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -129,7 +129,7 @@ export function CustomerHeader() {
             type="button"
             onClick={toggleTheme}
             aria-label="Toggle color theme"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[36px] min-[360px]:min-w-[40px] flex items-center justify-center p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
           >
             {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </button>
@@ -138,7 +138,7 @@ export function CustomerHeader() {
             type="button"
             onClick={() => navigate('/compare')}
             aria-label={`Compare Dresses (${compareIds.length})`}
-            className="hidden sm:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
+            className="hidden lg:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[38px] p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
           >
             <GitCompareArrows className="w-4 h-4" />
             {compareIds.length > 0 && (
@@ -150,7 +150,7 @@ export function CustomerHeader() {
             type="button"
             onClick={() => navigate('/wishlist')}
             aria-label="Wishlist"
-            className="hidden sm:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] p-2 sm:p-2.5 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
+            className="hidden lg:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[38px] p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
           >
             <Heart className="w-4 h-4" />
             {wishlistIds.length > 0 && (
@@ -162,10 +162,10 @@ export function CustomerHeader() {
             type="button"
             onClick={() => (customerUser ? navigate('/account') : setAuthModalOpen(true))}
             aria-label="My Account"
-            className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 py-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <User className="w-4 h-4" />
-            <span className="max-w-[90px] truncate">
+            <span className="max-w-[82px] truncate">
               {customerUser ? customerUser.name.split(' ')[0] : 'Account'}
             </span>
           </button>
@@ -174,7 +174,7 @@ export function CustomerHeader() {
             type="button"
             onClick={() => navigate('/cart')}
             aria-label={`Cart (${cartCount} items)`}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 text-xs font-medium bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-2 min-[360px]:px-3 py-2 text-xs font-medium bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden min-[360px]:inline">Cart</span>
@@ -186,7 +186,7 @@ export function CustomerHeader() {
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Toggle menu"
             aria-expanded={mobileMenuOpen}
-            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center p-2 text-[#141413] dark:text-[#F5F3EE] rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+            className="lg:hidden min-h-[40px] min-w-[36px] min-[360px]:min-w-[40px] flex items-center justify-center p-2 text-[#141413] dark:text-[#F5F3EE] rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>

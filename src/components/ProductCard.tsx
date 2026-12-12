@@ -109,7 +109,7 @@ export function ProductCard({ product }: { product: Product }) {
 
           {/* Interactive real-photo colour swatches */}
           {product.variants.length > 0 && (
-            <div className="flex items-center flex-wrap gap-2 pt-0.5">
+            <div className="flex items-center flex-wrap gap-2.5 pt-0.5">
               {product.variants.map((variant, idx) => (
                 <button
                   key={variant.id}
@@ -117,7 +117,7 @@ export function ProductCard({ product }: { product: Product }) {
                   onClick={() => setSelectedVariantIdx(idx)}
                   title={variant.colorName}
                   aria-label={`Select ${variant.colorName}`}
-                  className={`relative w-4 h-4 rounded-full transition-transform cursor-pointer border before:content-[''] before:absolute before:-inset-2 ${
+                  className={`relative w-4 h-4 rounded-full transition-transform cursor-pointer border before:content-[''] before:absolute before:-inset-1 ${
                     idx === selectedVariantIdx
                       ? 'scale-110 ring-2 ring-[#141413] dark:ring-[#F5F3EE] ring-offset-2 ring-offset-[#FAF9F7] dark:ring-offset-[#0E0E10] border-transparent'
                       : 'border-black/20 dark:border-white/20 hover:scale-110'
@@ -131,9 +131,23 @@ export function ProductCard({ product }: { product: Product }) {
             </div>
           )}
 
-          {availableSizes.length > 0 && (
-            <p className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] truncate">
-              Sizes: {availableSizes.join(' · ')}
+          {availableSizes.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <span className="text-[10px] font-medium uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] mr-0.5">
+                Sizes
+              </span>
+              {availableSizes.map((sz) => (
+                <span
+                  key={sz}
+                  className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-medium rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE]"
+                >
+                  {sz}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+              Currently Out of Stock
             </p>
           )}
         </div>

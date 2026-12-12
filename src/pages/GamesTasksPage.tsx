@@ -14,6 +14,11 @@ export function GamesTasksPage() {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (!p.tasksEnabled) return false;
+      const normalPrice = Number(p.priceBreakdown?.unitTotal ?? 0);
+      const specialPrice = p.taskCompletionPrice != null ? Number(p.taskCompletionPrice) : 0;
+      if (!Number.isFinite(specialPrice) || specialPrice <= 0 || specialPrice >= normalPrice) {
+        return false;
+      }
       if (audienceFilter === 'men' && !isMensParentSection(p.parentSection)) return false;
       if (audienceFilter === 'girls' && !isGirlsParentSection(p.parentSection)) return false;
       if (q) {
@@ -83,14 +88,14 @@ export function GamesTasksPage() {
         </div>
 
         {loadingStore && products.length === 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-5">
             {Array.from({ length: 8 }).map((_, i) => (
               <div
                 key={`skel-${i}`}
                 className="border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-hidden animate-pulse"
               >
                 <div className="aspect-[3/4] bg-[#EFECE6] dark:bg-[#1E1E24]" />
-                <div className="p-4 space-y-3">
+                <div className="p-3 sm:p-4 space-y-3">
                   <div className="h-4 w-3/4 bg-[#EFECE6] dark:bg-[#1E1E24]" />
                   <div className="h-4 w-1/2 bg-[#EFECE6] dark:bg-[#1E1E24]" />
                   <div className="h-10 w-full bg-[#EFECE6] dark:bg-[#1E1E24]" />
@@ -127,7 +132,7 @@ export function GamesTasksPage() {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-5">
             {eligibleProducts.map((product) => {
               const imageUrl =
                 product.primaryImages?.[0] || product.variants?.[0]?.images?.[0] || '';
@@ -136,13 +141,22 @@ export function GamesTasksPage() {
                 product.taskCompletionPrice != null && Number(product.taskCompletionPrice) > 0
                   ? Number(product.taskCompletionPrice)
                   : null;
+              const availableSizes = Array.from(
+                new Set(
+                  product.variants.flatMap((v) =>
+                    v.inventory
+                      .filter((inv) => product.productType === 'custom_stitching' || inv.stockQty > 0)
+                      .map((inv) => inv.sizeCode)
+                  )
+                )
+              );
 
               return (
                 <article
                   key={product.id}
-                  className="group border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] flex flex-col justify-between overflow-hidden transition-colors hover:border-[#141413] dark:hover:border-[#F5F3EE]"
+                  className="group min-w-0 border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] flex flex-col justify-between overflow-hidden transition-colors hover:border-[#141413] dark:hover:border-[#F5F3EE]"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <button
                       type="button"
                       onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
@@ -155,32 +169,48 @@ export function GamesTasksPage() {
                       />
                     </button>
 
-                    <div className="p-4 space-y-3">
+                    <div className="p-3 sm:p-4 space-y-2.5 min-w-0">
                       <button
                         type="button"
                         onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
-                        className="block text-left w-full cursor-pointer"
+                        className="block text-left w-full cursor-pointer min-w-0"
                       >
-                        <h2 className="font-display text-lg font-medium leading-snug text-[#141413] dark:text-[#F5F3EE] line-clamp-2 group-hover:text-[#8C1D2F] dark:group-hover:text-[#E06D7E] transition-colors">
+                        <h2 className="font-display text-base sm:text-lg font-medium leading-snug text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words group-hover:text-[#8C1D2F] dark:group-hover:text-[#E06D7E] transition-colors">
                           {product.name}
                         </h2>
                       </button>
 
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
-                        <div>
-                          <span className="block text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
+                      {availableSizes.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] mr-0.5">
+                            Sizes
+                          </span>
+                          {availableSizes.map((sz) => (
+                            <span
+                              key={sz}
+                              className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE]"
+                            >
+                              {sz}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-end justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                        <div className="min-w-0">
+                          <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
                             Normal Price
                           </span>
-                          <span className="font-mono-tabular text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
                             {formatINR(normalPrice)}
                           </span>
                         </div>
                         {specialPrice !== null && (
-                          <div className="text-right">
-                            <span className="block text-[10px] uppercase tracking-[0.14em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                          <div className="min-w-0 sm:text-right">
+                            <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                               Special Price
                             </span>
-                            <span className="font-mono-tabular text-sm font-bold text-[#141413] dark:text-[#F5F3EE]">
+                            <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#141413] dark:text-[#F5F3EE]">
                               {formatINR(specialPrice)}
                             </span>
                           </div>
@@ -189,14 +219,14 @@ export function GamesTasksPage() {
                     </div>
                   </div>
 
-                  <div className="px-4 pb-4">
+                  <div className="px-3 sm:px-4 pb-3 sm:pb-4">
                     <button
                       type="button"
                       onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
-                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-xs font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] transition-colors cursor-pointer"
                     >
                       <span>View Dress</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>
                 </article>

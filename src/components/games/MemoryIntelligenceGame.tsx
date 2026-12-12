@@ -162,7 +162,7 @@ export function MemoryIntelligenceGame({
       </div>
 
       {/* Responsive 4x5 Matrix */}
-      <div className="grid grid-cols-5 gap-2 max-w-[440px] mx-auto">
+      <div className="grid grid-cols-5 gap-1.5 sm:gap-2 max-w-[440px] mx-auto">
         {Array.from({ length: totalCards }).map((_, idx) => {
           const matchedCard = matchedMap.get(idx);
           const openCard = openCards.find((c) => c.index === idx);
@@ -227,7 +227,7 @@ export function MemoryIntelligenceGame({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
         <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
           Match all {totalPairs} pairs within {maxMoves} moves.
         </span>

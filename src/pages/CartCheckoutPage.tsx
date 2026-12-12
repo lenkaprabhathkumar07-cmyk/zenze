@@ -187,6 +187,13 @@ export function CartCheckoutPage() {
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const missingSizeItem = cart.find((c) => !String(c.sizeCode || '').trim());
+    if (missingSizeItem) {
+      const msg = `Please select a size for ${missingSizeItem.product.name} before placing your order.`;
+      setError(msg);
+      showToast(msg);
+      return;
+    }
     if (!customerToken || !customerUser) {
       setAuthModalOpen(true);
       showToast('Please sign in or create an account to complete checkout.');
@@ -800,33 +807,33 @@ export function CartCheckoutPage() {
                 </div>
               )}
 
-              <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] flex justify-between text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                <span>Total Payable Amount</span>
-                <span className="font-mono-tabular">{formatINR(preview.grandTotal)}</span>
+              <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                <span className="min-w-0">Total Payable Amount</span>
+                <span className="font-mono-tabular shrink-0">{formatINR(preview.grandTotal)}</span>
               </div>
 
               <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
                 {paymentMethod === 'cod' ? (
                   <>
-                    <div className="flex justify-between text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      <span>Payable Now</span>
-                      <span className="font-mono-tabular">₹0 (COD · ₹0 Fee)</span>
+                    <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                      <span className="min-w-0">Payable Now</span>
+                      <span className="font-mono-tabular shrink-0">₹0 (COD · ₹0 Fee)</span>
                     </div>
-                    <div className="flex justify-between text-xs text-[#6B6862] dark:text-[#A39F97]">
-                      <span>Payable on Delivery</span>
-                      <span className="font-mono-tabular font-semibold">{formatINR(preview.grandTotal)}</span>
+                    <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                      <span className="min-w-0">Payable on Delivery</span>
+                      <span className="font-mono-tabular font-semibold shrink-0">{formatINR(preview.grandTotal)}</span>
                     </div>
                   </>
                 ) : (
                   <>
-                    <div className="flex justify-between text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      <span>Payable Now</span>
-                      <span className="font-mono-tabular">{formatINR(preview.dueNow)}</span>
+                    <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                      <span className="min-w-0">Payable Now</span>
+                      <span className="font-mono-tabular shrink-0">{formatINR(preview.dueNow)}</span>
                     </div>
                     {preview.remainingBalance > 0 && (
-                      <div className="flex justify-between text-xs text-[#6B6862] dark:text-[#A39F97]">
-                        <span>Remaining Balance (Due before dispatch)</span>
-                        <span className="font-mono-tabular">{formatINR(preview.remainingBalance)}</span>
+                      <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        <span className="min-w-0">Remaining Balance (Due before dispatch)</span>
+                        <span className="font-mono-tabular shrink-0">{formatINR(preview.remainingBalance)}</span>
                       </div>
                     )}
                   </>
@@ -850,9 +857,9 @@ export function CartCheckoutPage() {
               type="submit"
               form="checkout-form"
               disabled={submitting || !preview}
-              className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 text-sm font-medium bg-[#8C1D2F] text-white hover:bg-[#701625] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-4 text-xs sm:text-sm font-medium bg-[#8C1D2F] text-white hover:bg-[#701625] rounded-lg transition-colors disabled:opacity-50 cursor-pointer text-center"
             >
-              <Lock className="w-4 h-4" />
+              <Lock className="w-4 h-4 shrink-0" />
               <span>
                 {submitting
                   ? paymentMethod === 'cod'

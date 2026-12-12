@@ -150,7 +150,7 @@ export function ReferralChallengeGame({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
         <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
           {isApproved ? 'Friend verification completed.' : 'Waiting for distinct friend verification.'}
         </span>

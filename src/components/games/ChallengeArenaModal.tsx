@@ -60,11 +60,13 @@ export function ChallengeArenaModal({
     task.status === 'Not Started' && !task.startedAt ? 'intro' : 'play'
   );
   const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [muted, setMuted] = useState<boolean>(() => isChallengeAudioMuted());
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
 
   useEffect(() => {
+    setStartError(null);
     setStage(task.status === 'Not Started' && !task.startedAt ? 'intro' : 'play');
   }, [task.taskId, task.instanceId]);
 
@@ -99,6 +101,7 @@ export function ChallengeArenaModal({
 
   const handleStartChallenge = async () => {
     setStarting(true);
+    setStartError(null);
     playTapSound();
     try {
       const res = await apiRequest<{ session: CustomerProductTaskSession }>(
@@ -111,8 +114,8 @@ export function ChallengeArenaModal({
       );
       if (res.session) onSessionUpdate(res.session);
       setStage('play');
-    } catch {
-      setStage('play');
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : 'Unable to start challenge right now.');
     } finally {
       setStarting(false);
     }
@@ -182,23 +185,23 @@ export function ChallengeArenaModal({
     >
       <div className="w-full sm:max-w-2xl bg-[#FFFFFF] dark:bg-[#141418] border border-[#E8E4DC] dark:border-[#27272C] shadow-2xl min-h-[100dvh] sm:min-h-0 sm:max-h-[92dvh] flex flex-col overflow-hidden">
         {/* Luxury Atelier Challenge Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              ZENZE STYLE CHALLENGE · MEDIUM
+        <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] sm:tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E] truncate">
+              ZENZE CHALLENGE · MEDIUM
               {task.publicConfig?.totalSteps && task.publicConfig.totalSteps > 1
-                ? ` · STEP ${task.publicConfig.currentStep || 1} OF ${task.publicConfig.totalSteps}`
+                ? ` · STEP ${task.publicConfig.currentStep || 1}/${task.publicConfig.totalSteps}`
                 : ''}
             </div>
-            <h3 className="font-display text-xl sm:text-2xl font-semibold truncate text-[#141413] dark:text-[#F5F3EE]">
+            <h3 className="font-display text-lg sm:text-2xl font-semibold truncate text-[#141413] dark:text-[#F5F3EE]">
               {task.title}
             </h3>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {stage === 'play' && remainingSec !== null && task.timeLimitSec > 0 && task.status !== 'Approved' && (
               <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 border font-mono-tabular text-xs font-semibold ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 border font-mono-tabular text-xs font-semibold ${
                   remainingSec <= 15
                     ? 'border-[#8C1D2F] text-[#8C1D2F] bg-[#8C1D2F]/8'
                     : 'border-[#E8E4DC] dark:border-[#27272C] text-[#141413] dark:text-[#F5F3EE]'
@@ -230,7 +233,7 @@ export function ChallengeArenaModal({
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-7">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-7">
           {stage === 'intro' ? (
             <div className="py-8 sm:py-12 max-w-md mx-auto text-center space-y-6">
               <div className="space-y-2">
@@ -255,6 +258,12 @@ export function ChallengeArenaModal({
                 {task.timeLimitSec > 0 ? `${formatDuration(task.timeLimitSec)} Limit · ` : ''}
                 {task.maxAttempts} {task.maxAttempts === 1 ? 'Attempt' : 'Attempts'}
               </div>
+
+              {startError && (
+                <div className="p-3 border border-[#8C1D2F]/40 bg-[#FFF8F8] dark:bg-[#231518] text-xs text-[#8C1D2F] dark:text-[#E06D7E]">
+                  {startError}
+                </div>
+              )}
 
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <button
@@ -291,7 +300,7 @@ export function ChallengeArenaModal({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full sm:w-auto">
                     {sessionProgress &&
                     sessionProgress.approvedCount < sessionProgress.totalRequired &&
                     onNextChallenge ? (
@@ -299,27 +308,27 @@ export function ChallengeArenaModal({
                         <button
                           type="button"
                           onClick={onClose}
-                          className="px-4 py-2.5 border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-semibold uppercase tracking-[0.14em] text-[#57544F] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+                          className="flex-1 sm:flex-initial px-4 py-2.5 border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-semibold uppercase tracking-[0.14em] text-[#57544F] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
                         >
                           Back to Product
                         </button>
                         <button
                           type="button"
                           onClick={onNextChallenge}
-                          className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-[11px] font-semibold uppercase tracking-[0.12em] transition-colors cursor-pointer text-center"
                         >
-                          <span>Next Challenge{nextChallengeTitle ? `: ${nextChallengeTitle}` : ''}</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
+                          <span className="break-words">Next Challenge{nextChallengeTitle ? `: ${nextChallengeTitle}` : ''}</span>
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
                         onClick={onClose}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#166534] hover:text-white text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#166534] hover:text-white text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
                       >
-                        <span>View Unlocked Price & Order</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        <span>View Unlocked Price &amp; Order</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     )}
                   </div>

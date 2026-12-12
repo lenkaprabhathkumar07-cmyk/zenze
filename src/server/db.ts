@@ -2765,22 +2765,27 @@ function seedInitialData(): void {
     })
   );
 
-  const sizeCount = db.prepare(`SELECT COUNT(*) AS cnt FROM sizes`).get() as { cnt: number };
-  if (sizeCount.cnt === 0) {
-    const insertSize = db.prepare(
-      `INSERT INTO sizes (code, label, chest_in, waist_in, hip_in, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
-    );
-    const sizes = [
-      ['XS', 'Extra Small', '32"', '26"', '35"', 1],
-      ['S', 'Small', '34"', '28"', '37"', 2],
-      ['M', 'Medium', '36"', '30"', '39"', 3],
-      ['L', 'Large', '38"', '32"', '41"', 4],
-      ['XL', 'Extra Large', '40"', '34"', '43"', 5],
-      ['XXL', 'Double XL', '42"', '36"', '45"', 6],
-      ['Custom', 'Custom Tailored', 'Bespoke', 'Bespoke', 'Bespoke', 7],
-    ];
-    for (const s of sizes) insertSize.run(...s);
-  }
+  const insertSize = db.prepare(
+    `INSERT OR IGNORE INTO sizes (code, label, chest_in, waist_in, hip_in, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const sizes: Array<[string, string, string, string, string, number]> = [
+    ['XS', 'Extra Small', '32"', '26"', '35"', 1],
+    ['S', 'Small', '34"', '28"', '37"', 2],
+    ['M', 'Medium', '36"', '30"', '39"', 3],
+    ['L', 'Large', '38"', '32"', '41"', 4],
+    ['XL', 'Extra Large', '40"', '34"', '43"', 5],
+    ['XXL', 'Double XL', '42"', '36"', '45"', 6],
+    ['26', 'Waist 26', '32"', '26"', '34"', 7],
+    ['28', 'Waist 28', '34"', '28"', '36"', 8],
+    ['30', 'Waist 30', '36"', '30"', '38"', 9],
+    ['32', 'Waist 32', '38"', '32"', '40"', 10],
+    ['34', 'Waist 34', '40"', '34"', '42"', 11],
+    ['36', 'Waist 36', '42"', '36"', '44"', 12],
+    ['38', 'Waist 38', '44"', '38"', '46"', 13],
+    ['40', 'Waist 40', '46"', '40"', '48"', 14],
+    ['Custom', 'Custom Tailored', 'Bespoke', 'Bespoke', 'Bespoke', 15],
+  ];
+  for (const s of sizes) insertSize.run(...s);
 
   const deliveryCount = db.prepare(`SELECT COUNT(*) AS cnt FROM delivery_settings`).get() as { cnt: number };
   if (deliveryCount.cnt === 0) {

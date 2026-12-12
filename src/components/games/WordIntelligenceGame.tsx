@@ -206,7 +206,7 @@ export function WordIntelligenceGame({
           })}
         </div>
 
-        <div className="flex items-center justify-center gap-3 pt-1">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1">
           <button
             type="button"
             onClick={handleBackspace}

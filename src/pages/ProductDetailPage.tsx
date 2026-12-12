@@ -66,6 +66,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [sizeError, setSizeError] = useState<string | null>(null);
+  const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [quantity, setQuantity] = useState(1);
   const [urgentStitching, setUrgentStitching] = useState(false);
   const [premiumPackaging, setPremiumPackaging] = useState(false);
@@ -176,12 +178,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         recordRecentlyViewed(res.product.id);
         setSelectedVariantIdx(0);
         setSelectedImageIdx(0);
-        const firstVariant = res.product.variants[0];
-        const firstAvailSize =
-          firstVariant?.inventory.find((i) => i.stockQty > 0)?.sizeCode ||
-          firstVariant?.inventory[0]?.sizeCode ||
-          'M';
-        setSelectedSize(firstAvailSize);
+        setSelectedSize('');
+        setSizeError(null);
 
         const visitorKey = getOrCreateVisitorKey();
         apiRequest(`/api/products/${encodeURIComponent(slug)}/view`, {
@@ -218,7 +216,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     product &&
       product.tasksEnabled &&
       product.taskCompletionPrice != null &&
-      product.taskCompletionPrice > 0
+      product.taskCompletionPrice > 0 &&
+      product.taskCompletionPrice < Number(product.priceBreakdown?.unitTotal ?? 0)
   );
 
   // Recalculate price breakdown dynamically from backend pricing engine when colour/qty/options/task unlock change
@@ -235,7 +234,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           {
             productId: product.id,
             variantId: activeVariant.id,
-            sizeCode: selectedSize || 'M',
+            sizeCode: selectedSize || activeVariant.inventory[0]?.sizeCode || '',
             quantity,
             urgentStitching,
             premiumPackaging,
@@ -267,12 +266,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setSelectedVariantIdx(idx);
     setSelectedImageIdx(0);
     setActiveStudioSlot(null);
+    setSizeError(null);
     const v = product?.variants[idx];
-    if (v) {
-      const stillValid = v.inventory.find((i) => i.sizeCode === selectedSize && i.stockQty > 0);
+    if (v && selectedSize) {
+      const stillValid = v.inventory.find(
+        (i) => i.sizeCode === selectedSize && (product?.productType === 'custom_stitching' || i.stockQty > 0)
+      );
       if (!stillValid) {
-        const nextAvail = v.inventory.find((i) => i.stockQty > 0)?.sizeCode || v.inventory[0]?.sizeCode || 'M';
-        setSelectedSize(nextAvail);
+        setSelectedSize('');
       }
     }
   };
@@ -335,10 +336,16 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       : activeStudioView?.imageUrl || galleryImages[selectedImageIdx] || galleryImages[0] || '';
 
   const breakdown = liveBreakdown || product.priceBreakdown;
-  const selectedInv = activeVariant?.inventory.find((i) => i.sizeCode === selectedSize);
-  const stockCount = selectedInv?.stockQty ?? 0;
   const isCustom = product.productType === 'custom_stitching';
-  const isOutOfStock = !isCustom && stockCount <= 0;
+  const variantInventory = activeVariant?.inventory || [];
+  const availableVariantSizes = variantInventory.filter((i) => isCustom || i.stockQty > 0);
+  const selectedInv = selectedSize ? variantInventory.find((i) => i.sizeCode === selectedSize) : undefined;
+  const stockCount = selectedInv?.stockQty ?? 0;
+  const isAllOutOfStock = !isCustom && availableVariantSizes.length === 0;
+  const hasValidSizeSelected = Boolean(
+    selectedSize && selectedInv && (isCustom || selectedInv.stockQty > 0)
+  );
+  const isOutOfStock = isAllOutOfStock;
   const isWishlisted = wishlistIds.includes(product.id);
   const isCompared = compareIds.includes(product.id);
   const isSpecialUnlocked = Boolean(
@@ -417,13 +424,20 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   };
 
   const handleAdd = (goCheckout: boolean) => {
-    if (!activeVariant || isOutOfStock) return;
+    if (!activeVariant || isAllOutOfStock) return;
+    if (!hasValidSizeSelected) {
+      setSizeError('Please select your size before adding to cart or ordering.');
+      showToast('Please select a size first.');
+      sizeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setSizeError(null);
     addToCart({
       product,
       variantId: activeVariant.id,
       colorName: activeVariant.colorName,
       colorImage: mainImage,
-      sizeCode: selectedSize || 'M',
+      sizeCode: selectedSize,
       quantity,
       fabricSelected: product.fabricName,
       urgentStitching,
@@ -738,11 +752,23 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           </div>
 
           {/* Size & Stock Selector */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[#141413] dark:text-[#F5F3EE]">
-                {isCustom ? 'Size / Tailoring Mode' : 'Select Size'}
-              </span>
+          <div
+            ref={sizeSectionRef}
+            className={`space-y-2.5 p-3.5 rounded-xl border transition-colors ${
+              sizeError
+                ? 'border-[#DC2626] bg-[#FEF2F2]/60 dark:bg-[#2A1418]/40'
+                : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  {isCustom ? 'Select Size / Tailoring Mode' : 'Select Your Size'}
+                </span>
+                <span className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                  {selectedSize ? `Selected: ${selectedSize}` : 'Required'}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowSizeGuide((v) => !v)}
@@ -753,7 +779,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-3 min-[400px]:flex min-[400px]:flex-wrap gap-2">
               {(activeVariant?.inventory || []).map((inv) => {
                 const disabled = !isCustom && inv.stockQty <= 0;
                 const active = selectedSize === inv.sizeCode;
@@ -762,51 +788,87 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     key={inv.sizeCode}
                     type="button"
                     disabled={disabled}
-                    onClick={() => setSelectedSize(inv.sizeCode)}
-                    className={`min-w-[48px] min-h-[40px] px-3 sm:px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      active
-                        ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F]'
+                    aria-pressed={active}
+                    title={disabled ? `${inv.sizeCode} — Out of stock` : `Select size ${inv.sizeCode}`}
+                    onClick={() => {
+                      setSelectedSize(inv.sizeCode);
+                      setSizeError(null);
+                      if (!isCustom && inv.stockQty > 0 && quantity > inv.stockQty) {
+                        setQuantity(inv.stockQty);
+                      }
+                    }}
+                    className={`min-w-[52px] min-h-[44px] px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-lg border transition-all relative inline-flex items-center justify-center gap-1.5 ${
+                      disabled
+                        ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] text-[#8E8980] opacity-50 line-through cursor-not-allowed'
+                        : active
+                          ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413] ring-2 ring-[#8C1D2F] dark:ring-[#E06D7E] ring-offset-1 cursor-pointer'
+                          : 'border-[#D9D4CA] dark:border-[#32323A] bg-[#FAF9F7] dark:bg-[#121216] text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F] cursor-pointer'
                     }`}
                   >
-                    {inv.sizeCode === 'Custom' ? 'Custom Measurements' : inv.sizeCode}
+                    <span>{inv.sizeCode === 'Custom' ? 'Custom Measurements' : inv.sizeCode}</span>
+                    {active && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
                 );
               })}
             </div>
 
+            {sizeError && (
+              <p role="alert" className="text-xs font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                {sizeError}
+              </p>
+            )}
+
             <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-              {isCustom
-                ? `Tailored to order (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after advance payment.`
-                : stockCount > 0
-                  ? `${stockCount} pieces in stock for ${activeVariant?.colorName} (${selectedSize})`
-                  : 'Currently out of stock in this size'}
+              {isAllOutOfStock
+                ? `All sizes for ${activeVariant?.colorName} are currently out of stock.`
+                : !selectedSize
+                  ? availableVariantSizes.length > 0
+                    ? `Available sizes: ${availableVariantSizes.map((i) => i.sizeCode).join(', ')}. Choose one to continue.`
+                    : 'Choose an option above.'
+                  : isCustom
+                    ? `Tailored to order (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after advance payment.`
+                    : `${stockCount} pieces in stock for ${activeVariant?.colorName} (Size ${selectedSize})`}
             </p>
 
-            {showSizeGuide && (
-              <div className="p-3 sm:p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs overflow-x-auto">
-                <table className="w-full min-w-[320px] text-left font-mono-tabular">
-                  <thead>
-                    <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
-                      <th className="py-1.5 pr-3">Size</th>
-                      <th className="py-1.5 pr-3">Chest</th>
-                      <th className="py-1.5 pr-3">Waist</th>
-                      <th className="py-1.5">Hip</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sizes.map((s) => (
-                      <tr key={s.code} className="border-b border-[#E8E4DC]/50 dark:border-[#27272C]/50 last:border-none">
-                        <td className="py-1.5 pr-3 font-semibold">{s.code}</td>
-                        <td className="py-1.5 pr-3">{s.chestIn}</td>
-                        <td className="py-1.5 pr-3">{s.waistIn}</td>
-                        <td className="py-1.5">{s.hipIn}</td>
+            {showSizeGuide && (() => {
+              const hasNumericSizes = variantInventory.some((i) => /^\d+$/.test(i.sizeCode));
+              const filteredSizes = sizes.filter((s) => {
+                if (hasNumericSizes) {
+                  return /^\d+$/.test(s.code) || variantInventory.some((i) => i.sizeCode === s.code);
+                }
+                return !/^\d+$/.test(s.code) && (isCustom || s.code !== 'Custom');
+              });
+              const chartRows = filteredSizes.length > 0 ? filteredSizes : sizes;
+              return (
+                <div className="p-3 sm:p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs overflow-x-auto">
+                  <table className="w-full min-w-[280px] text-left font-mono-tabular">
+                    <thead>
+                      <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
+                        <th className="py-1.5 pr-3">Size</th>
+                        <th className="py-1.5 pr-3">{hasNumericSizes ? 'Thigh / Garment' : 'Chest'}</th>
+                        <th className="py-1.5 pr-3">Waist</th>
+                        <th className="py-1.5">Hip</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                    </thead>
+                    <tbody>
+                      {chartRows.map((s) => (
+                        <tr
+                          key={s.code}
+                          className={`border-b border-[#E8E4DC]/50 dark:border-[#27272C]/50 last:border-none ${
+                            selectedSize === s.code ? 'bg-[#8C1D2F]/10 font-semibold' : ''
+                          }`}
+                        >
+                          <td className="py-1.5 pr-3 font-semibold">{s.code}</td>
+                          <td className="py-1.5 pr-3">{s.chestIn}</td>
+                          <td className="py-1.5 pr-3">{s.waistIn}</td>
+                          <td className="py-1.5">{s.hipIn}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Options & Custom Requests */}
@@ -817,15 +879,19 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="min-w-[36px] min-h-[36px] px-3 py-1.5 text-sm cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] px-3 py-1.5 text-sm cursor-pointer"
                 >
                   −
                 </button>
                 <span className="px-3 py-1.5 text-xs font-mono-tabular">{quantity}</span>
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(isCustom ? 5 : Math.max(1, stockCount), q + 1))}
-                  className="min-w-[36px] min-h-[36px] px-3 py-1.5 text-sm cursor-pointer"
+                  onClick={() =>
+                    setQuantity((q) =>
+                      Math.min(isCustom ? 5 : selectedSize ? Math.max(1, stockCount) : 5, q + 1)
+                    )
+                  }
+                  className="min-w-[40px] min-h-[40px] px-3 py-1.5 text-sm cursor-pointer"
                 >
                   +
                 </button>
@@ -943,70 +1009,77 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 <span className="font-mono-tabular">{formatINR(breakdown.taxAmount)}</span>
               </div>
             )}
-            <div className="flex justify-between font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-              <span>Final Price (Free Delivery · No Extra Charges)</span>
-              <span className="font-mono-tabular">{formatINR(breakdown.lineTotal)}</span>
+            <div className="flex justify-between gap-2 font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <span className="min-w-0">Final Price (Free Delivery · No Extra Charges)</span>
+              <span className="font-mono-tabular shrink-0">{formatINR(breakdown.lineTotal)}</span>
             </div>
             {isCustom && (
-              <div className="flex justify-between text-[#8C1D2F] dark:text-[#E06D7E] font-medium pt-1">
-                <span>Advance Due at Checkout ({breakdown.advancePercentage}%)</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.advanceAmount)}</span>
+              <div className="flex justify-between gap-2 text-[#8C1D2F] dark:text-[#E06D7E] font-medium pt-1">
+                <span className="min-w-0">Advance Due at Checkout ({breakdown.advancePercentage}%)</span>
+                <span className="font-mono-tabular shrink-0">{formatINR(breakdown.advanceAmount)}</span>
               </div>
             )}
           </div>
 
           {/* Primary CTAs */}
-          <div className="flex flex-col sm:flex-row gap-3">
-            <button
-              type="button"
-              disabled={isOutOfStock}
-              onClick={() => handleAdd(false)}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-5 text-sm font-medium rounded-lg border border-[#141413] dark:border-[#F5F3EE] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] transition-colors disabled:opacity-40 cursor-pointer"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span>{isOutOfStock ? 'Out of Stock' : isSpecialUnlocked ? 'Add Special Price' : 'Add to Cart'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={isOutOfStock}
-              onClick={() => handleAdd(true)}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-5 text-sm font-medium rounded-lg bg-[#8C1D2F] text-white hover:bg-[#701625] transition-colors disabled:opacity-40 cursor-pointer"
-            >
-              <span>
-                {isCustom
-                  ? isSpecialUnlocked
-                    ? `GET THIS DRESS AT ${formatINR(breakdown.advanceAmount)} ADV`
-                    : `ORDER AT ${formatINR(breakdown.advanceAmount)} ADV`
-                  : isSpecialUnlocked
-                    ? `GET THIS DRESS AT ${formatINR(breakdown.lineTotal)}`
-                    : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleWishlist(product.id)}
-              aria-label="Save to wishlist"
-              title={isWishlisted ? 'Saved in Wishlist' : 'Save to Wishlist'}
-              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3.5 py-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] cursor-pointer ${
-                isWishlisted ? 'text-[#8C1D2F]' : 'text-[#6B6862] dark:text-[#A39F97]'
-              }`}
-            >
-              <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleCompare(product.id)}
-              aria-label={isCompared ? 'Remove from compare' : 'Compare dress'}
-              title={isCompared ? 'In Compare list' : 'Compare Dress'}
-              className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-lg border text-xs font-medium cursor-pointer ${
-                isCompared
-                  ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E]'
-                  : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#6B6862] dark:text-[#A39F97] hover:border-[#141413]'
-              }`}
-            >
-              <GitCompareArrows className="w-4 h-4" />
-              <span className="hidden sm:inline">{isCompared ? 'Compared' : 'Compare'}</span>
-            </button>
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isOutOfStock}
+                onClick={() => handleAdd(false)}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg border border-[#141413] dark:border-[#F5F3EE] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                <span>{isOutOfStock ? 'Out of Stock' : isSpecialUnlocked ? 'Add Special Price' : 'Add to Cart'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isOutOfStock}
+                onClick={() => handleAdd(true)}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg bg-[#8C1D2F] text-white hover:bg-[#701625] transition-colors disabled:opacity-40 cursor-pointer text-center"
+              >
+                <span>
+                  {isCustom
+                    ? isSpecialUnlocked
+                      ? `GET THIS DRESS AT ${formatINR(breakdown.advanceAmount)} ADV`
+                      : `ORDER AT ${formatINR(breakdown.advanceAmount)} ADV`
+                    : isSpecialUnlocked
+                      ? `GET THIS DRESS AT ${formatINR(breakdown.lineTotal)}`
+                      : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
+                </span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => toggleWishlist(product.id)}
+                aria-label="Save to wishlist"
+                title={isWishlisted ? 'Saved in Wishlist' : 'Save to Wishlist'}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-xs font-medium bg-[#FFFFFF] dark:bg-[#16161A] cursor-pointer ${
+                  isWishlisted
+                    ? 'border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862] dark:text-[#A39F97] hover:border-[#141413]'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current' : ''}`} />
+                <span>{isWishlisted ? 'Saved' : 'Wishlist'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleCompare(product.id)}
+                aria-label={isCompared ? 'Remove from compare' : 'Compare dress'}
+                title={isCompared ? 'In Compare list' : 'Compare Dress'}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                  isCompared
+                    ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#6B6862] dark:text-[#A39F97] hover:border-[#141413]'
+                }`}
+              >
+                <GitCompareArrows className="w-4 h-4" />
+                <span>{isCompared ? 'Compared' : 'Compare'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3 text-xs text-[#6B6862] dark:text-[#A39F97] pt-2">

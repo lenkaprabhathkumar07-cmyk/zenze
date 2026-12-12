@@ -16,6 +16,13 @@ interface VariantDraft {
 }
 
 const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+const SIZE_PRESETS: Array<{ id: string; label: string; sizes: string[] }> = [
+  { id: 'mens_shirts', label: "Men's Shirts (S–XXL)", sizes: ['S', 'M', 'L', 'XL', 'XXL'] },
+  { id: 'mens_pants', label: "Men's Pants / Jeans (28–38)", sizes: ['28', '30', '32', '34', '36', '38'] },
+  { id: 'girls_standard', label: 'Girls Standard (XS–XXL)', sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL'] },
+  { id: 'girls_numeric', label: 'Girls Numeric / Jeans (26–36)', sizes: ['26', '28', '30', '32', '34', '36'] },
+];
+const QUICK_SIZE_SUGGESTIONS = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '26', '28', '30', '32', '34', '36', '38', '40', 'Custom'];
 const FASHION_STYLE_TAG_OPTIONS = [
   'Casual Wear',
   'Streetwear',
@@ -129,7 +136,7 @@ export function AdminProductEditor({
   const [tasksEnabled, setTasksEnabled] = useState<boolean>(
     isEditing
       ? Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false)
-      : canPublishDirect
+      : false
   );
   const [taskCompletionPrice, setTaskCompletionPrice] = useState<number>(
     isEditing
@@ -195,6 +202,61 @@ export function AdminProductEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
+  const [newSizeInputs, setNewSizeInputs] = useState<Record<number, string>>({});
+
+  const applySizePresetToAllVariants = (presetSizes: string[]) => {
+    const finalSizes =
+      productType === 'custom_stitching' && !presetSizes.includes('Custom')
+        ? [...presetSizes, 'Custom']
+        : presetSizes;
+    setVariants((prev) =>
+      prev.map((variant) => {
+        const existingMap = new Map(variant.inventory.map((i) => [i.sizeCode.toUpperCase(), i]));
+        return {
+          ...variant,
+          inventory: finalSizes.map((code) => {
+            const match = existingMap.get(code.toUpperCase());
+            return match
+              ? { ...match, sizeCode: code }
+              : { sizeCode: code, stockQty: productType === 'custom_stitching' ? 99 : 5, sku: '' };
+          }),
+        };
+      })
+    );
+  };
+
+  const handleAddSizeToVariant = (vIdx: number, rawCode: string) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    setVariants((prev) =>
+      prev.map((item, i) => {
+        if (i !== vIdx) return item;
+        if (item.inventory.some((inv) => inv.sizeCode.toLowerCase() === code.toLowerCase())) {
+          return item;
+        }
+        return {
+          ...item,
+          inventory: [
+            ...item.inventory,
+            { sizeCode: code, stockQty: productType === 'custom_stitching' ? 99 : 5, sku: '' },
+          ],
+        };
+      })
+    );
+    setNewSizeInputs((prev) => ({ ...prev, [vIdx]: '' }));
+  };
+
+  const handleRemoveSizeFromVariant = (vIdx: number, sIdx: number) => {
+    setVariants((prev) =>
+      prev.map((item, i) => {
+        if (i !== vIdx || item.inventory.length <= 1) return item;
+        return {
+          ...item,
+          inventory: item.inventory.filter((_, j) => j !== sIdx),
+        };
+      })
+    );
+  };
 
   const totalProductCost = useMemo(
     () =>
@@ -1226,25 +1288,58 @@ export function AdminProductEditor({
           <button
             type="button"
             onClick={() =>
-              setVariants((prev) => [
-                ...prev,
-                {
-                  colorName: 'New Colour',
-                  colorHex: '#1E3A8A',
-                  priceAdjustment: 0,
-                  isEnabled: true,
-                  images: [],
-                  inventory: (productType === 'custom_stitching' ? [...DEFAULT_SIZES, 'Custom'] : DEFAULT_SIZES).map(
-                    (s) => ({ sizeCode: s, stockQty: productType === 'custom_stitching' ? 99 : 5, sku: '' })
-                  ),
-                },
-              ])
+              setVariants((prev) => {
+                const templateSizes =
+                  prev[0]?.inventory.map((i) => i.sizeCode) ||
+                  (productType === 'custom_stitching' ? [...DEFAULT_SIZES, 'Custom'] : DEFAULT_SIZES);
+                return [
+                  ...prev,
+                  {
+                    colorName: 'New Colour',
+                    colorHex: '#1E3A8A',
+                    priceAdjustment: 0,
+                    isEnabled: true,
+                    images: [],
+                    inventory: templateSizes.map((s) => ({
+                      sizeCode: s,
+                      stockQty: productType === 'custom_stitching' ? 99 : 5,
+                      sku: '',
+                    })),
+                  },
+                ];
+              })
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Colour Variant</span>
           </button>
+        </div>
+
+        {/* Category Size Presets (Men Shirts / Men Pants / Girls Standard / Girls Numeric) */}
+        <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Available Sizes Preset (Applies to All Colour Variants)
+              </h4>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                Choose a size set for Men&apos;s Shirts, Men&apos;s Pants/Jeans, or Girlswear — or customize individual sizes &amp; stock below. Set stock to 0 to mark a size unavailable.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {SIZE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applySizePresetToAllVariants(preset.sizes)}
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] hover:text-[#8C1D2F] dark:hover:text-[#E06D7E] transition-colors cursor-pointer"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="space-y-6">
@@ -1372,33 +1467,114 @@ export function AdminProductEditor({
                 </div>
               </div>
 
-              {/* Stock per Size */}
-              <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-7 gap-2">
-                {variant.inventory.map((inv, sIdx) => (
-                  <div key={inv.sizeCode}>
-                    <label className="block text-[11px] text-[#6B6862] mb-0.5">{inv.sizeCode} Stock</label>
+              {/* Available Sizes & Stock per Size */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#141413] dark:text-[#F5F3EE]">
+                    Available Sizes &amp; Stock ({variant.inventory.length} sizes)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      value=""
+                      aria-label="Quick add size"
+                      onChange={(e) => {
+                        if (e.target.value) handleAddSizeToVariant(vIdx, e.target.value);
+                      }}
+                      className="px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                    >
+                      <option value="">+ Quick Size</option>
+                      {QUICK_SIZE_SUGGESTIONS.filter(
+                        (code) => !variant.inventory.some((inv) => inv.sizeCode === code)
+                      ).map((code) => (
+                        <option key={code} value={code}>
+                          {code}
+                        </option>
+                      ))}
+                    </select>
                     <input
-                      type="number"
-                      min={0}
-                      value={inv.stockQty}
+                      type="text"
+                      value={newSizeInputs[vIdx] || ''}
                       onChange={(e) =>
-                        setVariants((prev) =>
-                          prev.map((item, i) =>
-                            i === vIdx
-                              ? {
-                                  ...item,
-                                  inventory: item.inventory.map((sItem, j) =>
-                                    j === sIdx ? { ...sItem, stockQty: Number(e.target.value) } : sItem
-                                  ),
-                                }
-                              : item
-                          )
-                        )
+                        setNewSizeInputs((prev) => ({ ...prev, [vIdx]: e.target.value }))
                       }
-                      className="w-full px-2 py-1.5 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '');
+                        }
+                      }}
+                      placeholder="Custom e.g. 42"
+                      className="w-24 px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '')}
+                      className="px-2.5 py-1 text-xs font-medium rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] cursor-pointer"
+                    >
+                      Add
+                    </button>
                   </div>
-                ))}
+                </div>
+
+                <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-6 gap-2">
+                  {variant.inventory.map((inv, sIdx) => {
+                    const isZero = (Number(inv.stockQty) || 0) <= 0;
+                    return (
+                      <div
+                        key={inv.sizeCode}
+                        className={`p-2 rounded border ${
+                          isZero
+                            ? 'border-[#DC2626]/40 bg-[#FEF2F2]/60 dark:bg-[#2A1518]/50'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <label className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                            {inv.sizeCode}
+                          </label>
+                          {variant.inventory.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSizeFromVariant(vIdx, sIdx)}
+                              title={`Remove size ${inv.sizeCode}`}
+                              aria-label={`Remove size ${inv.sizeCode}`}
+                              className="text-[11px] px-1 text-[#8E8980] hover:text-[#DC2626] cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          value={inv.stockQty}
+                          onChange={(e) =>
+                            setVariants((prev) =>
+                              prev.map((item, i) =>
+                                i === vIdx
+                                  ? {
+                                      ...item,
+                                      inventory: item.inventory.map((sItem, j) =>
+                                        j === sIdx ? { ...sItem, stockQty: Math.max(0, Number(e.target.value) || 0) } : sItem
+                                      ),
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                        <span
+                          className={`block text-[10px] mt-1 ${
+                            isZero ? 'text-[#DC2626]' : 'text-[#6B6862] dark:text-[#A39F97]'
+                          }`}
+                        >
+                          {isZero ? 'Out of stock' : 'Available'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           ))}

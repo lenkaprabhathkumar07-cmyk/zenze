@@ -4,13 +4,18 @@ import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
 import { db, UPLOAD_ROOT } from './db.ts';
 import {
+  clearAdminSessionCookie,
   getAdminSetupState,
+  getAdminUserFromSessionCookie,
+  hashEnvSecretFingerprint,
   hashPassword,
+  normalizeEnvSecret,
   optionalAuth,
   requireAdmin,
   requireAuth,
   requireDriver,
   requirePermission,
+  setAdminSessionCookie,
   signAuthToken,
   signPasswordResetToken,
   verifyMeasurementToken,
@@ -1220,9 +1225,47 @@ export function registerApiRoutes(app: Express): void {
     res.json({ reset: true, email: userRow.email });
   });
 
-  // Admin auth status & first-run claim
+  // Admin auth status, session hydration, first-run claim, login, logout & password rotation
   app.get('/api/auth/admin/status', (_req: Request, res: Response) => {
     res.json(getAdminSetupState());
+  });
+
+  app.get('/api/auth/admin/session', (req: Request, res: Response) => {
+    const session = getAdminUserFromSessionCookie(req);
+    if (!session) {
+      if (req.headers.cookie && req.headers.cookie.includes('zenze_admin_session=')) {
+        clearAdminSessionCookie(req, res);
+      }
+      res.json({ authenticated: false, token: null, user: null });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      token: session.token,
+      user: session.user,
+    });
+  });
+
+  app.post('/api/auth/admin/logout', (req: Request, res: Response) => {
+    const origin = String(req.headers.origin || '').trim();
+    const host = String(req.headers.host || '').trim();
+    if (origin && host) {
+      try {
+        const originHost = new URL(origin).host;
+        if (originHost && originHost !== host && req.headers['x-requested-with'] !== 'fetch') {
+          res.status(403).json({ error: 'Cross-origin logout request rejected.' });
+          return;
+        }
+      } catch {
+        // reject malformed origin if header was explicitly sent
+        if (req.headers['x-requested-with'] !== 'fetch') {
+          res.status(403).json({ error: 'Invalid origin header.' });
+          return;
+        }
+      }
+    }
+    clearAdminSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.post('/api/auth/admin/claim', (req: Request, res: Response) => {
@@ -1246,7 +1289,7 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+    const existing = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
     if (existing) {
       res.status(409).json({ error: 'Email is already registered as a customer account.' });
       return;
@@ -1258,6 +1301,7 @@ export function registerApiRoutes(app: Express): void {
       .run(cleanEmail, cleanName, hash);
     const adminId = Number(info.lastInsertRowid);
     const token = signAuthToken({ id: adminId, email: cleanEmail, role: 'admin' });
+    setAdminSessionCookie(req, res, token);
 
     res.status(201).json({
       token,
@@ -1270,56 +1314,200 @@ export function registerApiRoutes(app: Express): void {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const rawPass = String(password || '');
 
-    const envEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@') || !rawPass) {
+      res.status(400).json({ error: 'Administrator email and password are required.' });
+      return;
+    }
 
+    const envEmail = normalizeEnvSecret(process.env.ADMIN_EMAIL).toLowerCase();
+    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+
+    let envSecretOverridden = false;
     if (envPass) {
+      const overrideRow = db
+        .prepare(`SELECT value_json FROM admin_settings WHERE key = 'admin_env_override_fingerprint'`)
+        .get() as { value_json: string } | undefined;
+      if (overrideRow) {
+        try {
+          const parsed = JSON.parse(overrideRow.value_json) as { fp?: string };
+          if (parsed.fp && parsed.fp === hashEnvSecretFingerprint(envPass)) {
+            envSecretOverridden = true;
+          }
+        } catch {
+          // ignore malformed metadata
+        }
+      }
+    }
+
+    if (envPass && !envSecretOverridden) {
       const emailMatches = !envEmail || envEmail === cleanEmail;
-      const passBuf = Buffer.from(rawPass);
-      const envBuf = Buffer.from(envPass);
+      const passBuf = Buffer.from(rawPass, 'utf8');
+      const envBuf = Buffer.from(envPass, 'utf8');
       const passMatches = passBuf.length === envBuf.length && crypto.timingSafeEqual(passBuf, envBuf);
-      if (!emailMatches || !passMatches) {
-        res.status(401).json({ error: 'Invalid administrator credentials.' });
+
+      if (emailMatches && passMatches) {
+        const targetEmail = cleanEmail || envEmail || 'admin@zenze.fashion';
+        let adminRow = db
+          .prepare(`SELECT * FROM users WHERE LOWER(email) = ? AND role = 'admin' LIMIT 1`)
+          .get(targetEmail) as Record<string, unknown> | undefined;
+
+        if (!adminRow) {
+          const existingAdmin = db
+            .prepare(`SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1`)
+            .get() as Record<string, unknown> | undefined;
+
+          const nonAdminConflict = db
+            .prepare(`SELECT id, role FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)
+            .get(targetEmail) as { id: number; role: string } | undefined;
+
+          if (nonAdminConflict) {
+            res.status(409).json({
+              error: `This email is already registered as a ${nonAdminConflict.role} account. Use a dedicated administrator email.`,
+            });
+            return;
+          }
+
+          if (existingAdmin) {
+            db.prepare(
+              `UPDATE users SET email = ?, password_hash = ?, last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+            ).run(targetEmail, hashPassword(envPass), Number(existingAdmin.id));
+            adminRow = db
+              .prepare(`SELECT * FROM users WHERE id = ?`)
+              .get(Number(existingAdmin.id)) as Record<string, unknown>;
+          } else {
+            const info = db
+              .prepare(
+                `INSERT INTO users (email, name, phone, password_hash, role, last_login_at) VALUES (?, 'ZENZE Owner', '', ?, 'admin', datetime('now'))`
+              )
+              .run(targetEmail, hashPassword(envPass));
+            adminRow = db
+              .prepare(`SELECT * FROM users WHERE id = ?`)
+              .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+          }
+        } else {
+          if (!adminRow.is_active) {
+            res.status(403).json({ error: 'Administrator account is deactivated.' });
+            return;
+          }
+          db.prepare(`UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+            Number(adminRow.id)
+          );
+        }
+
+        const adminId = Number(adminRow.id);
+        const adminEmail = String(adminRow.email);
+        const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
+        setAdminSessionCookie(req, res, token);
+        res.json({
+          token,
+          user: {
+            id: adminId,
+            email: adminEmail,
+            name: String(adminRow.name),
+            phone: String(adminRow.phone || ''),
+            role: 'admin',
+          },
+        });
         return;
       }
-      let adminRow = db
-        .prepare(`SELECT * FROM users WHERE role = 'admin' LIMIT 1`)
-        .get() as Record<string, unknown> | undefined;
-      if (!adminRow) {
-        const targetEmail = cleanEmail || envEmail || 'admin@zenze.fashion';
-        const info = db
-          .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, 'ZENZE Owner', '', ?, 'admin')`)
-          .run(targetEmail, hashPassword(envPass));
-        adminRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(Number(info.lastInsertRowid));
-      }
-      const adminId = Number(adminRow!.id);
-      const adminEmail = String(adminRow!.email);
-      const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
-      res.json({
-        token,
-        user: { id: adminId, email: adminEmail, name: String(adminRow!.name), phone: '', role: 'admin' },
-      });
-      return;
     }
 
-    const adminRow = db
-      .prepare(`SELECT * FROM users WHERE email = ? AND role = 'admin'`)
+    const dbAdminRow = db
+      .prepare(`SELECT * FROM users WHERE LOWER(email) = ? AND role = 'admin' LIMIT 1`)
       .get(cleanEmail) as Record<string, unknown> | undefined;
 
-    if (!adminRow || !verifyPassword(rawPass, String(adminRow.password_hash))) {
-      res.status(401).json({ error: 'Invalid administrator email or password.' });
+    if (!dbAdminRow) {
+      res.status(401).json({ error: 'Invalid administrator credentials.' });
       return;
     }
 
-    const adminId = Number(adminRow.id);
-    const token = signAuthToken({ id: adminId, email: cleanEmail, role: 'admin' });
+    if (!dbAdminRow.is_active) {
+      res.status(403).json({ error: 'Administrator account is deactivated.' });
+      return;
+    }
+
+    if (!verifyPassword(rawPass, String(dbAdminRow.password_hash))) {
+      res.status(401).json({ error: 'Invalid administrator credentials.' });
+      return;
+    }
+
+    const adminId = Number(dbAdminRow.id);
+    const adminEmail = String(dbAdminRow.email);
+    db.prepare(`UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
+      adminId
+    );
+    const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
+    setAdminSessionCookie(req, res, token);
     res.json({
       token,
       user: {
         id: adminId,
-        email: cleanEmail,
-        name: String(adminRow.name),
-        phone: String(adminRow.phone),
+        email: adminEmail,
+        name: String(dbAdminRow.name),
+        phone: String(dbAdminRow.phone || ''),
+        role: 'admin',
+      },
+    });
+  });
+
+  app.post('/api/auth/admin/change-password', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    const rawCurrent = String(currentPassword || '');
+    const rawNew = String(newPassword || '');
+
+    if (!rawCurrent || rawNew.length < 8) {
+      res.status(400).json({ error: 'Current password and a new password (min 8 characters) are required.' });
+      return;
+    }
+
+    const adminRow = db
+      .prepare(`SELECT id, email, name, phone, password_hash, is_active FROM users WHERE id = ? AND role = 'admin'`)
+      .get(req.user!.id) as
+      | { id: number; email: string; name: string; phone: string; password_hash: string; is_active: number }
+      | undefined;
+
+    if (!adminRow || !adminRow.is_active) {
+      res.status(403).json({ error: 'Active administrator account not found.' });
+      return;
+    }
+
+    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+    const matchesDb = verifyPassword(rawCurrent, String(adminRow.password_hash));
+    const curBuf = Buffer.from(rawCurrent, 'utf8');
+    const envBuf = Buffer.from(envPass, 'utf8');
+    const matchesEnv =
+      envPass.length > 0 && curBuf.length === envBuf.length && crypto.timingSafeEqual(curBuf, envBuf);
+
+    if (!matchesDb && !matchesEnv) {
+      res.status(401).json({ error: 'Current administrator password is incorrect.' });
+      return;
+    }
+
+    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND role = 'admin'`).run(
+      hashPassword(rawNew),
+      adminRow.id
+    );
+
+    if (envPass) {
+      db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
+        'admin_env_override_fingerprint',
+        JSON.stringify({ fp: hashEnvSecretFingerprint(envPass), updatedAt: new Date().toISOString() })
+      );
+    }
+
+    const token = signAuthToken({ id: adminRow.id, email: adminRow.email, role: 'admin' });
+    setAdminSessionCookie(req, res, token);
+    res.json({
+      updated: true,
+      token,
+      user: {
+        id: adminRow.id,
+        email: adminRow.email,
+        name: adminRow.name,
+        phone: adminRow.phone || '',
         role: 'admin',
       },
     });
@@ -2035,19 +2223,37 @@ export function registerApiRoutes(app: Express): void {
           return;
         }
 
+        const selectedSizeCode = String(item.sizeCode || '').trim();
+        if (!selectedSizeCode) {
+          res.status(400).json({ error: `Please select a size for ${String(prod.name)}.` });
+          return;
+        }
+        item.sizeCode = selectedSizeCode;
+
         if (prod.product_type === 'ready_to_ship') {
           hasReady = true;
           const inv = db
             .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-            .get(variant.id, item.sizeCode) as { stock_qty: number } | undefined;
+            .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
           if (!inv || inv.stock_qty < qty) {
             res.status(400).json({
-              error: `Insufficient stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${item.sizeCode}).`,
+              error: `Insufficient stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${selectedSizeCode}).`,
             });
             return;
           }
         } else {
           hasCustom = true;
+          if (selectedSizeCode !== 'Custom') {
+            const inv = db
+              .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+              .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
+            if (!inv) {
+              res.status(400).json({
+                error: `Selected size ${selectedSizeCode} is unavailable for ${String(prod.name)}.`,
+              });
+              return;
+            }
+          }
         }
 
         const vImg = db
@@ -3568,16 +3774,8 @@ export function registerApiRoutes(app: Express): void {
           ? Number(pricing.sellingPrice)
           : DEFAULT_PRICING_STRUCTURE.normalPrice;
 
-      // Default to Tasks & Games enabled (YES) for new products unless explicitly disabled
-      const requestedTasksEnabled = canDirectPublish
-        ? b.tasksEnabled === undefined
-          ? true
-          : Boolean(b.tasksEnabled)
-        : false;
-      const defaultSpecialFallback =
-        plannedSellingPrice > DEFAULT_PRICING_STRUCTURE.taskCompletionPrice
-          ? DEFAULT_PRICING_STRUCTURE.taskCompletionPrice
-          : Math.max(100, Math.round(plannedSellingPrice - 50));
+      // Never silently enable Tasks & Games for new products unless Admin explicitly enables it
+      const requestedTasksEnabled = canDirectPublish ? Boolean(b.tasksEnabled) : false;
       const rawCreateTaskPrice = !requestedTasksEnabled
         ? null
         : b.taskCompletionPrice !== undefined &&
@@ -3585,9 +3783,7 @@ export function registerApiRoutes(app: Express): void {
             b.taskCompletionPrice !== '' &&
             Number(b.taskCompletionPrice) > 0
           ? Math.round(Number(b.taskCompletionPrice))
-          : b.tasksEnabled === undefined
-            ? defaultSpecialFallback
-            : null;
+          : null;
 
       if (requestedTasksEnabled) {
         if (rawCreateTaskPrice === null || rawCreateTaskPrice <= 0 || rawCreateTaskPrice >= plannedSellingPrice) {
@@ -3813,14 +4009,16 @@ export function registerApiRoutes(app: Express): void {
         });
         const invList = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
         for (const inv of invList) {
+          const cleanSize = String(inv.sizeCode || '').trim();
+          if (!cleanSize) continue;
           db.prepare(
-            `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+            `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
           ).run(
             productId,
             variantId,
-            String(inv.sizeCode || 'M'),
-            Number(inv.stockQty) || 0,
-            String(inv.sku || `ZK-${productId}-${variantId}-${String(inv.sizeCode || 'M')}`)
+            cleanSize,
+            Math.max(0, Number(inv.stockQty) || 0),
+            String(inv.sku || `ZK-${productId}-${variantId}-${cleanSize}`)
           );
         }
       });
@@ -4558,14 +4756,16 @@ export function registerApiRoutes(app: Express): void {
     });
     const inv = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
     for (const item of inv) {
+      const cleanSize = String(item.sizeCode || '').trim();
+      if (!cleanSize) continue;
       db.prepare(
-        `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
       ).run(
         productId,
         variantId,
-        String(item.sizeCode),
-        Number(item.stockQty) || 0,
-        String(item.sku || `ZK-${productId}-${variantId}-${String(item.sizeCode)}`)
+        cleanSize,
+        Math.max(0, Number(item.stockQty) || 0),
+        String(item.sku || `ZK-${productId}-${variantId}-${cleanSize}`)
       );
     }
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
@@ -4604,14 +4804,16 @@ export function registerApiRoutes(app: Express): void {
     if (Array.isArray(v.inventory)) {
       db.prepare(`DELETE FROM inventory WHERE variant_id = ?`).run(variantId);
       for (const item of v.inventory as Array<Record<string, unknown>>) {
+        const cleanSize = String(item.sizeCode || '').trim();
+        if (!cleanSize) continue;
         db.prepare(
-          `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+          `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
         ).run(
           Number(existing.product_id),
           variantId,
-          String(item.sizeCode),
-          Number(item.stockQty) || 0,
-          String(item.sku || `ZK-${existing.product_id}-${variantId}-${String(item.sizeCode)}`)
+          cleanSize,
+          Math.max(0, Number(item.stockQty) || 0),
+          String(item.sku || `ZK-${existing.product_id}-${variantId}-${cleanSize}`)
         );
       }
     }

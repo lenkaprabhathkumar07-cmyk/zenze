@@ -92,6 +92,7 @@ export function CustomerTaskUnlockPanel({
   const [sessionKey, setSessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
   const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
   const lastHandledLaunchRef = useRef<number>(0);
 
@@ -134,6 +135,7 @@ export function CustomerTaskUnlockPanel({
   );
 
   const loadTasks = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await apiRequest<{ session: CustomerProductTaskSession }>(
         `${resolvedApiBase}?sessionKey=${encodeURIComponent(sessionKey)}`,
@@ -142,8 +144,9 @@ export function CustomerTaskUnlockPanel({
         }
       );
       syncSession(res.session);
-    } catch {
+    } catch (err) {
       setSession(null);
+      setLoadError(err instanceof Error ? err.message : 'Unable to load challenges right now.');
       onUnlockStateChange(false, sessionKey, null);
     } finally {
       setLoading(false);
@@ -203,7 +206,44 @@ export function CustomerTaskUnlockPanel({
     }
   };
 
-  if (loading || !session || !session.tasksEnabled || !session.hasSpecialOffer || session.specialPrice == null) {
+  if (loading) {
+    return (
+      <section
+        aria-label="Loading ZENZE Style Challenge"
+        className="p-5 sm:p-6 border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-3 animate-pulse"
+      >
+        <div className="h-5 w-48 bg-[#E8E4DC] dark:bg-[#27272C]" />
+        <div className="h-3 w-64 bg-[#E8E4DC] dark:bg-[#27272C]" />
+        <div className="h-12 w-full bg-[#E8E4DC] dark:bg-[#27272C]" />
+      </section>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <section
+        aria-label="Challenge Load Error"
+        className="p-5 border border-[#8C1D2F]/40 bg-[#FFF8F8] dark:bg-[#1E1417] space-y-3 text-xs"
+      >
+        <div className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+          Unable to load challenges
+        </div>
+        <p className="text-[#57544F] dark:text-[#B5B0A8]">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            loadTasks();
+          }}
+          className="px-4 py-2 bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-[11px] font-semibold uppercase tracking-[0.14em] cursor-pointer"
+        >
+          Retry Loading Challenges
+        </button>
+      </section>
+    );
+  }
+
+  if (!session || !session.tasksEnabled || !session.hasSpecialOffer || session.specialPrice == null) {
     return null;
   }
 
@@ -270,11 +310,11 @@ export function CustomerTaskUnlockPanel({
 
       {/* Deterministic Progress Bar */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2 text-[11px] uppercase tracking-[0.16em]">
-          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular">
-            {session.approvedCount} / {session.totalRequired} CHALLENGES COMPLETED · MEDIUM · ~6–7 MIN TOTAL
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.1em] sm:tracking-[0.16em]">
+          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular min-w-0">
+            {session.approvedCount} / {session.totalRequired} CHALLENGES · MEDIUM · ~6–7 MIN TOTAL
           </span>
-          <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+          <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
             {progressPct}%
           </span>
         </div>
@@ -323,7 +363,7 @@ export function CustomerTaskUnlockPanel({
             setDragging(false);
             setDragPct(0);
           }}
-          className="relative h-12 bg-[#141413] dark:bg-[#1F1F26] text-[#FAF9F7] border border-[#2D2C2A] overflow-hidden select-none flex items-center px-1.5"
+          className="relative h-12 bg-[#141413] dark:bg-[#1F1F26] text-[#FAF9F7] border border-[#2D2C2A] overflow-hidden select-none touch-none flex items-center px-1.5"
         >
           <div
             onMouseDown={() => setDragging(true)}
@@ -336,7 +376,7 @@ export function CustomerTaskUnlockPanel({
             }}
             aria-label="Swipe or press to begin your challenge"
             style={{
-              transform: `translateX(${Math.round((dragPct / 100) * 200)}px)`,
+              transform: `translateX(${Math.round((dragPct / 100) * Math.max(40, (trackRef.current?.clientWidth || 240) - 52))}px)`,
             }}
             className="z-10 w-9 h-9 bg-[#8C1D2F] text-white flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0 transition-transform duration-75"
           >
@@ -345,9 +385,9 @@ export function CustomerTaskUnlockPanel({
           <button
             type="button"
             onClick={handleStartNextChallenge}
-            className="flex-1 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.18em] px-2 truncate cursor-pointer"
+            className="flex-1 min-w-0 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.16em] px-2 truncate cursor-pointer"
           >
-            SWIPE TO BEGIN YOUR CHALLENGE
+            SWIPE TO BEGIN CHALLENGE
           </button>
         </div>
       )}
@@ -361,14 +401,14 @@ export function CustomerTaskUnlockPanel({
           return (
             <div
               key={task.taskId}
-              className="p-3.5 sm:px-4 flex items-center justify-between gap-3 text-xs"
+              className="p-3 sm:px-4 flex items-center justify-between gap-2.5 sm:gap-3 text-xs"
             >
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono-tabular text-[11px] text-[#8E8980]">
+              <div className="min-w-0 space-y-1 flex-1">
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className="font-mono-tabular text-[11px] text-[#8E8980] shrink-0">
                     {String(idx + 1).padStart(2, '0')}
                   </span>
-                  <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] truncate">
+                  <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words">
                     {task.title}
                   </span>
                 </div>
@@ -389,7 +429,7 @@ export function CustomerTaskUnlockPanel({
               <button
                 type="button"
                 onClick={() => handleOpenChallenge(task)}
-                className={`shrink-0 px-3.5 py-2 text-[11px] uppercase tracking-[0.14em] font-semibold transition-colors cursor-pointer ${
+                className={`shrink-0 min-h-[40px] px-3 sm:px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold transition-colors cursor-pointer ${
                   isApproved
                     ? 'border border-[#166534]/40 text-[#166534] dark:text-[#6EE7B7]'
                     : 'bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white'

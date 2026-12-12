@@ -1674,6 +1674,7 @@ export interface GameAbandonmentStat {
 
 export interface AdminTaskSubmissionRecord {
   id: number;
+  targetType?: 'product' | 'tailor_design';
   sessionKey: string;
   productId: number;
   productName: string;
@@ -1690,6 +1691,10 @@ export interface AdminTaskSubmissionRecord {
   aiConfidence: number | null;
   aiVerificationNotes: string;
   adminReviewNotes: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  completionDurationSec?: number | null;
+  attemptsUsed?: number;
   createdAt: string;
   updatedAt: string;
 }

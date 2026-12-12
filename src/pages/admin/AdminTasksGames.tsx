@@ -481,12 +481,17 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     }
   };
 
-  const handleReviewSubmission = async (subId: number, status: 'Approved' | 'Rejected') => {
+  const handleReviewSubmission = async (
+    subId: number,
+    status: 'Approved' | 'Rejected',
+    targetType?: 'product' | 'tailor_design'
+  ) => {
     await apiRequest(`/api/admin/task-submissions/${subId}/review`, {
       method: 'POST',
       token,
       body: {
         status,
+        targetType,
         notes: status === 'Approved' ? 'Verified & approved by ZENZE Admin.' : 'Proof did not satisfy task criteria.',
       },
     });
@@ -1288,7 +1293,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
           ) : (
             submissions.map((sub) => (
               <div
-                key={sub.id}
+                key={`${sub.targetType || 'product'}-${sub.id}`}
                 className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="flex items-start gap-3">
@@ -1313,8 +1318,15 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                       </span>
                     </div>
                     <div className="text-[#6B6862]">
-                      Product: <strong>{sub.productName}</strong> · Customer: {sub.customerName} ({sub.customerEmail})
+                      {sub.targetType === 'tailor_design' ? 'Stitch My Dress' : 'Product'}: <strong>{sub.productName}</strong> · Customer: {sub.customerName} ({sub.customerEmail})
                     </div>
+                    {(sub.completionDurationSec != null || (sub.attemptsUsed ?? 0) > 0) && (
+                      <div className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                        {sub.completionDurationSec != null ? `Duration: ${sub.completionDurationSec}s` : ''}
+                        {sub.completionDurationSec != null && (sub.attemptsUsed ?? 0) > 0 ? ' · ' : ''}
+                        {(sub.attemptsUsed ?? 0) > 0 ? `Wrong Attempts: ${sub.attemptsUsed}` : ''}
+                      </div>
+                    )}
                     {sub.submittedAnswer && (
                       <div className="text-[#4B4843] dark:text-[#C5C1B9]">Submitted: {sub.submittedAnswer}</div>
                     )}
@@ -1331,7 +1343,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleReviewSubmission(sub.id, 'Approved')}
+                      onClick={() => handleReviewSubmission(sub.id, 'Approved', sub.targetType)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#166534] text-white text-xs font-medium cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
@@ -1340,7 +1352,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                     {sub.status !== 'Rejected' && (
                       <button
                         type="button"
-                        onClick={() => handleReviewSubmission(sub.id, 'Rejected')}
+                        onClick={() => handleReviewSubmission(sub.id, 'Rejected', sub.targetType)}
                         className="px-3 py-1.5 rounded border border-[#DC2626] text-[#DC2626] text-xs font-medium cursor-pointer"
                       >
                         Reject
