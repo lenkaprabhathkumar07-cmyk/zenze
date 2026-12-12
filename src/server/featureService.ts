@@ -1,5 +1,6 @@
 import { db } from './db.ts';
-import { hydrateProduct } from './catalog.ts';
+import { getProductSalesCountsMap, hydrateProduct } from './catalog.ts';
+import { resolveDepartmentGender, type DepartmentGender } from '../shared/gender.ts';
 import {
   MANUAL_ORDER_STATUSES,
   type CustomerReferralRecord,
@@ -489,7 +490,8 @@ export function getPersonalizedRecommendations(params: {
     .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, id DESC`)
     .all() as Array<Record<string, unknown>>;
 
-  const allProducts = allPublishedRows.map((r) => hydrateProduct(r, false));
+  const salesMap = getProductSalesCountsMap();
+  const allProducts = allPublishedRows.map((r) => hydrateProduct(r, false, salesMap));
   const byId = new Map<number, Product>(allProducts.map((p) => [p.id, p]));
 
   const wishlistIds = new Set<number>();
@@ -601,12 +603,18 @@ export function getPersonalizedRecommendations(params: {
   const hasCustomerActivity =
     wishlistIds.size > 0 || purchasedIds.size > 0 || viewedSet.size > 0 || Boolean(currentProductId);
 
+  const rawDept = String(params.department || '').trim();
+  const currentProdObj = currentProductId ? byId.get(currentProductId) : undefined;
+  const lockedGender: DepartmentGender | null = rawDept
+    ? resolveDepartmentGender(rawDept)
+    : currentProdObj
+      ? resolveDepartmentGender(currentProdObj.parentSection)
+      : null;
+
   const candidates = allProducts.filter((p) => {
     if (currentProductId && p.id === currentProductId) return false;
-    if (params.department && (params.department === 'Mens' || params.department === 'Womens')) {
-      if (p.parentSection !== params.department) {
-        // Keep department focused when browsing Mens/Womens pages unless too few exist
-      }
+    if (lockedGender && resolveDepartmentGender(p.parentSection) !== lockedGender) {
+      return false;
     }
     return true;
   });
@@ -629,7 +637,7 @@ export function getPersonalizedRecommendations(params: {
       if (purchasedIds.has(p.id)) score -= 2;
     }
 
-    if (params.department && p.parentSection === params.department) {
+    if (lockedGender && resolveDepartmentGender(p.parentSection) === lockedGender) {
       score += 4;
     }
 

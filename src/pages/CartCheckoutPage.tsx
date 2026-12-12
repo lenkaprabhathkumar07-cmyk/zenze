@@ -498,7 +498,7 @@ export function CartCheckoutPage() {
                         </p>
                         {taskSpecialApplied && (
                           <span className="px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] text-[10px] font-semibold">
-                            Task Special Applied
+                            Special Offer Applied
                           </span>
                         )}
                       </div>

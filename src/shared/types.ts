@@ -248,6 +248,8 @@ export interface Product {
   approvedBy?: string;
   approvedAt?: string | null;
   reviewSummary?: ProductReviewSummary;
+  departmentGender?: 'Mens' | 'Girls' | 'Kids';
+  unitsSold?: number;
   isDemo?: boolean;
   createdAt: string;
 }
@@ -1913,3 +1915,42 @@ export interface RewardTransactionRecord {
   description: string;
   createdAt: string;
 }
+
+export interface ChallengeHubChallengeItem {
+  id: number;
+  title: string;
+  kind: 'task' | 'game';
+  taskType: TaskGameType;
+  coreType: CoreChallengeType;
+  description: string;
+  instructions: string;
+  difficulty: ChallengeDifficulty;
+  estimatedTimeSec: number;
+  verificationMode: 'deterministic' | 'ai_vision' | 'admin_review';
+}
+
+export interface ChallengeHubSessionSummary {
+  productId: number;
+  productSlug: string;
+  productName: string;
+  productImageUrl: string;
+  departmentGender: 'Mens' | 'Girls' | 'Kids';
+  normalPrice: number;
+  specialPrice: number | null;
+  totalRequired: number;
+  approvedCount: number;
+  pendingCount: number;
+  unlockedSpecialPrice: boolean;
+  sessionKey: string;
+  updatedAt: string;
+}
+
+export interface ChallengeHubData {
+  sessionKey: string;
+  challenges: ChallengeHubChallengeItem[];
+  activeSessions: ChallengeHubSessionSummary[];
+  eligibleProductsCount: number;
+  totalApprovedAcrossProducts: number;
+  unlockedProductsCount: number;
+}
+

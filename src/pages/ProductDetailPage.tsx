@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
-import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
+import { CustomerTaskUnlockPanel, type TaskSessionProgressMeta } from '../components/CustomerTaskUnlockPanel';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -77,6 +77,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [taskUnlocked, setTaskUnlocked] = useState(false);
   const [taskSessionKey, setTaskSessionKey] = useState<string>('');
   const [specialPriceValue, setSpecialPriceValue] = useState<number | null>(null);
+  const [challengeProgress, setChallengeProgress] = useState<TaskSessionProgressMeta>({
+    approvedCount: 0,
+    totalRequired: 6,
+    hasStarted: false,
+  });
+  const [launchChallengeKey, setLaunchChallengeKey] = useState(0);
+  const taskPanelContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeStudioSlot, setActiveStudioSlot] = useState<ProductViewSlot | null>(null);
   const [turntableDeg, setTurntableDeg] = useState(0);
 
@@ -100,13 +107,21 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   recentlyViewedIdsRef.current = recentlyViewedIds;
 
   const handleTaskUnlockChange = useCallback(
-    (unlocked: boolean, sessionKey: string, specialPrice?: number | null) => {
+    (
+      unlocked: boolean,
+      sessionKey: string,
+      specialPrice?: number | null,
+      progressMeta?: TaskSessionProgressMeta
+    ) => {
       setTaskUnlocked(unlocked);
       setTaskSessionKey(sessionKey);
       if (typeof specialPrice === 'number') {
         setSpecialPriceValue(specialPrice);
       }
-      if (unlocked && !manualOptionChosen) {
+      if (progressMeta) {
+        setChallengeProgress(progressMeta);
+      }
+      if ((unlocked || progressMeta?.hasStarted) && !manualOptionChosen) {
         setPurchaseOption('special');
       }
     },
@@ -138,9 +153,12 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   useEffect(() => {
     setLoading(true);
     setTaskUnlocked(false);
+    setTaskSessionKey('');
     setPurchaseOption('normal');
     setManualOptionChosen(false);
     setSpecialPriceValue(null);
+    setChallengeProgress({ approvedCount: 0, totalRequired: 6, hasStarted: false });
+    setLaunchChallengeKey(0);
     setActiveStudioSlot(null);
     setTurntableDeg(0);
     setReviewSummary(null);
@@ -634,11 +652,33 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 </div>
               </div>
 
-              <div className={purchaseOption === 'special' ? 'block' : 'hidden'}>
+              {!taskUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualOptionChosen(true);
+                    setPurchaseOption('special');
+                    setLaunchChallengeKey((k) => k + 1);
+                    window.setTimeout(() => {
+                      taskPanelContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }, 40);
+                  }}
+                  className="w-full min-h-[46px] py-3 px-5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-xs font-semibold uppercase tracking-[0.16em] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>
+                    {challengeProgress.hasStarted && challengeProgress.totalRequired > 0
+                      ? `Play & Unlock Special Price (${challengeProgress.approvedCount}/${challengeProgress.totalRequired} Done)`
+                      : `Play & Unlock Special Price (${formatINR(effectiveSpecialUnitPrice * quantity)})`}
+                  </span>
+                </button>
+              )}
+
+              <div ref={taskPanelContainerRef} className={purchaseOption === 'special' ? 'block' : 'hidden'}>
                 <CustomerTaskUnlockPanel
                   slug={product.slug}
                   productId={product.id}
                   customerToken={customerToken}
+                  autoLaunchKey={launchChallengeKey}
                   onUnlockStateChange={handleTaskUnlockChange}
                 />
               </div>

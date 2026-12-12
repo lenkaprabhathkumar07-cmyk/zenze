@@ -1526,7 +1526,7 @@ export function StitchMyDressPage() {
                             </div>
                             {bk.pricingMode === 'task_completion' && (
                               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC] mt-0.5">
-                                Challenge Special Price Applied
+                                Special Offer Applied
                               </div>
                             )}
                           </div>
@@ -1619,7 +1619,7 @@ export function StitchMyDressPage() {
                   bookingModalDesign.taskCompletionPrice != null ? (
                     <div className="space-y-0.5 pt-1">
                       <div className="font-mono-tabular font-bold text-sm text-[#15803D] dark:text-[#86EFAC]">
-                        Special Challenge Price: {formatINR(Number(bookingModalDesign.taskCompletionPrice))}{' '}
+                        Special Offer Price: {formatINR(Number(bookingModalDesign.taskCompletionPrice))}{' '}
                         <span className="line-through text-xs text-[#8E8980] font-normal ml-1">
                           {formatINR(
                             Number(bookingModalDesign.totalPrice || 0) > 0
@@ -1630,7 +1630,7 @@ export function StitchMyDressPage() {
                         </span>
                       </div>
                       <div className="text-[11px] text-[#6B6862]">
-                        6 challenges verified · Est. {bookingModalDesign.estimatedDeliveryDays} days prep
+                        Est. {bookingModalDesign.estimatedDeliveryDays} days prep
                       </div>
                     </div>
                   ) : (

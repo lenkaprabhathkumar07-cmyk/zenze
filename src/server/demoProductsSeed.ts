@@ -2465,7 +2465,7 @@ export function seedDemo100ProductsIfNeeded(db: DatabaseSync): void {
       ?, ?, 'ZENZE Demo Supplier', '',
       ?, 'ready_to_ship', ?, ?, ?,
       ?, ?, ?, ?,
-      0, NULL,
+      1, 350,
       1, ?, ?, ?,
       ?, 4,
       'approved', 'system_demo_seed', ?,

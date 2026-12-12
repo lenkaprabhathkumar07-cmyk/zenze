@@ -14,6 +14,7 @@ import { ContactPage } from './pages/ContactPage';
 import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
 import { CustomerPortalPage } from './pages/CustomerPortalPage';
 import { DriverPickupDashboard } from './pages/DriverPickupDashboard';
+import { GamesTasksPage } from './pages/GamesTasksPage';
 import { MeasurementFormPage } from './pages/MeasurementFormPage';
 import { MensFashionPage } from './pages/MensFashionPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -88,11 +89,11 @@ function RouterView() {
     content = <StyleSelectionPage />;
   } else if (path === '/mens') {
     content = <MensFashionPage />;
-  } else if (path === '/womens') {
+  } else if (path === '/womens' || path === '/girls') {
     content = <WomensFashionLandingPage />;
-  } else if (path === '/womens/instant') {
+  } else if (path === '/womens/instant' || path === '/girls/instant') {
     content = <WomensInstantPage />;
-  } else if (path === '/womens/stitch') {
+  } else if (path === '/womens/stitch' || path === '/girls/stitch') {
     content = <StitchMyDressPage />;
   } else if (path === '/about') {
     content = <AboutPage />;
@@ -106,6 +107,8 @@ function RouterView() {
     content = <ShopPage mode="explore" />;
   } else if (path === '/new-in' || path === '/new-arrivals') {
     content = <ShopPage mode="new_in" />;
+  } else if (path === '/games-tasks') {
+    content = <GamesTasksPage />;
   } else if (path.startsWith('/product/')) {
     const slug = decodeURIComponent(path.slice('/product/'.length));
     content = <ProductDetailPage slug={slug} />;

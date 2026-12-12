@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Scissors, Search, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { useStore } from '../context/StoreContext';
+import { isGirlsParentSection } from '../shared/gender';
 import type { FashionSectionConfig, Product } from '../shared/types';
 
 function matchWomensInstantProducts(
@@ -41,16 +42,11 @@ export function WomensInstantPage() {
   const [sortBy, setSortBy] = useState('featured');
 
   const womensProducts = useMemo(() => {
-    return products.filter((p) =>
-      ['womens', 'traditional', 'special'].includes(p.parentSection.toLowerCase())
-    );
+    return products.filter((p) => isGirlsParentSection(p.parentSection));
   }, [products]);
 
   const womensCategories = useMemo(
-    () =>
-      categories.filter((c) =>
-        ['womens', 'traditional', 'special'].includes(c.parentSection.toLowerCase())
-      ),
+    () => categories.filter((c) => isGirlsParentSection(c.parentSection)),
     [categories]
   );
 
@@ -156,7 +152,7 @@ export function WomensInstantPage() {
               className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Women's Experience</span>
+              <span>Back to Girls&apos; Experience</span>
             </button>
             <h1 className="font-display text-[clamp(1.75rem,4vw,2.5rem)] font-semibold leading-[1.1]">
               {fashionConfig.instantTitle}
@@ -348,8 +344,8 @@ export function WomensInstantPage() {
                     type="button"
                     onClick={() =>
                       sec.filterType === 'tag'
-                        ? navigate(`/shop?section=Womens&tag=${encodeURIComponent(sec.filterValue)}`)
-                        : navigate('/shop?section=Womens')
+                        ? navigate(`/shop?section=Girls&tag=${encodeURIComponent(sec.filterValue)}`)
+                        : navigate('/shop?section=Girls')
                     }
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer shrink-0"
                   >

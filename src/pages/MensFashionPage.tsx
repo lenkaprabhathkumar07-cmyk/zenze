@@ -4,6 +4,7 @@ import { BrandLogo } from '../components/BrandLogo';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
+import { isMensParentSection } from '../shared/gender';
 import type { FashionSectionConfig, Product } from '../shared/types';
 
 function matchMensSectionProducts(section: FashionSectionConfig, mensProducts: Product[]): Product[] {
@@ -54,14 +55,9 @@ export function MensFashionPage() {
     [homepageBanners]
   );
 
-  // Strictly real DB products belonging to Men's department (plus explicit Mens style/category matches)
+  // Strictly real DB products belonging to Men's department (never mixes Girls/Women's clothing)
   const mensProducts = useMemo(() => {
-    return products.filter(
-      (p) =>
-        p.parentSection.toLowerCase() === 'mens' ||
-        p.categoryName.toLowerCase().includes('men') ||
-        (p.styleTags || []).some((t) => ['shirts', 't-shirts', 'trousers', 'jeans'].includes(t.toLowerCase()))
-    );
+    return products.filter((p) => isMensParentSection(p.parentSection));
   }, [products]);
 
   const activeSections = useMemo(() => {
@@ -173,7 +169,7 @@ export function MensFashionPage() {
                 onClick={() => navigate('/womens')}
                 className="min-h-[42px] px-3.5 sm:px-4 py-2.5 rounded-lg border border-white/30 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
               >
-                Switch to Women&apos;s Fashion
+                Switch to Girls&apos; Fashion
               </button>
             </div>
           </div>

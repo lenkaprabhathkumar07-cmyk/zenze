@@ -169,6 +169,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
   const [assignTasksEnabled, setAssignTasksEnabled] = useState<boolean>(false);
   const [assignSpecialPrice, setAssignSpecialPrice] = useState<string>('');
   const [assignTaskIds, setAssignTaskIds] = useState<number[]>([]);
+  const [quickToggleId, setQuickToggleId] = useState<number | null>(null);
+  const [productSearchFilter, setProductSearchFilter] = useState('');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -443,6 +445,39 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign tasks.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleQuickToggleProductTasks = async (prod: Product, nextEnabled: boolean) => {
+    const defaultSpecial =
+      prod.taskCompletionPrice && prod.taskCompletionPrice < prod.priceBreakdown.unitTotal
+        ? prod.taskCompletionPrice
+        : Math.min(350, Math.max(1, prod.priceBreakdown.unitTotal - 50));
+    setQuickToggleId(prod.id);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiRequest(`/api/admin/products/${prod.id}/tasks`, {
+        method: 'POST',
+        token,
+        body: {
+          tasksEnabled: nextEnabled,
+          taskCompletionPrice: nextEnabled ? defaultSpecial : null,
+          taskIds: nextEnabled
+            ? tasks.filter((t) => t.isActive).map((t) => t.id)
+            : [],
+        },
+      });
+      setStatusMsg(
+        nextEnabled
+          ? `Enabled Tasks & Games (${formatINR(defaultSpecial)}) for "${prod.name}".`
+          : `Disabled Tasks & Games for "${prod.name}".`
+      );
+      await Promise.all([loadData(), onRefresh()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle Tasks & Games.');
+    } finally {
+      setQuickToggleId(null);
     }
   };
 
@@ -1169,6 +1204,80 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
           >
             {saving ? 'Saving...' : 'Save Product Tasks & Games Setting'}
           </button>
+
+          {/* All Products Quick Tasks ON/OFF Matrix */}
+          <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <h3 className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  Catalog Tasks &amp; Games Status ({products.filter((p) => p.tasksEnabled).length} ON ·{' '}
+                  {products.filter((p) => !p.tasksEnabled).length} OFF)
+                </h3>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                  Quickly enable or disable Tasks &amp; Games per product. Changes reflect immediately on storefront.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={productSearchFilter}
+                onChange={(e) => setProductSearchFilter(e.target.value)}
+                placeholder="Filter products..."
+                className="px-3 py-1.5 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs"
+              />
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-[#E8E4DC] dark:divide-[#27272C] border border-[#E8E4DC] dark:border-[#27272C] rounded-lg">
+              {products
+                .filter((p) =>
+                  !productSearchFilter.trim()
+                    ? true
+                    : p.name.toLowerCase().includes(productSearchFilter.trim().toLowerCase()) ||
+                      p.categoryName.toLowerCase().includes(productSearchFilter.trim().toLowerCase())
+                )
+                .map((p) => {
+                  const busy = quickToggleId === p.id;
+                  return (
+                    <div
+                      key={p.id}
+                      className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs bg-white dark:bg-[#16161A]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate text-[#141413] dark:text-[#F5F3EE]">
+                          {p.name}
+                        </div>
+                        <div className="text-[11px] text-[#6B6862] font-mono-tabular">
+                          {p.parentSection} · Normal {formatINR(p.priceBreakdown.unitTotal)}
+                          {p.tasksEnabled && p.taskCompletionPrice
+                            ? ` · Challenge Unlock ${formatINR(p.taskCompletionPrice)}`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setAssignProdId(p.id)}
+                          className="px-2.5 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] text-[11px] hover:border-[#8C1D2F] cursor-pointer"
+                        >
+                          Edit Price
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleQuickToggleProductTasks(p, !p.tasksEnabled)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                            p.tasksEnabled
+                              ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                              : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
+                          }`}
+                        >
+                          {busy ? 'Saving...' : p.tasksEnabled ? 'Tasks ON' : 'Tasks OFF'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
         </div>
       ) : subTab === 'reviews' ? (
         <div className="space-y-3">

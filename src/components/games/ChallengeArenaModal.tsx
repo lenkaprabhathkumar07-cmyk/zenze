@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Clock, Volume2, VolumeX, X } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import {
   isChallengeAudioMuted,
@@ -25,6 +25,9 @@ interface ChallengeArenaModalProps {
   customerToken?: string | null;
   task: CustomerProductTaskItem;
   onSessionUpdate: (session: CustomerProductTaskSession) => void;
+  onNextChallenge?: () => void;
+  nextChallengeTitle?: string | null;
+  sessionProgress?: { approvedCount: number; totalRequired: number };
   onClose: () => void;
 }
 
@@ -47,6 +50,9 @@ export function ChallengeArenaModal({
   customerToken,
   task,
   onSessionUpdate,
+  onNextChallenge,
+  nextChallengeTitle,
+  sessionProgress,
   onClose,
 }: ChallengeArenaModalProps) {
   const resolvedTaskApiBase = taskApiBase || `/api/products/${encodeURIComponent(slug)}/tasks`;
@@ -262,7 +268,64 @@ export function ChallengeArenaModal({
               </div>
             </div>
           ) : (
-            renderGame()
+            <div className="space-y-6">
+              {renderGame()}
+
+              {task.status === 'Approved' && (
+                <div className="pt-5 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-[#166534] dark:text-[#6EE7B7] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#166534] dark:text-[#6EE7B7]">
+                        {sessionProgress && sessionProgress.approvedCount >= sessionProgress.totalRequired
+                          ? `All ${sessionProgress.totalRequired} Challenges Verified — Special Price Unlocked`
+                          : sessionProgress
+                            ? `Verified (${sessionProgress.approvedCount}/${sessionProgress.totalRequired} Completed)`
+                            : 'Challenge Verified'}
+                      </div>
+                      <p className="text-xs text-[#57544F] dark:text-[#A39F97]">
+                        {sessionProgress && sessionProgress.approvedCount < sessionProgress.totalRequired && onNextChallenge
+                          ? 'Continue straight to your next assigned challenge to keep unlocking.'
+                          : 'Your special offer pricing is saved on your account.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {sessionProgress &&
+                    sessionProgress.approvedCount < sessionProgress.totalRequired &&
+                    onNextChallenge ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="px-4 py-2.5 border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-semibold uppercase tracking-[0.14em] text-[#57544F] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+                        >
+                          Back to Product
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onNextChallenge}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                        >
+                          <span>Next Challenge{nextChallengeTitle ? `: ${nextChallengeTitle}` : ''}</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#166534] hover:text-white text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                      >
+                        <span>View Unlocked Price & Order</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

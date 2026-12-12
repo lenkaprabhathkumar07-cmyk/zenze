@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, ShoppingBag, Sparkles, UserCircle } from 'lucide-react';
+import { Award, Compass, ShoppingBag, Sparkles, UserCircle } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ACCOUNT_I18N } from '../lib/i18n';
 
@@ -15,6 +15,7 @@ export function MobileBottomNav() {
     pathOnly === '/new-arrivals' ||
     (pathOnly === '/shop' &&
       (params.get('sort') === 'newest' || params.get('offerSection') === 'new_arrivals'));
+  const isGames = pathOnly === '/games-tasks';
   const isBag = pathOnly === '/cart' || pathOnly === '/checkout';
   const isAccount =
     pathOnly === '/account' || pathOnly === '/orders' || pathOnly === '/wishlist';
@@ -22,6 +23,7 @@ export function MobileBottomNav() {
   const navItems = [
     { key: 'explore', label: t.bottomExplore, icon: Compass, to: '/explore', active: isExplore },
     { key: 'new-in', label: t.bottomNewIn, icon: Sparkles, to: '/new-in', active: isNewIn },
+    { key: 'games', label: 'Games', icon: Award, to: '/games-tasks', active: isGames },
     { key: 'bag', label: t.bottomBag, icon: ShoppingBag, to: '/cart', active: isBag, badge: cartCount },
     { key: 'account', label: t.bottomMyAccount, icon: UserCircle, to: '/account', active: isAccount },
   ];
@@ -31,7 +33,7 @@ export function MobileBottomNav() {
       aria-label="Mobile bottom navigation"
       className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#FFFFFF]/95 dark:bg-[#141416]/95 backdrop-blur-md border-t border-[#E8E4DC] dark:border-[#27272C] shadow-[0_-4px_20px_rgba(20,20,19,0.06)] pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="grid grid-cols-4 h-[60px] max-w-xl mx-auto">
+      <div className="grid grid-cols-5 h-[60px] max-w-xl mx-auto">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (

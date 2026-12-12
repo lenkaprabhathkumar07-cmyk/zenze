@@ -3,6 +3,7 @@ import { ArrowRight, Scissors, ShoppingBag } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
+import { isGirlsParentSection } from '../shared/gender';
 
 export function WomensFashionLandingPage() {
   const { fashionConfig, homepageBanners, navigate, navigateBannerDestination, products } = useStore();
@@ -17,10 +18,7 @@ export function WomensFashionLandingPage() {
   );
 
   const womensReadyCount = useMemo(
-    () =>
-      products.filter((p) =>
-        ['womens', 'traditional', 'special'].includes(p.parentSection.toLowerCase())
-      ).length,
+    () => products.filter((p) => isGirlsParentSection(p.parentSection)).length,
     [products]
   );
 
@@ -32,7 +30,7 @@ export function WomensFashionLandingPage() {
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#8C1D2F] dark:text-[#E06D7E]">
               <BrandLogo variant="submark" imgClassName="h-4" />
-              <span>ZENZE · WOMEN'S FASHION</span>
+              <span>ZENZE · GIRLS&apos; FASHION</span>
             </div>
             <h1 className="font-display text-[clamp(1.85rem,4.5vw,3rem)] font-semibold text-balance leading-[1.1]">
               {womensHeroBanner?.title || fashionConfig.womensHeroTitle}

@@ -50,6 +50,7 @@ import {
   replaySlidingPuzzleMoves,
   selectSixFromNineTasks,
 } from './gameEngine.ts';
+import { resolveDepartmentGender } from '../shared/gender.ts';
 import type {
   AdminTaskSubmissionRecord,
   AiAdminSessionState,
@@ -58,6 +59,9 @@ import type {
   AiProductDraft,
   Category,
   ChallengeDifficulty,
+  ChallengeHubChallengeItem,
+  ChallengeHubData,
+  ChallengeHubSessionSummary,
   CoreChallengeType,
   CustomerProductTaskItem,
   CustomerProductTaskSession,
@@ -610,6 +614,12 @@ export function buildCustomerTaskSessionResponse(params: {
   let sessionRow = db
     .prepare(`SELECT * FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
     .get(cleanKey, productId) as Record<string, unknown> | undefined;
+
+  // Prevent cross-account session leakage if a different customer logs in on the same browser
+  if (params.userId && sessionRow && sessionRow.user_id && Number(sessionRow.user_id) !== params.userId) {
+    sessionRow = undefined;
+    cleanKey = `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+  }
 
   // If authenticated customer logs in on a clean browser or missing local key, restore their existing user session
   if (params.userId) {
@@ -2201,6 +2211,26 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       b.taskIds.forEach((tid, idx) => {
         if (Number(tid) > 0) ins.run(productId, Number(tid), idx);
       });
+    } else if (nextTasksEnabled === 1) {
+      const existingLinked = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM product_tasks pt
+           JOIN tasks_and_games tg ON tg.id = pt.task_id
+           WHERE pt.product_id = ? AND tg.is_active = 1`
+        )
+        .get(productId) as { cnt: number };
+      if (Number(existingLinked?.cnt ?? 0) === 0) {
+        const activeFlagships = db
+          .prepare(`SELECT id FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+          .all() as Array<{ id: number }>;
+        const ins = db.prepare(
+          `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+        );
+        activeFlagships.forEach((t, idx) => {
+          ins.run(productId, Number(t.id), idx);
+        });
+      }
     }
     const updatedProd = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
     res.json({ product: hydrateProduct(updatedProd, true) });
@@ -2280,6 +2310,132 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
   });
 
   // ==================== CUSTOMER TASKS, GAMES & SPECIAL UNLOCK ====================
+
+  app.get('/api/challenges/hub', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const headerKey = req.headers['x-zenze-task-session'];
+    const sessionKey =
+      (typeof req.query.sessionKey === 'string' && req.query.sessionKey.trim()) ||
+      (typeof headerKey === 'string' && headerKey.trim()) ||
+      `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+
+    if (req.user?.id) {
+      bindGuestTaskSessionToUser(sessionKey, req.user.id);
+    }
+
+    const activeTaskRows = db
+      .prepare(`SELECT * FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+      .all() as Array<Record<string, unknown>>;
+
+    const challenges: ChallengeHubChallengeItem[] = activeTaskRows
+      .map(mapTaskGameRow)
+      .filter((t) => t.isActive && !isTaskExpired(t.expiresAt))
+      .map((t) => {
+        const coreType = normalizeCoreChallengeType(t.taskType);
+        const defaults = getDefaultDifficultyAndTiming(coreType, t.config);
+        return {
+          id: t.id,
+          title: t.title,
+          kind: t.kind,
+          taskType: t.taskType,
+          coreType,
+          description: t.description,
+          instructions: t.instructions,
+          difficulty: 'medium',
+          estimatedTimeSec: Number(t.config.estimatedTimeSec || defaults.estimatedTimeSec || 65),
+          verificationMode: t.verificationMode,
+        };
+      });
+
+    const eligibleCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM products
+         WHERE is_published = 1 AND tasks_enabled = 1 AND task_completion_price IS NOT NULL AND task_completion_price > 0`
+      )
+      .get() as { cnt: number };
+
+    const sessionQuery = req.user?.id
+      ? db
+          .prepare(
+            `SELECT DISTINCT cts.product_id
+             FROM customer_task_sessions cts
+             JOIN products p ON p.id = cts.product_id
+             WHERE (cts.user_id = ? OR cts.session_key = ?)
+               AND p.is_published = 1
+               AND p.tasks_enabled = 1
+               AND p.task_completion_price IS NOT NULL
+               AND p.task_completion_price > 0
+             ORDER BY cts.updated_at DESC
+             LIMIT 24`
+          )
+          .all(req.user.id, sessionKey)
+      : db
+          .prepare(
+            `SELECT DISTINCT cts.product_id
+             FROM customer_task_sessions cts
+             JOIN products p ON p.id = cts.product_id
+             WHERE cts.session_key = ?
+               AND p.is_published = 1
+               AND p.tasks_enabled = 1
+               AND p.task_completion_price IS NOT NULL
+               AND p.task_completion_price > 0
+             ORDER BY cts.updated_at DESC
+             LIMIT 24`
+          )
+          .all(sessionKey);
+
+    const activeSessions: ChallengeHubSessionSummary[] = [];
+    for (const sRow of sessionQuery as Array<{ product_id: number }>) {
+      const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(sRow.product_id)) as
+        | Record<string, unknown>
+        | undefined;
+      if (!prod) continue;
+      const cat = db
+        .prepare(`SELECT parent_section FROM categories WHERE id = ?`)
+        .get(Number(prod.category_id)) as { parent_section: string } | undefined;
+      const sess = buildCustomerTaskSessionResponse({
+        productRow: prod,
+        sessionKey,
+        userId: req.user?.id ?? null,
+      });
+      if (!sess.hasSpecialOffer) continue;
+      const pendingCount = sess.tasks.filter(
+        (t) => t.status !== 'Approved' && t.status !== 'Rejected'
+      ).length;
+      const sessMeta = db
+        .prepare(`SELECT updated_at FROM customer_task_sessions WHERE session_key = ? AND product_id = ?`)
+        .get(sess.sessionKey, Number(prod.id)) as { updated_at?: string } | undefined;
+
+      activeSessions.push({
+        productId: sess.productId,
+        productSlug: String(sess.productSlug || prod.slug || ''),
+        productName: sess.productName,
+        productImageUrl: String(sess.productImageUrl || ''),
+        departmentGender: resolveDepartmentGender(cat?.parent_section),
+        normalPrice: sess.normalPrice,
+        specialPrice: sess.specialPrice,
+        totalRequired: sess.totalRequired,
+        approvedCount: sess.approvedCount,
+        pendingCount,
+        unlockedSpecialPrice: sess.unlockedSpecialPrice,
+        sessionKey: sess.sessionKey,
+        updatedAt: String(sessMeta?.updated_at || ''),
+      });
+    }
+
+    const totalApprovedAcrossProducts = activeSessions.reduce((sum, s) => sum + s.approvedCount, 0);
+    const unlockedProductsCount = activeSessions.filter((s) => s.unlockedSpecialPrice).length;
+
+    const payload: ChallengeHubData = {
+      sessionKey,
+      challenges,
+      activeSessions,
+      eligibleProductsCount: Number(eligibleCountRow?.cnt ?? 0),
+      totalApprovedAcrossProducts,
+      unlockedProductsCount,
+    };
+    res.json(payload);
+  });
 
   app.get('/api/products/:slug/tasks', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const prod = db

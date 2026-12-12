@@ -11,6 +11,12 @@ import type {
 } from '../shared/types';
 import { ChallengeArenaModal } from './games/ChallengeArenaModal';
 
+export interface TaskSessionProgressMeta {
+  approvedCount: number;
+  totalRequired: number;
+  hasStarted: boolean;
+}
+
 interface Props {
   slug: string;
   productId: number;
@@ -18,7 +24,13 @@ interface Props {
   shareFallbackPath?: string;
   completionMessage?: string;
   customerToken?: string | null;
-  onUnlockStateChange: (unlocked: boolean, sessionKey: string, specialPrice?: number | null) => void;
+  autoLaunchKey?: number;
+  onUnlockStateChange: (
+    unlocked: boolean,
+    sessionKey: string,
+    specialPrice?: number | null,
+    progressMeta?: TaskSessionProgressMeta
+  ) => void;
 }
 
 const SESSION_STORAGE_KEY = 'zenze_task_session_id';
@@ -73,6 +85,7 @@ export function CustomerTaskUnlockPanel({
   shareFallbackPath,
   completionMessage,
   customerToken,
+  autoLaunchKey,
   onUnlockStateChange,
 }: Props) {
   const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/tasks`;
@@ -80,6 +93,7 @@ export function CustomerTaskUnlockPanel({
   const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+  const lastHandledLaunchRef = useRef<number>(0);
 
   // Interactive luxury swipe track state
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -102,10 +116,18 @@ export function CustomerTaskUnlockPanel({
         }
         return nextSession;
       });
+      const hasStarted =
+        nextSession.approvedCount > 0 ||
+        nextSession.tasks.some((t) => t.status !== 'Not Started');
       onUnlockStateChange(
         nextSession.unlockedSpecialPrice,
         nextSession.sessionKey,
-        nextSession.specialPrice
+        nextSession.specialPrice,
+        {
+          approvedCount: nextSession.approvedCount,
+          totalRequired: nextSession.totalRequired,
+          hasStarted,
+        }
       );
     },
     [onUnlockStateChange, sessionKey]
@@ -146,16 +168,26 @@ export function CustomerTaskUnlockPanel({
     setActiveTaskId(task.taskId);
   };
 
-  const handleStartNextChallenge = () => {
+  const handleStartNextChallenge = useCallback(() => {
     if (!session || session.tasks.length === 0) return;
     const nextPending =
       session.tasks.find((t) => t.status !== 'Approved' && t.status !== 'Admin Review') ||
       session.tasks.find((t) => t.status !== 'Approved') ||
       session.tasks[0];
     if (nextPending) {
-      handleOpenChallenge(nextPending);
+      playTapSound();
+      setActiveTaskId(nextPending.taskId);
     }
-  };
+  }, [session]);
+
+  useEffect(() => {
+    if (!autoLaunchKey || autoLaunchKey <= lastHandledLaunchRef.current) return;
+    if (loading || !session || !session.tasksEnabled || session.tasks.length === 0) return;
+    lastHandledLaunchRef.current = autoLaunchKey;
+    if (!session.unlockedSpecialPrice) {
+      handleStartNextChallenge();
+    }
+  }, [autoLaunchKey, loading, session, handleStartNextChallenge]);
 
   const handlePointerMove = (clientX: number) => {
     if (!dragging || !trackRef.current) return;
@@ -379,18 +411,39 @@ export function CustomerTaskUnlockPanel({
       </div>
 
       {/* Dedicated ZENZE Style Challenge Arena */}
-      {activeTask && (
-        <ChallengeArenaModal
-          slug={slug}
-          taskApiBase={resolvedApiBase}
-          shareFallbackPath={shareFallbackPath}
-          sessionKey={session.sessionKey}
-          customerToken={customerToken}
-          task={activeTask}
-          onSessionUpdate={syncSession}
-          onClose={() => setActiveTaskId(null)}
-        />
-      )}
+      {activeTask && (() => {
+        const nextRemaining =
+          session.tasks.find(
+            (t) => t.taskId !== activeTask.taskId && t.status !== 'Approved' && t.status !== 'Admin Review'
+          ) ||
+          session.tasks.find((t) => t.taskId !== activeTask.taskId && t.status !== 'Approved') ||
+          null;
+        return (
+          <ChallengeArenaModal
+            slug={slug}
+            taskApiBase={resolvedApiBase}
+            shareFallbackPath={shareFallbackPath}
+            sessionKey={session.sessionKey}
+            customerToken={customerToken}
+            task={activeTask}
+            onSessionUpdate={syncSession}
+            nextChallengeTitle={nextRemaining ? nextRemaining.title : null}
+            onNextChallenge={
+              nextRemaining
+                ? () => {
+                    playTapSound();
+                    setActiveTaskId(nextRemaining.taskId);
+                  }
+                : undefined
+            }
+            sessionProgress={{
+              approvedCount: session.approvedCount,
+              totalRequired: session.totalRequired,
+            }}
+            onClose={() => setActiveTaskId(null)}
+          />
+        );
+      })()}
     </section>
   );
 }

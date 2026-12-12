@@ -31,15 +31,15 @@ export function StyleSelectionPage() {
     fashionConfig.girlTitle && fashionConfig.girlTitle !== 'GIRL' ? fashionConfig.girlTitle : 'GIRL';
   const girlHeading =
     !fashionConfig.girlLabel || fashionConfig.girlLabel === "WOMEN'S FASHION"
-      ? "Women's Fashion"
+      ? "Girls' Fashion"
       : fashionConfig.girlLabel;
   const girlSubtitle =
     !fashionConfig.girlSubtitle || fashionConfig.girlSubtitle.startsWith('Ready-to-wear silhouettes')
-      ? "Explore women's collections."
+      ? "Explore girls' collections."
       : fashionConfig.girlSubtitle;
   const girlCta =
     !fashionConfig.girlCta || fashionConfig.girlCta === "EXPLORE WOMEN'S COLLECTION"
-      ? 'EXPLORE WOMEN'
+      ? 'EXPLORE GIRLS'
       : fashionConfig.girlCta;
 
   const pageHeading =

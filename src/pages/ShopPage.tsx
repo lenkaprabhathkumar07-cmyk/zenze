@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Compass, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Compass, Flame, Search, SlidersHorizontal, Sparkles, TrendingDown, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
+import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../shared/gender';
 import type { Product } from '../shared/types';
 
 export type ShopPageMode = 'shop' | 'explore' | 'new_in';
@@ -34,9 +35,17 @@ export function ShopPage({
     return new URLSearchParams(idx >= 0 ? route.slice(idx) : '');
   }, [route]);
 
+  const normalizeSectionParam = (raw: string | null) => {
+    if (!raw) return 'all';
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'womens' || lower === 'women' || lower === 'girls' || lower === 'girl') return 'Girls';
+    if (lower === 'mens' || lower === 'men' || lower === 'boys' || lower === 'boy') return 'Mens';
+    return raw;
+  };
+
   const [search, setSearch] = useState(queryParams.get('search') || '');
   const [typeFilter, setTypeFilter] = useState<string>(queryParams.get('type') || 'all');
-  const [sectionFilter, setSectionFilter] = useState<string>(queryParams.get('section') || 'all');
+  const [sectionFilter, setSectionFilter] = useState<string>(normalizeSectionParam(queryParams.get('section')));
   const [categoryFilter, setCategoryFilter] = useState<string>(queryParams.get('category') || 'all');
   const [collectionFilter, setCollectionFilter] = useState<string>(queryParams.get('collection') || 'all');
   const [colorFilter, setColorFilter] = useState<string>('all');
@@ -55,7 +64,7 @@ export function ShopPage({
   useEffect(() => {
     setSearch(queryParams.get('search') || '');
     setTypeFilter(queryParams.get('type') || 'all');
-    setSectionFilter(queryParams.get('section') || 'all');
+    setSectionFilter(normalizeSectionParam(queryParams.get('section')));
     setCategoryFilter(queryParams.get('category') || 'all');
     setCollectionFilter(queryParams.get('collection') || 'all');
     setOfferFilter(queryParams.get('offer') || '');
@@ -87,19 +96,72 @@ export function ShopPage({
       .catch(() => {});
   }, [customerToken, recentlyViewedIds, sectionFilter]);
 
+  const mensCategories = useMemo(
+    () => categories.filter((c) => isMensParentSection(c.parentSection)),
+    [categories]
+  );
+
+  const girlsCategories = useMemo(
+    () => categories.filter((c) => isGirlsParentSection(c.parentSection)),
+    [categories]
+  );
+
+  const kidsCategories = useMemo(
+    () => categories.filter((c) => resolveDepartmentGender(c.parentSection) === 'Kids'),
+    [categories]
+  );
+
+  // Popular & Best-Selling driven strictly by verified order sales (`unitsSold`), falling back to Admin best-seller highlight when no sales yet
+  const popularBestSellingProducts = useMemo(() => {
+    const withSales = products
+      .filter((p) => (p.unitsSold || 0) > 0)
+      .sort((a, b) => (b.unitsSold || 0) - (a.unitsSold || 0) || b.id - a.id);
+    if (withSales.length >= 4) {
+      return withSales.slice(0, 8);
+    }
+    const flagged = products.filter(
+      (p) => p.isBestSeller && !withSales.some((ws) => ws.id === p.id)
+    );
+    return [...withSales, ...flagged].slice(0, 8);
+  }, [products]);
+
+  // Undiscovered & Fewer-Purchases items (real lowest unitsSold, prioritized for New In discovery)
+  const undiscoveredLowPurchaseProducts = useMemo(() => {
+    const bestIds = new Set(popularBestSellingProducts.slice(0, 4).map((p) => p.id));
+    const sortedByLowestSales = [...products].sort((a, b) => {
+      const salesDiff = (a.unitsSold || 0) - (b.unitsSold || 0);
+      if (salesDiff !== 0) return salesDiff;
+      const ta = Date.parse(a.createdAt || '') || 0;
+      const tb = Date.parse(b.createdAt || '') || 0;
+      return tb - ta || b.id - a.id;
+    });
+    const withoutTopSellers = sortedByLowestSales.filter((p) => !bestIds.has(p.id));
+    return (withoutTopSellers.length >= 4 ? withoutTopSellers : sortedByLowestSales).slice(0, 8);
+  }, [products, popularBestSellingProducts]);
+
+  const scopedForMeta = useMemo(() => {
+    if (sectionFilter === 'all') return products;
+    const lowerSec = sectionFilter.toLowerCase();
+    if (lowerSec === 'traditional' || lowerSec === 'special') {
+      return products.filter((p) => p.parentSection.toLowerCase() === lowerSec);
+    }
+    const targetGender = resolveDepartmentGender(sectionFilter);
+    return products.filter((p) => resolveDepartmentGender(p.parentSection) === targetGender);
+  }, [products, sectionFilter]);
+
   const availableColors = useMemo(() => {
     const map = new Map<string, string>();
-    for (const p of products) {
+    for (const p of scopedForMeta) {
       for (const v of p.variants) {
         if (!map.has(v.colorName)) map.set(v.colorName, v.colorHex);
       }
     }
     return Array.from(map.entries());
-  }, [products]);
+  }, [scopedForMeta]);
 
   const availableSizes = useMemo(() => {
     const set = new Set<string>();
-    for (const p of products) {
+    for (const p of scopedForMeta) {
       for (const v of p.variants) {
         for (const inv of v.inventory) {
           if (inv.stockQty > 0 && inv.sizeCode) set.add(inv.sizeCode);
@@ -107,18 +169,18 @@ export function ShopPage({
       }
     }
     return Array.from(set);
-  }, [products]);
+  }, [scopedForMeta]);
 
   const availableCollections = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of products) {
+    for (const p of scopedForMeta) {
       const col = String(p.collectionName || '').trim();
       if (col) {
         counts.set(col, (counts.get(col) || 0) + 1);
       }
     }
     return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
-  }, [products]);
+  }, [scopedForMeta]);
 
   const activeOfferObj = useMemo(
     () => (offerFilter ? activeOffers.find((o) => String(o.id) === offerFilter) || null : null),
@@ -157,7 +219,13 @@ export function ShopPage({
       list = list.filter((p) => p.productType === typeFilter);
     }
     if (sectionFilter !== 'all') {
-      list = list.filter((p) => p.parentSection.toLowerCase() === sectionFilter.toLowerCase());
+      const lowerSec = sectionFilter.toLowerCase();
+      if (lowerSec === 'traditional' || lowerSec === 'special') {
+        list = list.filter((p) => p.parentSection.toLowerCase() === lowerSec);
+      } else {
+        const targetGender = resolveDepartmentGender(sectionFilter);
+        list = list.filter((p) => resolveDepartmentGender(p.parentSection) === targetGender);
+      }
     }
     if (categoryFilter !== 'all') {
       const matchedCat = categories.find(
@@ -213,6 +281,21 @@ export function ShopPage({
       list.sort((a, b) => a.priceBreakdown.unitTotal - b.priceBreakdown.unitTotal);
     } else if (sortBy === 'price_desc') {
       list.sort((a, b) => b.priceBreakdown.unitTotal - a.priceBreakdown.unitTotal);
+    } else if (sortBy === 'best_selling') {
+      list.sort((a, b) => {
+        const diff = (b.unitsSold || 0) - (a.unitsSold || 0);
+        if (diff !== 0) return diff;
+        if (a.isBestSeller !== b.isBestSeller) return a.isBestSeller ? -1 : 1;
+        return b.id - a.id;
+      });
+    } else if (sortBy === 'low_selling') {
+      list.sort((a, b) => {
+        const diff = (a.unitsSold || 0) - (b.unitsSold || 0);
+        if (diff !== 0) return diff;
+        const ta = Date.parse(a.createdAt || '') || 0;
+        const tb = Date.parse(b.createdAt || '') || 0;
+        return tb - ta || b.id - a.id;
+      });
     } else if (sortBy === 'newest') {
       list.sort((a, b) => {
         const ta = Date.parse(a.createdAt || '') || 0;
@@ -340,66 +423,215 @@ export function ShopPage({
 
       {/* EXPLORE DISCOVERY BLOCKS */}
       {effectiveMode === 'explore' && (
-        <div className="space-y-8 py-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
-          {/* Categories Discovery Grid */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Categories
-              </h2>
-              {categoryFilter !== 'all' && (
+        <div className="space-y-9 py-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
+          {/* Strictly Grouped Categories: Men's vs Girls' */}
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  Shop by Category
+                </h2>
+                <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                  Men&apos;s and Girls&apos; clothing categories are strictly separated.
+                </p>
+              </div>
+              {(categoryFilter !== 'all' || sectionFilter !== 'all') && (
                 <button
                   type="button"
-                  onClick={() => setCategoryFilter('all')}
+                  onClick={() => {
+                    setCategoryFilter('all');
+                    setSectionFilter('all');
+                  }}
                   className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
                 >
                   Show All Categories
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-              {categories.map((cat) => {
-                const count = products.filter((p) => p.categoryId === cat.id).length;
-                const active =
-                  categoryFilter === String(cat.id) ||
-                  categoryFilter.toLowerCase() === cat.slug.toLowerCase();
-                return (
+
+            {mensCategories.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#141413] dark:text-[#F5F3EE]">
+                    Men&apos;s Categories
+                  </h3>
                   <button
-                    key={cat.id}
                     type="button"
-                    onClick={() => setCategoryFilter(active ? 'all' : String(cat.id))}
-                    className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
-                      active
-                        ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
-                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
-                    }`}
+                    onClick={() => navigate('/mens')}
+                    className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
                   >
-                    <div className="aspect-[4/3] w-full bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden">
-                      <SmartImage
-                        src={cat.imageUrl || ''}
-                        alt={cat.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    </div>
-                    <div className="p-3 space-y-0.5">
-                      <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
-                        {cat.parentSection} · <span className="font-mono-tabular">{count}</span>
-                      </div>
-                      <h3 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
-                        {cat.name}
-                      </h3>
-                    </div>
+                    Enter Men&apos;s Section
                   </button>
-                );
-              })}
-            </div>
+                </div>
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                  {mensCategories.map((cat) => {
+                    const count = products.filter(
+                      (p) => p.categoryId === cat.id && isMensParentSection(p.parentSection)
+                    ).length;
+                    const active =
+                      categoryFilter === String(cat.id) ||
+                      categoryFilter.toLowerCase() === cat.slug.toLowerCase();
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          if (active) {
+                            setCategoryFilter('all');
+                          } else {
+                            setSectionFilter('Mens');
+                            setCategoryFilter(String(cat.id));
+                          }
+                        }}
+                        className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
+                          active
+                            ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] w-full bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden">
+                          <SmartImage
+                            src={cat.imageUrl || ''}
+                            alt={cat.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                        <div className="p-3 space-y-0.5">
+                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
+                            Men · <span className="font-mono-tabular">{count}</span>
+                          </div>
+                          <h4 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
+                            {cat.name}
+                          </h4>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {girlsCategories.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                    Girls&apos; Categories
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/womens')}
+                    className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                  >
+                    Enter Girls&apos; Section
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                  {girlsCategories.map((cat) => {
+                    const count = products.filter(
+                      (p) => p.categoryId === cat.id && isGirlsParentSection(p.parentSection)
+                    ).length;
+                    const active =
+                      categoryFilter === String(cat.id) ||
+                      categoryFilter.toLowerCase() === cat.slug.toLowerCase();
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          if (active) {
+                            setCategoryFilter('all');
+                          } else {
+                            setSectionFilter('Girls');
+                            setCategoryFilter(String(cat.id));
+                          }
+                        }}
+                        className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
+                          active
+                            ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] w-full bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden">
+                          <SmartImage
+                            src={cat.imageUrl || ''}
+                            alt={cat.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                        <div className="p-3 space-y-0.5">
+                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
+                            Girls · <span className="font-mono-tabular">{count}</span>
+                          </div>
+                          <h4 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
+                            {cat.name}
+                          </h4>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {kidsCategories.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#57544F] dark:text-[#B5B0A8]">
+                    Kids Categories
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                  {kidsCategories.map((cat) => {
+                    const count = products.filter((p) => p.categoryId === cat.id).length;
+                    const active =
+                      categoryFilter === String(cat.id) ||
+                      categoryFilter.toLowerCase() === cat.slug.toLowerCase();
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          if (active) {
+                            setCategoryFilter('all');
+                          } else {
+                            setSectionFilter('Kids');
+                            setCategoryFilter(String(cat.id));
+                          }
+                        }}
+                        className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
+                          active
+                            ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] w-full bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden">
+                          <SmartImage
+                            src={cat.imageUrl || ''}
+                            alt={cat.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                        <div className="p-3 space-y-0.5">
+                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
+                            Kids · <span className="font-mono-tabular">{count}</span>
+                          </div>
+                          <h4 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
+                            {cat.name}
+                          </h4>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Fashion Collections & Atelier Labels */}
           {availableCollections.length > 0 && (
             <div className="space-y-2.5">
               <h2 className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Fashion Collections & Labels
+                Fashion Collections &amp; Labels
               </h2>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -485,6 +717,42 @@ export function ShopPage({
               })}
             </div>
           </div>
+
+          {/* Popular & Best-Selling Shelf (Real Orders + Best-Seller Highlights) */}
+          {popularBestSellingProducts.length > 0 && (
+            <div className="space-y-4 pt-2">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3">
+                <div>
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                    <Flame className="w-3.5 h-3.5" />
+                    <span>Popular &amp; Best-Selling</span>
+                  </p>
+                  <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
+                    Most Ordered by Customers
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSortBy('best_selling')}
+                  className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                >
+                  Sort Catalog by Best-Selling
+                </button>
+              </div>
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6">
+                {popularBestSellingProducts.slice(0, 4).map((product) => (
+                  <div key={`best-${product.id}`} className="space-y-1.5">
+                    <ProductCard product={product} />
+                    {(product.unitsSold || 0) > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                        {product.unitsSold} verified {product.unitsSold === 1 ? 'order' : 'orders'}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -525,8 +793,8 @@ export function ShopPage({
             className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="all">All Departments</option>
-            <option value="Womens">Women's Fashion</option>
-            <option value="Mens">Men's Fashion</option>
+            <option value="Girls">Girls&apos; Fashion</option>
+            <option value="Mens">Men&apos;s Fashion</option>
             <option value="Kids">Kids Fashion</option>
             <option value="Traditional">Traditional Wear</option>
             <option value="Special">Special Collections</option>
@@ -580,6 +848,8 @@ export function ShopPage({
             className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="featured">Featured</option>
+            <option value="best_selling">Popular &amp; Best-Selling</option>
+            <option value="low_selling">Undiscovered / Fewest Orders</option>
             <option value="newest">Newest First</option>
             <option value="price_asc">Price: Low to High</option>
             <option value="price_desc">Price: High to Low</option>
@@ -620,6 +890,38 @@ export function ShopPage({
             <ProductCard key={product.id} product={product} />
           ))}
         </div>
+      )}
+
+      {/* Distinct Undiscovered / Fewer-Purchases Shelf on New In */}
+      {effectiveMode === 'new_in' && undiscoveredLowPurchaseProducts.length > 0 && (
+        <section className="mt-14 pt-10 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                <TrendingDown className="w-3.5 h-3.5" />
+                <span>Fresh &amp; Undiscovered</span>
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
+                Undiscovered &amp; Fewer-Purchases Designs
+              </h2>
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                Real lowest-ordered silhouettes in the catalog — curated separately from best-sellers.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSortBy('low_selling')}
+              className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+            >
+              View All Undiscovered
+            </button>
+          </div>
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6">
+            {undiscoveredLowPurchaseProducts.slice(0, 4).map((product) => (
+              <ProductCard key={`undiscovered-${product.id}`} product={product} />
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Personalized Recommendations Shelf */}

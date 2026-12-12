@@ -18,7 +18,8 @@ import {
   verifyPasswordResetToken,
   type AuthenticatedRequest,
 } from './auth.ts';
-import { hydrateProduct, slugify } from './catalog.ts';
+import { getProductSalesCountsMap, hydrateProduct, slugify } from './catalog.ts';
+import { resolveDepartmentGender } from '../shared/gender.ts';
 import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
@@ -467,7 +468,8 @@ export function registerApiRoutes(app: Express): void {
     const prodRows = db
       .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
       .all();
-    const products = prodRows.map((r) => hydrateProduct(r, false));
+    const salesMap = getProductSalesCountsMap();
+    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap));
     const razorpay = getRazorpayConfig();
     const { sections: offerSections, activeOffers, promoBanners } = buildDynamicHomepageSections(products);
     const homepageBanners = getLiveBannersForStorefront();
@@ -520,7 +522,8 @@ export function registerApiRoutes(app: Express): void {
     const prodRows = db
       .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
       .all();
-    const products = prodRows.map((r) => hydrateProduct(r, false));
+    const salesMap = getProductSalesCountsMap();
+    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap));
     const data = buildDynamicHomepageSections(products);
     res.json(data);
   });
@@ -551,14 +554,30 @@ export function registerApiRoutes(app: Express): void {
       if (cat) rows = rows.filter((r) => Number(r.category_id) === cat.id);
     }
     if (section) {
-      const matchingCats = db
-        .prepare(`SELECT id FROM categories WHERE LOWER(parent_section) = LOWER(?)`)
-        .all(section) as Array<{ id: number }>;
-      const idSet = new Set(matchingCats.map((c) => c.id));
-      rows = rows.filter((r) => idSet.has(Number(r.category_id)));
+      const sectionLower = section.trim().toLowerCase();
+      if (['mens', 'men', 'boy', 'boys', 'womens', 'women', 'girl', 'girls', 'kids', 'kid'].includes(sectionLower)) {
+        const targetGender = resolveDepartmentGender(sectionLower);
+        const allCats = db.prepare(`SELECT id, parent_section FROM categories`).all() as Array<{
+          id: number;
+          parent_section: string;
+        }>;
+        const idSet = new Set(
+          allCats
+            .filter((c) => resolveDepartmentGender(c.parent_section) === targetGender)
+            .map((c) => Number(c.id))
+        );
+        rows = rows.filter((r) => idSet.has(Number(r.category_id)));
+      } else {
+        const matchingCats = db
+          .prepare(`SELECT id FROM categories WHERE LOWER(parent_section) = LOWER(?)`)
+          .all(section) as Array<{ id: number }>;
+        const idSet = new Set(matchingCats.map((c) => c.id));
+        rows = rows.filter((r) => idSet.has(Number(r.category_id)));
+      }
     }
 
-    let products = rows.map((r) => hydrateProduct(r, false));
+    const salesMap = getProductSalesCountsMap();
+    let products = rows.map((r) => hydrateProduct(r, false, salesMap));
 
     if (search) {
       products = products.filter(
@@ -595,8 +614,31 @@ export function registerApiRoutes(app: Express): void {
       products.sort((a, b) => a.priceBreakdown.unitTotal - b.priceBreakdown.unitTotal);
     } else if (sort === 'price_desc') {
       products.sort((a, b) => b.priceBreakdown.unitTotal - a.priceBreakdown.unitTotal);
+    } else if (sort === 'best_selling') {
+      products.sort((a, b) => {
+        const sa = a.unitsSold ?? 0;
+        const sb = b.unitsSold ?? 0;
+        if (sb !== sa) return sb - sa;
+        if (Boolean(b.isBestSeller) !== Boolean(a.isBestSeller)) return b.isBestSeller ? 1 : -1;
+        return b.id - a.id;
+      });
+    } else if (sort === 'low_selling') {
+      products.sort((a, b) => {
+        const sa = a.unitsSold ?? 0;
+        const sb = b.unitsSold ?? 0;
+        if (sa !== sb) return sa - sb;
+        const ta = Date.parse(a.createdAt || '') || 0;
+        const tb = Date.parse(b.createdAt || '') || 0;
+        if (tb !== ta) return tb - ta;
+        return b.id - a.id;
+      });
     } else if (sort === 'newest') {
-      products.sort((a, b) => (a.isNewArrival === b.isNewArrival ? 0 : a.isNewArrival ? -1 : 1));
+      products.sort((a, b) => {
+        const ta = Date.parse(a.createdAt || '') || 0;
+        const tb = Date.parse(b.createdAt || '') || 0;
+        if (tb !== ta) return tb - ta;
+        return b.id - a.id;
+      });
     }
 
     res.json({ products });
@@ -631,7 +673,8 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.get('/api/recommendations', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const productId = req.query.productId ? Number(req.query.productId) : null;
+    const rawProductId = req.query.productId || req.query.currentProductId;
+    const productId = rawProductId ? Number(rawProductId) : null;
     const department = typeof req.query.department === 'string' ? req.query.department.trim() : '';
     const limit = req.query.limit ? Number(req.query.limit) : 4;
     const rawViewed = typeof req.query.viewedIds === 'string' ? req.query.viewedIds : '';
@@ -3473,7 +3516,8 @@ export function registerApiRoutes(app: Express): void {
             .prepare(`SELECT * FROM products WHERE approval_status = ? ORDER BY created_at DESC, id DESC`)
             .all(approvalStatus)
         : db.prepare(`SELECT * FROM products ORDER BY created_at DESC, id DESC`).all();
-      res.json({ products: rows.map((r) => hydrateProduct(r, true)) });
+      const salesMap = getProductSalesCountsMap();
+      res.json({ products: rows.map((r) => hydrateProduct(r, true, salesMap)) });
     }
   );
 
@@ -3518,20 +3562,33 @@ export function registerApiRoutes(app: Express): void {
         : [];
       const estStitchingDays = Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || (productType === 'custom_stitching' ? 10 : 5))));
 
-      const requestedTasksEnabled = canDirectPublish && Boolean(b.tasksEnabled);
-      const rawCreateTaskPrice =
-        b.taskCompletionPrice !== undefined &&
-        b.taskCompletionPrice !== null &&
-        b.taskCompletionPrice !== '' &&
-        Number(b.taskCompletionPrice) > 0
-          ? Math.round(Number(b.taskCompletionPrice))
-          : null;
-
       const pricing = (b.pricing || b.costing || {}) as Record<string, unknown>;
       const plannedSellingPrice =
         pricing.sellingPrice !== undefined && pricing.sellingPrice !== null && pricing.sellingPrice !== ''
           ? Number(pricing.sellingPrice)
           : DEFAULT_PRICING_STRUCTURE.normalPrice;
+
+      // Default to Tasks & Games enabled (YES) for new products unless explicitly disabled
+      const requestedTasksEnabled = canDirectPublish
+        ? b.tasksEnabled === undefined
+          ? true
+          : Boolean(b.tasksEnabled)
+        : false;
+      const defaultSpecialFallback =
+        plannedSellingPrice > DEFAULT_PRICING_STRUCTURE.taskCompletionPrice
+          ? DEFAULT_PRICING_STRUCTURE.taskCompletionPrice
+          : Math.max(100, Math.round(plannedSellingPrice - 50));
+      const rawCreateTaskPrice = !requestedTasksEnabled
+        ? null
+        : b.taskCompletionPrice !== undefined &&
+            b.taskCompletionPrice !== null &&
+            b.taskCompletionPrice !== '' &&
+            Number(b.taskCompletionPrice) > 0
+          ? Math.round(Number(b.taskCompletionPrice))
+          : b.tasksEnabled === undefined
+            ? defaultSpecialFallback
+            : null;
+
       if (requestedTasksEnabled) {
         if (rawCreateTaskPrice === null || rawCreateTaskPrice <= 0 || rawCreateTaskPrice >= plannedSellingPrice) {
           res.status(400).json({
@@ -3767,6 +3824,18 @@ export function registerApiRoutes(app: Express): void {
           );
         }
       });
+
+      if (requestedTasksEnabled) {
+        const activeFlagships = db
+          .prepare(`SELECT id FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
+          .all() as Array<{ id: number }>;
+        const linkTaskStmt = db.prepare(
+          `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+        );
+        activeFlagships.forEach((t, tIdx) => {
+          linkTaskStmt.run(productId, Number(t.id), tIdx);
+        });
+      }
 
       logBusinessAudit({
         entityType: 'product',

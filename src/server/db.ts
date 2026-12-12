@@ -12,6 +12,7 @@ export const DB_PATH = path.join(DATA_DIR, 'zenkart.db');
 export const UPLOAD_ROOT = UPLOADS_DIR;
 
 export const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA busy_timeout = 5000;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA journal_mode = WAL;');
 
@@ -3501,6 +3502,81 @@ function seedInitialData(): void {
     db.exec(`ALTER TABLE products ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;`);
   }
   seedDemo100ProductsIfNeeded(db);
+
+  // 26. Enable Tasks & Games by default on existing eligible products (Admin retains full ON/OFF toggle)
+  const tasksDefaultMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_tasks_enabled_default_v1'`)
+    .get();
+  if (!tasksDefaultMigrated) {
+    const eligibleRows = db
+      .prepare(
+        `SELECT p.id, p.tasks_enabled, p.task_completion_price, pp.selling_price, pp.discount_type, pp.discount_value
+         FROM products p
+         JOIN product_pricing pp ON pp.product_id = p.id`
+      )
+      .all() as Array<{
+        id: number;
+        tasks_enabled: number;
+        task_completion_price: number | null;
+        selling_price: number;
+        discount_type: string;
+        discount_value: number;
+      }>;
+
+    const enableProdStmt = db.prepare(
+      `UPDATE products SET tasks_enabled = 1, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`
+    );
+    const activeChallengeIds = (
+      db.prepare(`SELECT id FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`).all() as Array<{ id: number }>
+    ).map((r) => Number(r.id));
+    const linkChallengeStmt = db.prepare(
+      `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
+    );
+
+    db.exec('BEGIN;');
+    try {
+      for (const row of eligibleRows) {
+        const selling = Number(row.selling_price) || 0;
+        const disc =
+          row.discount_type === 'flat'
+            ? Number(row.discount_value) || 0
+            : row.discount_type === 'percent'
+              ? Math.round((selling * (Number(row.discount_value) || 0)) / 100)
+              : 0;
+        const netSelling = Math.max(0, selling - disc);
+
+        let targetSpecial =
+          row.task_completion_price !== null && Number(row.task_completion_price) > 0
+            ? Math.round(Number(row.task_completion_price))
+            : 350;
+
+        if (netSelling > 350 && targetSpecial >= netSelling) {
+          targetSpecial = 350;
+        } else if (netSelling <= 350 && netSelling > 150) {
+          targetSpecial = Math.max(100, Math.round(netSelling - 50));
+        }
+
+        if (netSelling > 150 && targetSpecial > 0 && targetSpecial < netSelling) {
+          enableProdStmt.run(targetSpecial, Number(row.id));
+          activeChallengeIds.forEach((tid, idx) => {
+            linkChallengeStmt.run(Number(row.id), tid, idx);
+          });
+        }
+      }
+
+      db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_tasks_enabled_default_v1', ?)`).run(
+        JSON.stringify({ migratedAt: new Date().toISOString(), productsProcessed: eligibleRows.length })
+      );
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
 }
 
 function seedProducts(): void {

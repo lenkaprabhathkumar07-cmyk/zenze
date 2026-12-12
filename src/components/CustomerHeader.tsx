@@ -51,12 +51,14 @@ export function CustomerHeader() {
         >
           {[
             { label: 'Men', to: '/mens' },
-            { label: 'Women', to: '/womens' },
+            { label: 'Girls', to: '/womens' },
             { label: 'Explore', to: '/explore' },
-            { label: 'New In', to: '/new-in' },
+            { label: 'New', to: '/new-in' },
+            { label: 'GAMES & TASKS', to: '/games-tasks' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/womens' && currentPath.startsWith('/girls')) ||
               (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
             return (
@@ -79,18 +81,20 @@ export function CustomerHeader() {
         {/* Zone 2b: Clean single-line Desktop/Laptop navigation links */}
         <nav
           aria-label="Primary navigation"
-          className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-[#57544F] dark:text-[#B5B0A8]"
+          className="hidden lg:flex items-center gap-4 xl:gap-5 text-sm font-medium text-[#57544F] dark:text-[#B5B0A8]"
         >
           {[
             { label: 'Men', to: '/mens' },
-            { label: 'Women', to: '/womens' },
+            { label: 'Girls', to: '/womens' },
             { label: 'Explore', to: '/explore' },
-            { label: 'New In', to: '/new-in' },
+            { label: 'New', to: '/new-in' },
+            { label: 'GAMES & TASKS', to: '/games-tasks' },
             { label: 'Wishlist', to: '/wishlist' },
             { label: 'My Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/womens' && currentPath.startsWith('/girls')) ||
               (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
             return (
@@ -216,10 +220,11 @@ export function CustomerHeader() {
           {[
             { label: 'Switch Style (Boy / Girl)', to: '/style-select' },
             { label: "Men's Fashion", to: '/mens' },
-            { label: "Women's Fashion", to: '/womens' },
+            { label: "Girls' Fashion", to: '/womens' },
             { label: 'Stitch My Dress', to: '/womens/stitch' },
             { label: 'Explore Collections', to: '/explore' },
-            { label: 'New In', to: '/new-in' },
+            { label: 'New', to: '/new-in' },
+            { label: 'GAMES & TASKS', to: '/games-tasks' },
             { label: 'Shop All Dresses', to: '/shop' },
             { label: `Compare Dresses${compareIds.length ? ` (${compareIds.length})` : ''}`, to: '/compare' },
             { label: 'Wishlist', to: '/wishlist' },

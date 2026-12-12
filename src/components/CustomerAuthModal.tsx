@@ -128,7 +128,10 @@ export function CustomerAuthModal() {
         showToast(`Welcome to ${brandIdentity.brandName || 'ZENZE'}, ${res.user.name}.`);
       }
       setAuthModalOpen(false);
-      navigate('/style-select');
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+      if (currentPath === '/') {
+        navigate('/style-select');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {

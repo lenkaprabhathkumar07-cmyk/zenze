@@ -78,7 +78,7 @@ export function MemoryIntelligenceGame({
     };
   }, []);
 
-  const isSolved = task.status === 'Approved' || matchedPairs >= totalPairs;
+  const isSolved = task.status === 'Approved';
   const isOutOfMoves = !isSolved && movesUsed >= maxMoves;
 
   const handleCardClick = async (idx: number) => {

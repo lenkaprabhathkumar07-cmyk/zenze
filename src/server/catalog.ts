@@ -4,6 +4,7 @@ import {
   getAdminProductPricing,
   getProductCustomCharges,
 } from './pricing.ts';
+import { resolveDepartmentGender } from '../shared/gender.ts';
 import type {
   Product,
   ProductType,
@@ -11,7 +12,30 @@ import type {
   VariantInventory,
 } from '../shared/types.ts';
 
-export function hydrateProduct(productRow: Record<string, unknown>, includeAdminData: boolean): Product {
+export function getProductSalesCountsMap(): Map<number, number> {
+  const rows = db
+    .prepare(
+      `SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0) AS qty
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE oi.product_id IS NOT NULL
+         AND o.order_status != 'Cancelled'
+         AND o.payment_status != 'failed'
+       GROUP BY oi.product_id`
+    )
+    .all() as Array<{ product_id: number; qty: number }>;
+  const map = new Map<number, number>();
+  for (const r of rows) {
+    map.set(Number(r.product_id), Number(r.qty) || 0);
+  }
+  return map;
+}
+
+export function hydrateProduct(
+  productRow: Record<string, unknown>,
+  includeAdminData: boolean,
+  salesCountsMap?: Map<number, number>
+): Product {
   const id = Number(productRow.id);
   const categoryId = Number(productRow.category_id);
   const cat = db
@@ -156,6 +180,24 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
   }
   const averageRating = totalReviews > 0 ? Number((weightedSum / totalReviews).toFixed(1)) : 0;
 
+  const parentSection = cat?.parent_section || 'Womens';
+  const unitsSold = salesCountsMap
+    ? (salesCountsMap.get(id) ?? 0)
+    : Number(
+        (
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(oi.quantity), 0) AS qty
+               FROM order_items oi
+               JOIN orders o ON o.id = oi.order_id
+               WHERE oi.product_id = ?
+                 AND o.order_status != 'Cancelled'
+                 AND o.payment_status != 'failed'`
+            )
+            .get(id) as { qty: number } | undefined
+        )?.qty ?? 0
+      );
+
   const product: Product = {
     id,
     slug: String(productRow.slug),
@@ -164,7 +206,9 @@ export function hydrateProduct(productRow: Record<string, unknown>, includeAdmin
     productType,
     categoryId,
     categoryName: cat?.name || 'Collection',
-    parentSection: cat?.parent_section || 'Womens',
+    parentSection,
+    departmentGender: resolveDepartmentGender(parentSection),
+    unitsSold,
     collectionName: String(productRow.collection_name),
     description: String(productRow.description),
     dressType: String(productRow.dress_type || ''),

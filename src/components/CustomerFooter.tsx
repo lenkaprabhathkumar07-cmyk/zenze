@@ -44,7 +44,7 @@ export function CustomerFooter() {
             </li>
             <li>
               <button type="button" onClick={() => navigate('/womens')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
-                Womenswear
+                Girls&apos; Fashion
               </button>
             </li>
             <li>
@@ -55,6 +55,11 @@ export function CustomerFooter() {
             <li>
               <button type="button" onClick={() => navigate('/shop?section=Traditional')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
                 Traditional Wear
+              </button>
+            </li>
+            <li>
+              <button type="button" onClick={() => navigate('/games-tasks')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
+                GAMES &amp; TASKS
               </button>
             </li>
           </ul>

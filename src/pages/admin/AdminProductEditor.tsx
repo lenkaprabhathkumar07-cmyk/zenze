@@ -127,10 +127,14 @@ export function AdminProductEditor({
   const [gstMode, setGstMode] = useState<'exclusive' | 'inclusive'>(ap?.gstMode ?? 'inclusive');
   const [sellingPrice, setSellingPrice] = useState(ap?.sellingPrice ?? 499);
   const [tasksEnabled, setTasksEnabled] = useState<boolean>(
-    Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false)
+    isEditing
+      ? Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false)
+      : canPublishDirect
   );
   const [taskCompletionPrice, setTaskCompletionPrice] = useState<number>(
-    initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 0
+    isEditing
+      ? Number(initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350)
+      : 350
   );
   const [discountType, setDiscountType] = useState<'none' | 'flat' | 'percent'>(ap?.discountType ?? 'none');
   const [discountValue, setDiscountValue] = useState(ap?.discountValue ?? 0);
