@@ -14,7 +14,10 @@ export function GamesTasksPage() {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (!p.tasksEnabled) return false;
-      const normalPrice = Number(p.priceBreakdown?.unitTotal ?? 0);
+      const normalPrice = Math.max(
+        Number(p.priceBreakdown?.unitTotal ?? 0),
+        Number(p.priceBreakdown?.originalUnitPrice ?? 0)
+      );
       const specialPrice = p.taskCompletionPrice != null ? Number(p.taskCompletionPrice) : 0;
       if (!Number.isFinite(specialPrice) || specialPrice <= 0 || specialPrice >= normalPrice) {
         return false;
@@ -36,10 +39,10 @@ export function GamesTasksPage() {
         <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-10 sm:py-14 flex flex-col md:flex-row md:items-end justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <h1 className="font-display text-[clamp(2rem,4vw,3.1rem)] leading-[1.06] font-semibold tracking-[0.04em]">
-              GAMES &amp; TASKS
+              ZENZE UNLOCK
             </h1>
             <p className="text-sm text-[#D5D1C8] leading-relaxed">
-              Explore curated dresses with special pricing enabled by ZENZE. Select any piece below to view its details.
+              Explore curated pieces with ZENZE UNLOCK enabled. Complete 6 challenges on a product to unlock its special price.
             </p>
           </div>
 
@@ -136,11 +139,14 @@ export function GamesTasksPage() {
             {eligibleProducts.map((product) => {
               const imageUrl =
                 product.primaryImages?.[0] || product.variants?.[0]?.images?.[0] || '';
-              const normalPrice = Number(product.priceBreakdown?.unitTotal ?? 0);
-              const specialPrice =
-                product.taskCompletionPrice != null && Number(product.taskCompletionPrice) > 0
-                  ? Number(product.taskCompletionPrice)
-                  : null;
+              const activePrice = Number(product.priceBreakdown?.unitTotal ?? 0);
+              const originalPrice = Math.max(
+                activePrice,
+                Number(product.priceBreakdown?.originalUnitPrice ?? activePrice)
+              );
+              const isUnlocked = Boolean(
+                product.priceBreakdown?.taskSpecialPriceApplied || product.specialPriceUnlocked
+              );
               const availableSizes = Array.from(
                 new Set(
                   product.variants.flatMap((v) =>
@@ -196,26 +202,51 @@ export function GamesTasksPage() {
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-end justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-                        <div className="min-w-0">
-                          <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
-                            Normal Price
-                          </span>
-                          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                            {formatINR(normalPrice)}
-                          </span>
-                        </div>
-                        {specialPrice !== null && (
-                          <div className="min-w-0 sm:text-right">
-                            <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                              Special Price
-                            </span>
-                            <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#141413] dark:text-[#F5F3EE]">
-                              {formatINR(specialPrice)}
-                            </span>
+                      {(() => {
+                        const unlockVal =
+                          product.taskCompletionPrice != null
+                            ? Math.round(Number(product.taskCompletionPrice)) + (product.variants[0]?.priceAdjustment ?? 0)
+                            : null;
+                        return isUnlocked ? (
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                            <div className="min-w-0">
+                              <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
+                                Normal Dress Price
+                              </span>
+                              <span className="font-mono-tabular text-xs sm:text-sm text-[#8E8980] line-through">
+                                {formatINR(originalPrice)}
+                              </span>
+                            </div>
+                            <div className="min-w-0 sm:text-right">
+                              <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#15803D] dark:text-[#86EFAC]">
+                                ZENZE UNLOCK Price
+                              </span>
+                              <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#15803D] dark:text-[#86EFAC]">
+                                {formatINR(activePrice)} · Unlocked
+                              </span>
+                            </div>
                           </div>
-                        )}
-                      </div>
+                        ) : (
+                          <div className="flex flex-wrap items-end justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                            <div className="min-w-0">
+                              <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
+                                Normal Dress Price
+                              </span>
+                              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                {formatINR(originalPrice)}
+                              </span>
+                            </div>
+                            <div className="min-w-0 sm:text-right">
+                              <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                                ZENZE UNLOCK Price
+                              </span>
+                              <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#6B6862] dark:text-[#A39F97]">
+                                {unlockVal !== null ? `${formatINR(unlockVal)} · Locked` : 'Locked'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -225,7 +256,7 @@ export function GamesTasksPage() {
                       onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
                       className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] transition-colors cursor-pointer"
                     >
-                      <span>View Dress</span>
+                      <span>{isUnlocked ? 'View Unlocked Price' : 'Start ZENZE Unlock'}</span>
                       <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>

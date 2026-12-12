@@ -7,7 +7,7 @@ import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
 
 export function ComparePage() {
-  const { compareIds, compareProducts, removeCompare, clearCompare, navigate } = useStore();
+  const { compareIds, compareProducts, removeCompare, clearCompare, navigate, customerToken } = useStore();
   const [liveProducts, setLiveProducts] = useState<Product[]>(compareProducts);
   const [loading, setLoading] = useState(false);
 
@@ -18,7 +18,9 @@ export function ComparePage() {
     }
     setLiveProducts(compareProducts);
     setLoading(true);
-    apiRequest<{ products: Product[] }>(`/api/products/compare?ids=${compareIds.join(',')}`)
+    apiRequest<{ products: Product[] }>(`/api/products/compare?ids=${compareIds.join(',')}`, {
+      token: customerToken || undefined,
+    })
       .then((res) => {
         if (Array.isArray(res.products)) {
           setLiveProducts(res.products);
@@ -28,7 +30,7 @@ export function ComparePage() {
         setLiveProducts(compareProducts);
       })
       .finally(() => setLoading(false));
-  }, [compareIds, compareProducts]);
+  }, [compareIds, compareProducts, customerToken]);
 
   const rows: Array<{
     label: string;
@@ -36,23 +38,62 @@ export function ComparePage() {
   }> = [
     {
       label: 'Price',
-      render: (p) => (
-        <div className="space-y-1">
-          <div className="font-mono-tabular font-semibold text-base text-[#141413] dark:text-[#F5F3EE]">
-            {formatINR(p.priceBreakdown.unitTotal)}
+      render: (p) => {
+        const isUnlocked = Boolean(p.priceBreakdown.taskSpecialPriceApplied || p.specialPriceUnlocked);
+        const normalPrice = Math.max(p.priceBreakdown.unitTotal, p.priceBreakdown.originalUnitPrice);
+        const specialPrice =
+          p.tasksEnabled && p.taskCompletionPrice != null && p.taskCompletionPrice > 0
+            ? Math.round(Number(p.taskCompletionPrice)) + (p.variants[0]?.priceAdjustment ?? 0)
+            : null;
+        const hasUnlockOption = Boolean(
+          p.tasksEnabled && specialPrice !== null && specialPrice > 0 && specialPrice < normalPrice
+        );
+        return (
+          <div className="space-y-1.5">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                Normal Dress Price
+              </div>
+              <div
+                className={`font-mono-tabular font-semibold text-base ${
+                  isUnlocked
+                    ? 'line-through text-[#8E8980]'
+                    : 'text-[#141413] dark:text-[#F5F3EE]'
+                }`}
+              >
+                {formatINR(normalPrice)}
+              </div>
+            </div>
+            {hasUnlockOption && specialPrice !== null && (
+              <div>
+                <div
+                  className={`text-[10px] uppercase tracking-wider font-semibold ${
+                    isUnlocked
+                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                      : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                  }`}
+                >
+                  ZENZE UNLOCK Price
+                </div>
+                <div
+                  className={`font-mono-tabular font-bold text-base ${
+                    isUnlocked
+                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                      : 'text-[#6B6862] dark:text-[#A39F97]'
+                  }`}
+                >
+                  {formatINR(specialPrice)} {isUnlocked ? '· Unlocked' : '· Locked'}
+                </div>
+              </div>
+            )}
+            {p.productType === 'custom_stitching' && (
+              <div className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E]">
+                {p.priceBreakdown.advancePercentage}% Advance ({formatINR(p.priceBreakdown.advanceAmount)})
+              </div>
+            )}
           </div>
-          {p.priceBreakdown.originalUnitPrice > p.priceBreakdown.unitTotal && (
-            <div className="text-xs font-mono-tabular text-[#8E8980] line-through">
-              {formatINR(p.priceBreakdown.originalUnitPrice)}
-            </div>
-          )}
-          {p.productType === 'custom_stitching' && (
-            <div className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E]">
-              {p.priceBreakdown.advancePercentage}% Advance ({formatINR(p.priceBreakdown.advanceAmount)})
-            </div>
-          )}
-        </div>
-      ),
+        );
+      },
     },
     {
       label: 'Collection & Type',

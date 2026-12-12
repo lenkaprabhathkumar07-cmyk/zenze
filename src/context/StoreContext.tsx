@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import { DEFAULT_BRAND_IDENTITY } from '../lib/brand';
 import type {
@@ -254,6 +254,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Security: Auth tokens stored strictly in React JS memory (never localStorage/sessionStorage)
   const [customerUser, setCustomerUser] = useState<UserProfile | null>(null);
   const [customerToken, setCustomerToken] = useState<string | null>(null);
+  const customerTokenRef = useRef<string | null>(null);
+  customerTokenRef.current = customerToken;
   const [adminUser, setAdminUser] = useState<UserProfile | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [staffUser, setStaffUser] = useState<UserProfile | null>(null);
@@ -521,7 +523,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         taxConfig?: TaxRegistrationConfig;
         pricingAddons?: { hasPremiumPackaging: boolean; hasUrgentStitching: boolean };
         paymentGateway: { mode: 'live' | 'demo'; keyId: string };
-      }>('/api/storefront/init');
+      }>('/api/storefront/init', {
+        token: customerToken || undefined,
+      });
       setSettings(data.settings);
       if (data.supportSettings) {
         setSupportSettings(data.supportSettings);
@@ -534,6 +538,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCategories(data.categories);
       setSizes(data.sizes);
       setProducts(data.products);
+      setCart((prev) => {
+        if (prev.length === 0) return prev;
+        const byId = new Map(data.products.map((p) => [p.id, p]));
+        return prev.map((item) => {
+          const updatedProduct = byId.get(item.product.id);
+          return updatedProduct ? { ...item, product: updatedProduct } : item;
+        });
+      });
       setOfferSections(data.offerSections || []);
       setActiveOffers(data.activeOffers || []);
       setPromoBanners(data.promoBanners || []);
@@ -550,11 +562,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingStore(false);
     }
-  }, []);
+  }, [customerToken]);
 
   useEffect(() => {
     refreshStorefront();
   }, [refreshStorefront]);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ authenticated: boolean; token: string | null; user: UserProfile | null }>(
+      '/api/auth/session'
+    )
+      .then((res) => {
+        if (!active) return;
+        if (res.authenticated && res.user && res.token && !customerTokenRef.current) {
+          setCustomerUser(res.user);
+          setCustomerToken(res.token);
+          if (res.user.preferredFashionSection === 'Mens' || res.user.preferredFashionSection === 'Womens') {
+            setPreferredStyleHint(res.user.preferredFashionSection);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const cleanName = brandIdentity.brandName || settings.brandName || 'ZENZE';
@@ -570,6 +603,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [brandIdentity.brandName, brandIdentity.tagline, brandIdentity.faviconUrl, settings.brandName, settings.tagline]);
 
   const setCustomerAuth = useCallback((user: UserProfile | null, token: string | null) => {
+    const hadToken = Boolean(customerTokenRef.current);
     setCustomerUser(user);
     setCustomerToken(token);
     if (user?.preferredFashionSection === 'Mens' || user?.preferredFashionSection === 'Womens') {
@@ -582,6 +616,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     if (!token) {
       setWishlistIds([]);
+      if (hadToken) {
+        apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      }
     }
   }, []);
 

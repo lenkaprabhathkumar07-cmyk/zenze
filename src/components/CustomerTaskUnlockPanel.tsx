@@ -25,6 +25,7 @@ interface Props {
   completionMessage?: string;
   customerToken?: string | null;
   autoLaunchKey?: number;
+  hidePriceComparison?: boolean;
   onUnlockStateChange: (
     unlocked: boolean,
     sessionKey: string,
@@ -86,6 +87,7 @@ export function CustomerTaskUnlockPanel({
   completionMessage,
   customerToken,
   autoLaunchKey,
+  hidePriceComparison = false,
   onUnlockStateChange,
 }: Props) {
   const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/tasks`;
@@ -209,7 +211,7 @@ export function CustomerTaskUnlockPanel({
   if (loading) {
     return (
       <section
-        aria-label="Loading ZENZE Style Challenge"
+        aria-label="Loading ZENZE UNLOCK"
         className="p-5 sm:p-6 border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-3 animate-pulse"
       >
         <div className="h-5 w-48 bg-[#E8E4DC] dark:bg-[#27272C]" />
@@ -247,7 +249,6 @@ export function CustomerTaskUnlockPanel({
     return null;
   }
 
-  const savings = Math.max(0, session.normalPrice - session.specialPrice);
   const progressPct =
     session.totalRequired > 0
       ? Math.round((session.approvedCount / session.totalRequired) * 100)
@@ -259,18 +260,18 @@ export function CustomerTaskUnlockPanel({
 
   return (
     <section
-      aria-label="ZENZE Style Challenge"
+      aria-label="ZENZE UNLOCK"
       className="p-4 sm:p-6 border border-[#141413]/20 dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] space-y-5"
     >
-      {/* Editorial Brand Identity & Tagline */}
+      {/* Brand Identity & Tagline */}
       <div className="space-y-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-4">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-[0.06em] text-[#141413] dark:text-[#F5F3EE]">
-              ZENZE STYLE CHALLENGE
+              ZENZE UNLOCK
             </h2>
             <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              PLAY SMART. COMPLETE THE CHALLENGE. UNLOCK YOUR STYLE.
+              COMPLETE 6 CHALLENGES. UNLOCK SPECIAL PRICE.
             </p>
           </div>
           <button
@@ -279,40 +280,64 @@ export function CustomerTaskUnlockPanel({
               playTapSound();
               loadTasks();
             }}
-            aria-label="Refresh challenge progress"
-            title="Refresh challenge progress"
+            aria-label="Refresh ZENZE UNLOCK progress"
+            title="Refresh ZENZE UNLOCK progress"
             className="w-8 h-8 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#18181D] text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] flex items-center justify-center shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Two-Price Atelier Breakdown */}
-        <div className="grid grid-cols-2 gap-3 pt-2">
-          <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
-            <span className="block text-[10px] uppercase tracking-[0.16em] text-[#6B6862]">
-              Normal Price
-            </span>
-            <span className="font-mono-tabular text-sm sm:text-base font-medium line-through text-[#8E8980]">
-              {formatINR(session.normalPrice)}
-            </span>
+        {/* Normal vs Special Price Breakdown (hidden when parent renders the unified two-price header) */}
+        {!hidePriceComparison && (
+          <div className="grid grid-cols-2 gap-3 pt-2">
+            <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+              <span className="block text-[10px] uppercase tracking-[0.16em] text-[#6B6862]">
+                Normal Price
+              </span>
+              <span
+                className={`font-mono-tabular text-sm sm:text-base font-semibold ${
+                  session.unlockedSpecialPrice
+                    ? 'line-through text-[#8E8980] font-medium'
+                    : 'text-[#141413] dark:text-[#F5F3EE]'
+                }`}
+              >
+                {formatINR(session.normalPrice)}
+              </span>
+            </div>
+            <div
+              className={`p-3 bg-white dark:bg-[#18181D] border ${
+                session.unlockedSpecialPrice ? 'border-[#166534]/50' : 'border-[#8C1D2F]/40'
+              }`}
+            >
+              <span
+                className={`block text-[10px] uppercase tracking-[0.16em] font-semibold ${
+                  session.unlockedSpecialPrice
+                    ? 'text-[#15803D] dark:text-[#86EFAC]'
+                    : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                }`}
+              >
+                {session.unlockedSpecialPrice ? 'Special Price Unlocked.' : 'Special Price'}
+              </span>
+              {session.unlockedSpecialPrice ? (
+                <span className="font-mono-tabular text-base sm:text-lg font-bold text-[#15803D] dark:text-[#86EFAC]">
+                  {formatINR(session.specialPrice)}
+                </span>
+              ) : (
+                <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#141413] dark:text-[#F5F3EE]">
+                  Locked
+                </span>
+              )}
+            </div>
           </div>
-          <div className="p-3 bg-white dark:bg-[#18181D] border border-[#8C1D2F]/50">
-            <span className="block text-[10px] uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
-              Unlocked Price · Save {formatINR(savings)}
-            </span>
-            <span className="font-mono-tabular text-base sm:text-lg font-bold text-[#141413] dark:text-[#F5F3EE]">
-              {formatINR(session.specialPrice)}
-            </span>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Deterministic Progress Bar */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.1em] sm:tracking-[0.16em]">
           <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular min-w-0">
-            {session.approvedCount} / {session.totalRequired} CHALLENGES · MEDIUM · ~6–7 MIN TOTAL
+            ZENZE UNLOCK · {session.approvedCount} / {session.totalRequired} CHALLENGES
           </span>
           <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
             {progressPct}%
@@ -332,13 +357,13 @@ export function CustomerTaskUnlockPanel({
           <Award className="w-5 h-5 text-[#B89B5E] shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D8BA73]">
-              CHALLENGE COMPLETED — YOUR EXCLUSIVE PRICE IS NOW UNLOCKED.
+              ZENZE UNLOCK COMPLETED — SPECIAL PRICE UNLOCKED.
             </div>
             <p className="text-xs text-[#D5D1C8]">
               {completionMessage || (
                 <>
                   Select your size above and add to cart at{' '}
-                  <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong> with zero extra charges.
+                  <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong>.
                 </>
               )}
             </p>
@@ -374,7 +399,7 @@ export function CustomerTaskUnlockPanel({
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') handleStartNextChallenge();
             }}
-            aria-label="Swipe or press to begin your challenge"
+            aria-label="Swipe or press to start ZENZE UNLOCK"
             style={{
               transform: `translateX(${Math.round((dragPct / 100) * Math.max(40, (trackRef.current?.clientWidth || 240) - 52))}px)`,
             }}
@@ -387,7 +412,7 @@ export function CustomerTaskUnlockPanel({
             onClick={handleStartNextChallenge}
             className="flex-1 min-w-0 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.16em] px-2 truncate cursor-pointer"
           >
-            SWIPE TO BEGIN CHALLENGE
+            SWIPE TO START ZENZE UNLOCK
           </button>
         </div>
       )}

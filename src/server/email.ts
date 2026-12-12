@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { normalizeEnvEmail } from './auth.ts';
 
 export type AdminEmailEventType = 'new_order' | 'payment_update' | 'order_cancellation';
 
@@ -66,7 +67,7 @@ function formatItemTypeLabel(itemType: string): string {
 
 function getPersonalAdminLoginEmails(): Set<string> {
   const emails = new Set<string>();
-  const envAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const envAdminEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
   if (envAdminEmail) {
     emails.add(envAdminEmail);
   }

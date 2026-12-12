@@ -201,11 +201,6 @@ export function MensFashionPage() {
                 <div className="absolute inset-0 bg-gradient-to-r from-[#0E0E10]/90 via-[#0E0E10]/60 to-transparent" />
                 <div className="relative z-10 p-5 w-full flex flex-col justify-between gap-3 max-w-md">
                   <div className="space-y-1">
-                    {b.offerText && (
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#F59E0B]">
-                        {b.offerText}
-                      </span>
-                    )}
                     <h2 className="font-display text-xl sm:text-2xl font-semibold">{b.title}</h2>
                     {b.subtitle && <p className="text-xs text-[#D6D1C7] line-clamp-2">{b.subtitle}</p>}
                   </div>

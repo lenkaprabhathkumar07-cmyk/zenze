@@ -1,10 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight, Clock, Flame, Layers, Ruler, Sparkles, Tag, Ticket } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Clock, Flame, Layers, Ruler, Sparkles } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
-import { formatINR } from '../lib/format';
 import { apiRequest } from '../lib/api';
 import type { HomepageBanner, Product } from '../shared/types';
 
@@ -28,13 +27,6 @@ function BannerCard({
   variant?: 'top_promo' | 'grand_sale' | 'standard';
   onAction: (banner: HomepageBanner) => void;
 }) {
-  const discountLabel =
-    banner.discountType === 'percent' && banner.discountValue > 0
-      ? `UP TO ${banner.discountValue}% OFF`
-      : banner.discountType === 'flat' && banner.discountValue > 0
-        ? `FLAT ${formatINR(banner.discountValue)} OFF`
-        : '';
-
   if (variant === 'top_promo') {
     return (
       <button
@@ -52,11 +44,6 @@ function BannerCard({
         <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/60 to-black/30" />
         <div className="relative z-10 w-full px-5 sm:px-8 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1 max-w-2xl">
-            {(banner.offerText || discountLabel) && (
-              <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#E6D5B8]">
-                {[banner.offerText, discountLabel].filter(Boolean).join(' · ')}
-              </p>
-            )}
             <h2 className="font-display text-xl sm:text-2xl font-semibold text-white leading-tight">
               {banner.title}
             </h2>
@@ -89,12 +76,6 @@ function BannerCard({
       <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/55 to-black/20" />
       <div className="relative z-10 p-5 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4 w-full">
         <div className="space-y-1.5 max-w-xl min-w-0">
-          {(banner.offerText || discountLabel) && (
-            <div className="inline-flex items-center gap-1.5 text-[11px] tracking-[0.16em] uppercase text-[#E6D5B8] font-semibold">
-              <Tag className="w-3.5 h-3.5 shrink-0" />
-              <span className="break-words">{[banner.offerText, discountLabel].filter(Boolean).join(' · ')}</span>
-            </div>
-          )}
           <h2
             className={`font-display font-semibold text-white leading-tight ${
               variant === 'grand_sale' ? 'text-[clamp(1.5rem,3.6vw,2.25rem)]' : 'text-[clamp(1.4rem,3vw,1.875rem)]'
@@ -111,7 +92,7 @@ function BannerCard({
           onClick={() => onAction(banner)}
           className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2.5 text-xs font-medium bg-[#FFFFFF] text-[#141413] hover:bg-[#8C1D2F] hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
         >
-          <span>Shop Offer</span>
+          <span>Shop Collection</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
@@ -333,10 +314,8 @@ export function HomePage() {
     offerSections,
     promoBanners,
     homepageBanners,
-    activeCoupons,
     recentlyViewedProducts,
     loadingStore,
-    showToast,
   } = useStore();
   const [activeTab, setActiveTab] = useState<CollectionTab>('all');
 
@@ -495,52 +474,7 @@ export function HomePage() {
         </section>
       )}
 
-      {/* 5. Live Checkout Coupon Strip (Only shown when active non-expired coupons exist) */}
-      {activeCoupons.length > 0 && (
-        <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-6 sm:pt-8">
-          <div className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Ticket className="w-5 h-5 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
-              <div>
-                <h2 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  Live Coupon Codes
-                </h2>
-                <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                  Tap a code to copy and apply in your Shopping Basket.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar">
-              {activeCoupons.slice(0, 4).map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(c.code).catch(() => {});
-                    showToast(`Copied coupon ${c.code} — apply at checkout.`);
-                  }}
-                  className="shrink-0 text-left px-3.5 py-2 rounded-lg border border-dashed border-[#8C1D2F]/50 bg-[#FAF9F7] dark:bg-[#0E0E10] hover:border-[#8C1D2F] transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-tabular text-xs font-bold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      {c.code}
-                    </span>
-                    <span className="text-[11px] font-medium text-[#16A34A]">
-                      {c.discountType === 'percent' ? `${c.discountValue}% OFF` : `${formatINR(c.discountValue)} OFF`}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-[#6B6862] dark:text-[#A39F97] truncate max-w-[180px]">
-                    {c.firstOrderOnly ? 'First Order · ' : ''}
-                    {c.minOrderValue > 0 ? `Min ${formatINR(c.minOrderValue)}` : c.title || 'All Orders'}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 6. Deal of the Day Section (Dynamic Offer + Deal Banner) */}
+      {/* 6. Deal of the Day Section */}
       {(dealBanners.length > 0 || dealOfDaySection) && (
         <section id="offer-section-deal_of_the_day" className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-8 sm:pt-10 space-y-6">
           {dealBanners.length > 0 && (
@@ -621,10 +555,6 @@ export function HomePage() {
                   <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/55 to-black/25" />
                   <div className="relative z-10 p-5 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4 w-full">
                     <div className="space-y-1.5 max-w-lg">
-                      <div className="inline-flex items-center gap-1.5 text-[11px] tracking-[0.16em] uppercase text-[#E6D5B8] font-medium">
-                        <Tag className="w-3.5 h-3.5" />
-                        <span>{banner.offerCategory || 'Special Promotion'}</span>
-                      </div>
                       <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                         {banner.title}
                       </h2>
@@ -639,7 +569,7 @@ export function HomePage() {
                       onClick={() => navigate(`/shop?offer=${banner.id}`)}
                       className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2.5 text-xs font-medium bg-[#FFFFFF] text-[#141413] hover:bg-[#8C1D2F] hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
                     >
-                      <span>Shop Offer</span>
+                      <span>Shop Collection</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -650,7 +580,7 @@ export function HomePage() {
         </section>
       )}
 
-      {/* 8. Dynamic Price & Offer Collections (Under ₹299, Under ₹599, Under ₹999, Trending Now, Best Deals, New Arrivals, Festival, First Order, Traditional, Custom Stitching) */}
+      {/* 8. Dynamic Price & Curated Collections */}
       {remainingOfferSections.length > 0 && (
         <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-10 sm:pt-12 space-y-10 sm:space-y-12">
           {remainingOfferSections.map((section) => (
@@ -664,9 +594,7 @@ export function HomePage() {
                   <p className="text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium mb-0.5">
                     {section.maxPriceCap
                       ? `Curated Below ₹${section.maxPriceCap}`
-                      : section.activeOfferId
-                        ? 'Featured Offer Collection'
-                        : 'Dynamic Collection'}
+                      : 'Curated Collection'}
                   </p>
                   <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
                     {section.title}

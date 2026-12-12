@@ -181,14 +181,14 @@ export function ChallengeArenaModal({
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label={`ZENZE Style Challenge — ${task.title}`}
+      aria-label={`ZENZE UNLOCK — ${task.title}`}
     >
       <div className="w-full sm:max-w-2xl bg-[#FFFFFF] dark:bg-[#141418] border border-[#E8E4DC] dark:border-[#27272C] shadow-2xl min-h-[100dvh] sm:min-h-0 sm:max-h-[92dvh] flex flex-col overflow-hidden">
         {/* Luxury Atelier Challenge Header */}
         <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="min-w-0 flex-1">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] sm:tracking-[0.22em] text-[#8C1D2F] dark:text-[#E06D7E] truncate">
-              ZENZE CHALLENGE · MEDIUM
+              ZENZE UNLOCK · MEDIUM
               {task.publicConfig?.totalSteps && task.publicConfig.totalSteps > 1
                 ? ` · STEP ${task.publicConfig.currentStep || 1}/${task.publicConfig.totalSteps}`
                 : ''}
@@ -238,13 +238,13 @@ export function ChallengeArenaModal({
             <div className="py-8 sm:py-12 max-w-md mx-auto text-center space-y-6">
               <div className="space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.26em] text-[#B89B5E]">
-                  ZENZE STYLE CHALLENGE
+                  ZENZE UNLOCK
                 </div>
                 <h4 className="font-display text-3xl sm:text-4xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
                   {task.title}
                 </h4>
                 <p className="text-sm italic font-display text-[#57544F] dark:text-[#B5B0A8]">
-                  Your next challenge begins here.
+                  Complete this ZENZE UNLOCK challenge to progress toward your special price.
                 </p>
               </div>
 
@@ -287,15 +287,15 @@ export function ChallengeArenaModal({
                     <div className="space-y-0.5">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#166534] dark:text-[#6EE7B7]">
                         {sessionProgress && sessionProgress.approvedCount >= sessionProgress.totalRequired
-                          ? `All ${sessionProgress.totalRequired} Challenges Verified — Special Price Unlocked`
+                          ? `ZENZE UNLOCK Verified (${sessionProgress.totalRequired}/${sessionProgress.totalRequired}) — Special Price Unlocked.`
                           : sessionProgress
                             ? `Verified (${sessionProgress.approvedCount}/${sessionProgress.totalRequired} Completed)`
                             : 'Challenge Verified'}
                       </div>
                       <p className="text-xs text-[#57544F] dark:text-[#A39F97]">
                         {sessionProgress && sessionProgress.approvedCount < sessionProgress.totalRequired && onNextChallenge
-                          ? 'Continue straight to your next assigned challenge to keep unlocking.'
-                          : 'Your special offer pricing is saved on your account.'}
+                          ? 'Continue straight to your next assigned ZENZE UNLOCK challenge.'
+                          : 'Your unlocked special price is now active on this product and in checkout.'}
                       </p>
                     </div>
                   </div>

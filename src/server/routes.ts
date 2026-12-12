@@ -5,10 +5,15 @@ import express, { type Express, type Request, type Response } from 'express';
 import { db, UPLOAD_ROOT } from './db.ts';
 import {
   clearAdminSessionCookie,
+  clearCustomerSessionCookie,
   getAdminSetupState,
   getAdminUserFromSessionCookie,
+  getCustomerUserFromSessionCookie,
   hashEnvSecretFingerprint,
   hashPassword,
+  isDevAdminBypassAllowed,
+  issueDevBypassAdminSession,
+  normalizeEnvEmail,
   normalizeEnvSecret,
   optionalAuth,
   requireAdmin,
@@ -16,6 +21,7 @@ import {
   requireDriver,
   requirePermission,
   setAdminSessionCookie,
+  setCustomerSessionCookie,
   signAuthToken,
   signPasswordResetToken,
   verifyMeasurementToken,
@@ -23,7 +29,13 @@ import {
   verifyPasswordResetToken,
   type AuthenticatedRequest,
 } from './auth.ts';
-import { getProductSalesCountsMap, hydrateProduct, slugify } from './catalog.ts';
+import {
+  getProductSalesCountsMap,
+  getUnlockedProductIdsForCustomerOrSession,
+  hydrateProduct,
+  isProductUnlockedForCustomerOrSession,
+  slugify,
+} from './catalog.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
 import {
   calculateCustomerPriceBreakdown,
@@ -206,6 +218,16 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function getRequestTaskSessionKey(req: Request): string {
+  const headerVal = req.headers['x-zenze-task-session'];
+  if (typeof headerVal === 'string' && headerVal.trim()) return headerVal.trim();
+  const qSess = req.query.sessionKey;
+  if (typeof qSess === 'string' && qSess.trim()) return qSess.trim();
+  const qVis = req.query.visitorKey;
+  if (typeof qVis === 'string' && qVis.trim()) return qVis.trim();
+  return '';
 }
 
 function generateCustomerReferralCode(userId: number): string {
@@ -444,7 +466,7 @@ export function registerApiRoutes(app: Express): void {
   app.use('/uploads', express.static(UPLOAD_ROOT));
 
   // ==================== PUBLIC STOREFRONT ====================
-  app.get('/api/storefront/init', optionalAuth, (_req: Request, res: Response) => {
+  app.get('/api/storefront/init', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const settings = getWebsiteSettings();
     const supportSettings = getSupportCenterSettings();
     settings.supportPhone = supportSettings.isCallable ? supportSettings.supportPhone : '';
@@ -474,7 +496,15 @@ export function registerApiRoutes(app: Express): void {
       .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
       .all();
     const salesMap = getProductSalesCountsMap();
-    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap));
+    const taskSessionKey = getRequestTaskSessionKey(req);
+    if (req.user?.id && taskSessionKey) {
+      bindGuestTaskSessionToUser(taskSessionKey, req.user.id);
+    }
+    const unlockedProductIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: taskSessionKey,
+    });
+    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap, unlockedProductIds));
     const razorpay = getRazorpayConfig();
     const { sections: offerSections, activeOffers, promoBanners } = buildDynamicHomepageSections(products);
     const homepageBanners = getLiveBannersForStorefront();
@@ -523,17 +553,21 @@ export function registerApiRoutes(app: Express): void {
     res.json({ supportSettings: getSupportCenterSettings() });
   });
 
-  app.get('/api/offers/active', (_req: Request, res: Response) => {
+  app.get('/api/offers/active', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const prodRows = db
       .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
       .all();
     const salesMap = getProductSalesCountsMap();
-    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap));
+    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: getRequestTaskSessionKey(req),
+    });
+    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
     const data = buildDynamicHomepageSections(products);
     res.json(data);
   });
 
-  app.get('/api/products', (req: Request, res: Response) => {
+  app.get('/api/products', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const type = typeof req.query.type === 'string' ? req.query.type : '';
     const categorySlug = typeof req.query.category === 'string' ? req.query.category : '';
     const section = typeof req.query.section === 'string' ? req.query.section : '';
@@ -582,7 +616,11 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const salesMap = getProductSalesCountsMap();
-    let products = rows.map((r) => hydrateProduct(r, false, salesMap));
+    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: getRequestTaskSessionKey(req),
+    });
+    let products = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
 
     if (search) {
       products = products.filter(
@@ -649,7 +687,7 @@ export function registerApiRoutes(app: Express): void {
     res.json({ products });
   });
 
-  app.get('/api/products/compare', (req: Request, res: Response) => {
+  app.get('/api/products/compare', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const rawIds = typeof req.query.ids === 'string' ? req.query.ids : '';
     const ids = Array.from(
       new Set(
@@ -671,7 +709,12 @@ export function registerApiRoutes(app: Express): void {
     const rows = db
       .prepare(`SELECT * FROM products WHERE id IN (${placeholders}) AND is_published = 1`)
       .all(...ids) as Array<Record<string, unknown>>;
-    const hydrated = rows.map((r) => hydrateProduct(r, false));
+    const salesMap = getProductSalesCountsMap();
+    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: getRequestTaskSessionKey(req),
+    });
+    const hydrated = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
     const byId = new Map(hydrated.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
     res.json({ products: ordered });
@@ -797,7 +840,7 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
-  app.get('/api/products/:slug', (req: Request, res: Response) => {
+  app.get('/api/products/:slug', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const slug = String(req.params.slug || '');
     const row = db
       .prepare(`SELECT * FROM products WHERE slug = ? AND is_published = 1`)
@@ -806,7 +849,12 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    res.json({ product: hydrateProduct(row, false) });
+    const salesMap = getProductSalesCountsMap();
+    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: getRequestTaskSessionKey(req),
+    });
+    res.json({ product: hydrateProduct(row, false, salesMap, unlockedIds) });
   });
 
   app.post('/api/pricing/preview', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -815,11 +863,13 @@ export function registerApiRoutes(app: Express): void {
       deliveryMode?: 'standard' | 'express';
       distanceKm?: number;
       couponCode?: string;
+      includeDelivery?: boolean;
     };
     const items = Array.isArray(body.items) ? body.items : [];
     const deliveryMode = body.deliveryMode === 'express' ? 'express' : 'standard';
     const distanceKm = Number(body.distanceKm) || 10;
     const couponCode = String(body.couponCode || '').trim();
+    const allowDelivery = body.includeDelivery !== false;
 
     if (items.length === 0) {
       res.json({
@@ -870,14 +920,21 @@ export function registerApiRoutes(app: Express): void {
         : '';
       const taskUnlocked =
         prodTasksEnabled &&
-        Boolean(taskKey) &&
-        Boolean(
-          buildCustomerTaskSessionResponse({
-            productRow: prod,
-            sessionKey: taskKey,
-            userId: req.user?.id ?? null,
-          }).unlockedSpecialPrice
-        );
+        (isProductUnlockedForCustomerOrSession({
+          productId: Number(prod.id),
+          tasksEnabled: prodTasksEnabled,
+          taskCompletionPrice: prod.task_completion_price,
+          userId: req.user?.id ?? null,
+          sessionKey: taskKey,
+        }) ||
+          (Boolean(taskKey) &&
+            Boolean(
+              buildCustomerTaskSessionResponse({
+                productRow: prod,
+                sessionKey: taskKey,
+                userId: req.user?.id ?? null,
+              }).unlockedSpecialPrice
+            )));
 
       const breakdown = calculateCustomerPriceBreakdown({
         productId: Number(prod.id),
@@ -888,9 +945,9 @@ export function registerApiRoutes(app: Express): void {
         quantity: Math.max(1, Number(item.quantity) || 1),
         deliveryMode,
         distanceKm,
-        urgentStitching: Boolean(item.urgentStitching),
-        premiumPackaging: Boolean(item.premiumPackaging),
-        includeDelivery: idx === 0,
+        urgentStitching: false,
+        premiumPackaging: false,
+        includeDelivery: false,
         userId: req.user?.id ?? null,
         taskUnlockedSpecialPrice: taskUnlocked,
       });
@@ -917,35 +974,10 @@ export function registerApiRoutes(app: Express): void {
       };
     });
 
-    let couponDiscountTotal = 0;
-    let appliedCouponCode = '';
-    let couponTitle = '';
-    let couponError = '';
-
-    if (couponCode) {
-      const evalRes = evaluateCouponDiscount({
-        code: couponCode,
-        userId: req.user?.id ?? null,
-        items: itemBreakdowns.map((ib) => ({
-          productId: ib.productId,
-          lineTotal: ib.breakdown.lineTotal,
-        })),
-      });
-      if (evalRes.valid) {
-        couponDiscountTotal = Math.min(grandTotal, evalRes.discountAmount);
-        appliedCouponCode = evalRes.code;
-        couponTitle = evalRes.title || evalRes.code;
-        const origGrand = grandTotal;
-        grandTotal = Math.max(0, grandTotal - couponDiscountTotal);
-        if (origGrand > 0) {
-          const ratio = grandTotal / origGrand;
-          dueNow = Math.round(dueNow * ratio);
-          remainingBalance = Math.max(0, grandTotal - dueNow);
-        }
-      } else {
-        couponError = evalRes.error || 'Coupon not applicable.';
-      }
-    }
+    const couponDiscountTotal = 0;
+    const appliedCouponCode = '';
+    const couponTitle = '';
+    const couponError = '';
 
     res.json({
       items: itemBreakdowns,
@@ -1075,6 +1107,7 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    setCustomerSessionCookie(req, res, token);
     res.status(201).json({
       token,
       user: {
@@ -1115,6 +1148,7 @@ export function registerApiRoutes(app: Express): void {
       bindGuestTaskSessionToUser(incomingTaskKey, userId);
     }
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    setCustomerSessionCookie(req, res, token);
     const prefSec =
       userRow.preferred_fashion_section === 'Mens' || userRow.preferred_fashion_section === 'Womens'
         ? userRow.preferred_fashion_section
@@ -1130,6 +1164,27 @@ export function registerApiRoutes(app: Express): void {
         preferredFashionSection: prefSec,
       },
     });
+  });
+
+  app.get('/api/auth/session', (req: Request, res: Response) => {
+    const session = getCustomerUserFromSessionCookie(req);
+    if (!session) {
+      if (req.headers.cookie && req.headers.cookie.includes('zenze_customer_session=')) {
+        clearCustomerSessionCookie(req, res);
+      }
+      res.json({ authenticated: false, token: null, user: null });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      token: session.token,
+      user: session.user,
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearCustomerSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1233,6 +1288,19 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/auth/admin/session', (req: Request, res: Response) => {
     const session = getAdminUserFromSessionCookie(req);
     if (!session) {
+      if (isDevAdminBypassAllowed()) {
+        const devSession = issueDevBypassAdminSession();
+        if (devSession) {
+          setAdminSessionCookie(req, res, devSession.token);
+          res.json({
+            authenticated: true,
+            token: devSession.token,
+            user: devSession.user,
+            devBypass: true,
+          });
+          return;
+        }
+      }
       if (req.headers.cookie && req.headers.cookie.includes('zenze_admin_session=')) {
         clearAdminSessionCookie(req, res);
       }
@@ -1319,7 +1387,7 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const envEmail = normalizeEnvSecret(process.env.ADMIN_EMAIL).toLowerCase();
+    const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
     const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
 
     let envSecretOverridden = false;
@@ -1340,13 +1408,15 @@ export function registerApiRoutes(app: Express): void {
     }
 
     if (envPass && !envSecretOverridden) {
-      const emailMatches = !envEmail || envEmail === cleanEmail;
+      const emailMatches =
+        !envEmail ||
+        (envEmail.includes('@') ? envEmail === cleanEmail : cleanEmail.replace('@', '') === envEmail);
       const passBuf = Buffer.from(rawPass, 'utf8');
       const envBuf = Buffer.from(envPass, 'utf8');
       const passMatches = passBuf.length === envBuf.length && crypto.timingSafeEqual(passBuf, envBuf);
 
       if (emailMatches && passMatches) {
-        const targetEmail = cleanEmail || envEmail || 'admin@zenze.fashion';
+        const targetEmail = cleanEmail || (envEmail.includes('@') ? envEmail : 'admin@zenze.fashion');
         let adminRow = db
           .prepare(`SELECT * FROM users WHERE LOWER(email) = ? AND role = 'admin' LIMIT 1`)
           .get(targetEmail) as Record<string, unknown> | undefined;
@@ -2269,7 +2339,7 @@ export function registerApiRoutes(app: Express): void {
           requestedPricingMode === 'task_completion' || Boolean((item as { useSpecialPrice?: boolean }).useSpecialPrice);
         if (!prodTasksEnabled && requestedSpecial) {
           res.status(403).json({
-            error: `Tasks & Games special pricing is disabled for ${String(prod.name)}.`,
+            error: `ZENZE UNLOCK special pricing is disabled for ${String(prod.name)}.`,
           });
           return;
         }
@@ -2278,17 +2348,24 @@ export function registerApiRoutes(app: Express): void {
           : '';
         const taskUnlocked =
           prodTasksEnabled &&
-          Boolean(taskKey) &&
-          Boolean(
-            buildCustomerTaskSessionResponse({
-              productRow: prod,
-              sessionKey: taskKey,
-              userId: req.user!.id,
-            }).unlockedSpecialPrice
-          );
+          (isProductUnlockedForCustomerOrSession({
+            productId: Number(prod.id),
+            tasksEnabled: prodTasksEnabled,
+            taskCompletionPrice: prod.task_completion_price,
+            userId: req.user!.id,
+            sessionKey: taskKey,
+          }) ||
+            (Boolean(taskKey) &&
+              Boolean(
+                buildCustomerTaskSessionResponse({
+                  productRow: prod,
+                  sessionKey: taskKey,
+                  userId: req.user!.id,
+                }).unlockedSpecialPrice
+              )));
         if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
           res.status(403).json({
-            error: `Complete all 6 assigned challenges before ordering ${String(prod.name)} at the special price.`,
+            error: `Complete all 6 ZENZE UNLOCK challenges before ordering ${String(prod.name)} at the special price.`,
           });
           return;
         }
@@ -2302,9 +2379,9 @@ export function registerApiRoutes(app: Express): void {
           quantity: qty,
           deliveryMode,
           distanceKm,
-          urgentStitching: Boolean(item.urgentStitching),
-          premiumPackaging: Boolean(item.premiumPackaging),
-          includeDelivery: idx === 0,
+          urgentStitching: false,
+          premiumPackaging: false,
+          includeDelivery: false,
           userId: req.user!.id,
           taskUnlockedSpecialPrice: false,
         });
@@ -2319,9 +2396,9 @@ export function registerApiRoutes(app: Express): void {
               quantity: qty,
               deliveryMode,
               distanceKm,
-              urgentStitching: Boolean(item.urgentStitching),
-              premiumPackaging: Boolean(item.premiumPackaging),
-              includeDelivery: idx === 0,
+              urgentStitching: false,
+              premiumPackaging: false,
+              includeDelivery: false,
               userId: req.user!.id,
               taskUnlockedSpecialPrice: true,
             })
@@ -2356,36 +2433,9 @@ export function registerApiRoutes(app: Express): void {
         } as unknown as (typeof preparedItems)[number]);
       }
 
-      const rawCouponCode = String((body as { couponCode?: string }).couponCode || '').trim();
-      let appliedCouponCode = '';
-      let appliedCouponId: number | null = null;
-      let couponDiscountAmount = 0;
-
-      if (rawCouponCode) {
-        const evalRes = evaluateCouponDiscount({
-          code: rawCouponCode,
-          userId: req.user!.id,
-          items: preparedItems.map((pi) => ({
-            productId: Number(pi.product.id),
-            lineTotal: pi.breakdown.lineTotal,
-          })),
-        });
-        if (!evalRes.valid) {
-          res.status(400).json({ error: evalRes.error || 'Invalid coupon code.' });
-          return;
-        }
-        couponDiscountAmount = Math.min(totalAmount, evalRes.discountAmount);
-        appliedCouponCode = evalRes.code;
-        appliedCouponId = evalRes.couponId ?? null;
-        const origTotal = totalAmount;
-        totalAmount = Math.max(0, totalAmount - couponDiscountAmount);
-        discountTotal += couponDiscountAmount;
-        if (origTotal > 0) {
-          const ratio = totalAmount / origTotal;
-          dueNow = Math.round(dueNow * ratio);
-          remainingBalance = Math.max(0, totalAmount - dueNow);
-        }
-      }
+      const appliedCouponCode = '';
+      const appliedCouponId: number | null = null;
+      const couponDiscountAmount = 0;
 
       const summaryType =
         hasReady && hasCustom ? 'mixed' : hasCustom ? 'custom_stitching' : 'ready_to_ship';

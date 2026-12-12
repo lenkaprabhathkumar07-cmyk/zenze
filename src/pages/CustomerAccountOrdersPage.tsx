@@ -31,7 +31,6 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
-  Tag,
   Timer,
   Trash2,
   Truck,
@@ -159,7 +158,6 @@ const CANONICAL_RETURN_STEP_MAP: Record<string, string> = {
 type AccountSection =
   | 'menu'
   | 'rewards'
-  | 'coupons'
   | 'addresses'
   | 'language'
   | 'care'
@@ -204,7 +202,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     const tab = new URLSearchParams(queryPart).get('tab') || '';
     const valid: AccountSection[] = [
       'rewards',
-      'coupons',
       'addresses',
       'language',
       'care',
@@ -264,9 +261,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     [homepageBanners]
   );
   const [bannerIdx, setBannerIdx] = useState(0);
-
-  // Coupons sub-view tab
-  const [couponTab, setCouponTab] = useState<'available' | 'used'>('available');
 
   // Address CRUD state
   const [showAddressForm, setShowAddressForm] = useState(false);
@@ -829,17 +823,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         onClick: () => setAccountSection('rewards'),
       },
       {
-        id: 'coupons',
-        icon: Tag,
-        title: t.menuMyCoupons,
-        subtitle: t.menuMyCouponsSub,
-        badgeText:
-          overview && overview.availableCoupons.length > 0
-            ? `${overview.availableCoupons.length} live`
-            : undefined,
-        onClick: () => setAccountSection('coupons'),
-      },
-      {
         id: 'addresses',
         icon: MapPin,
         title: t.menuSavedAddresses,
@@ -1045,13 +1028,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                   />
                   <div className="absolute inset-0 bg-gradient-to-r from-[#141413]/92 via-[#141413]/72 to-transparent" />
                   <div className="relative z-10 max-w-full sm:max-w-[78%] space-y-1.5">
-                    {activeBanner.discountType !== 'none' && activeBanner.discountValue > 0 && (
-                      <span className="inline-block px-2 py-0.5 text-[11px] font-semibold bg-[#8C1D2F] text-white rounded">
-                        {activeBanner.discountType === 'percent'
-                          ? `${activeBanner.discountValue}% OFF`
-                          : `${formatINR(activeBanner.discountValue)} OFF`}
-                      </span>
-                    )}
                     <h3 className="font-display text-lg sm:text-xl font-semibold leading-snug text-white">
                       {activeBanner.title}
                     </h3>
@@ -1188,17 +1164,11 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-3">
                       <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
                         <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Reward Balance</div>
                         <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E] mt-1">
                           {formatINR(rewards.rewardBalance ?? 0)}
-                        </div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Total Savings Earned</div>
-                        <div className="font-mono-tabular text-xl font-bold text-[#141413] dark:text-[#F5F3EE] mt-1">
-                          {formatINR(rewards.totalSavingsEarned)}
                         </div>
                       </div>
                       <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
@@ -1378,22 +1348,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       </div>
                       <ul className="space-y-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
                         <li className="flex items-center justify-between">
-                          <span>First-Order Exclusive Offer Eligibility</span>
-                          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                            {rewards.firstOrderEligible ? 'Eligible Now' : 'Completed'}
-                          </span>
-                        </li>
-                        <li className="flex items-center justify-between">
-                          <span>Live Eligible Coupons Available</span>
-                          <button
-                            type="button"
-                            onClick={() => setAccountSection('coupons')}
-                            className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-                          >
-                            {rewards.unlockedCouponsCount} coupon{rewards.unlockedCouponsCount === 1 ? '' : 's'} →
-                          </button>
-                        </li>
-                        <li className="flex items-center justify-between">
                           <span>Patron Unlock Threshold</span>
                           <span className="font-mono-tabular">
                             {Math.min(rewards.completedOrdersCount, 3)} / 3 verified orders
@@ -1401,135 +1355,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         </li>
                       </ul>
                     </div>
-                  </div>
-                )}
-
-                {/* MY COUPONS SUB-VIEW */}
-                {activeSection === 'coupons' && overview && (
-                  <div className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                          {t.menuMyCoupons}
-                        </h2>
-                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                          Apply eligible coupon codes during Checkout.
-                        </p>
-                      </div>
-                      <div className="inline-flex rounded-lg border border-[#E8E4DC] dark:border-[#27272C] p-0.5 bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                        <button
-                          type="button"
-                          onClick={() => setCouponTab('available')}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                            couponTab === 'available'
-                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
-                              : 'text-[#6B6862]'
-                          }`}
-                        >
-                          Available ({overview.availableCoupons.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCouponTab('used')}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                            couponTab === 'used'
-                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
-                              : 'text-[#6B6862]'
-                          }`}
-                        >
-                          Used ({overview.usedCoupons.length})
-                        </button>
-                      </div>
-                    </div>
-
-                    {couponTab === 'available' ? (
-                      overview.availableCoupons.length === 0 ? (
-                        <div className="p-8 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl">
-                          <p className="text-sm text-[#6B6862]">No active coupons are currently scheduled.</p>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {overview.availableCoupons.map((c) => (
-                            <div
-                              key={c.id}
-                              className="p-4 rounded-xl border border-dashed border-[#D6C7C9] dark:border-[#3A282C] bg-[#FAF9F7] dark:bg-[#111114] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                            >
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono-tabular text-sm font-bold tracking-wider px-2.5 py-0.5 rounded bg-[#8C1D2F] text-white">
-                                    {c.code}
-                                  </span>
-                                  <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                                    {c.discountType === 'percent'
-                                      ? `${c.discountValue}% OFF`
-                                      : `${formatINR(c.discountValue)} OFF`}
-                                  </span>
-                                  {c.firstOrderOnly && (
-                                    <span className="text-[11px] text-[#6B6862]">
-                                      {c.isEligible ? '· First order eligible' : '· First order only'}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE]">
-                                  {c.title}
-                                </div>
-                                <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                                  {c.minOrderValue > 0
-                                    ? `Min order ${formatINR(c.minOrderValue)}`
-                                    : 'No minimum order'}{' '}
-                                  · Valid until {formatDate(c.endDate)}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyText(c.code, 'Coupon code')}
-                                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] rounded-lg cursor-pointer"
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                  <span>Copy</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => navigate('/shop')}
-                                  className="px-3 py-2 text-xs font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
-                                >
-                                  Shop Now
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )
-                    ) : overview.usedCoupons.length === 0 ? (
-                      <div className="p-8 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl">
-                        <p className="text-sm text-[#6B6862]">You haven't redeemed any coupon codes on orders yet.</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {overview.usedCoupons.map((uc, idx) => (
-                          <div
-                            key={`${uc.orderNumber}-${idx}`}
-                            className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3"
-                          >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono-tabular text-xs font-bold px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228]">
-                                  {uc.couponCode}
-                                </span>
-                                <span className="text-xs text-[#6B6862]">Order {uc.orderNumber}</span>
-                              </div>
-                              <div className="text-xs text-[#6B6862] mt-1">
-                                Applied on {formatDate(uc.createdAt)} · {uc.orderStatus}
-                              </div>
-                            </div>
-                            <div className="font-mono-tabular text-sm font-semibold text-[#15803D]">
-                              -{formatINR(uc.couponDiscount)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -2078,9 +1903,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
 
                       <label className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3 cursor-pointer">
                         <div>
-                          <div className="text-sm font-medium">Promotional Offers & New Arrivals</div>
+                          <div className="text-sm font-medium">Collection & New Arrival Updates</div>
                           <div className="text-xs text-[#6B6862]">
-                            Festival deals, Grand Sale drops, and newly added coupons.
+                            New collection drops and seasonal releases.
                           </div>
                         </div>
                         <input
@@ -2252,7 +2077,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                   <div className="text-left sm:text-right text-xs space-y-0.5">
                     {order.payments?.[0]?.method === 'cod' && (
                       <div className="inline-block px-2 py-0.5 mb-0.5 rounded bg-[#FAF9F7] dark:bg-[#1E1E24] border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        Cash on Delivery (₹0 Fee)
+                        Cash on Delivery
                       </div>
                     )}
                     <div className="font-mono-tabular">

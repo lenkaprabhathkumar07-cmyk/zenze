@@ -19,6 +19,16 @@ export async function apiRequest<T>(
   if (options.token) {
     headers['Authorization'] = `Bearer ${options.token}`;
   }
+  try {
+    if (typeof window !== 'undefined') {
+      const taskSessionKey = window.localStorage.getItem('zenze_task_session_id');
+      if (taskSessionKey && taskSessionKey.trim().length >= 8) {
+        headers['X-Zenze-Task-Session'] = taskSessionKey.trim();
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
 
   const res = await fetch(path, {
     method: options.method || 'GET',

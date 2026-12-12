@@ -58,8 +58,8 @@ export function CustomerFooter() {
               </button>
             </li>
             <li>
-              <button type="button" onClick={() => navigate('/games-tasks')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
-                GAMES &amp; TASKS
+              <button type="button" onClick={() => navigate('/zenze-unlock')} className="hover:text-[#8C1D2F] dark:hover:text-[#C43E52] cursor-pointer py-0.5 text-left">
+                ZENZE UNLOCK
               </button>
             </li>
           </ul>

@@ -1541,10 +1541,10 @@ export function AdminFashionManagement({
                   <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        Apply Tasks &amp; Games? (Admin Only)
+                        Apply ZENZE Unlock? (Admin Only)
                       </span>
                       <span className="text-[11px] text-[#6B6862]">
-                        {tdTasksEnabled ? 'YES – Enable Tasks & Games' : 'NO – Disable Tasks & Games'}
+                        {tdTasksEnabled ? 'YES – Enable ZENZE Unlock' : 'NO – Disable ZENZE Unlock'}
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1558,7 +1558,7 @@ export function AdminFashionManagement({
                         }`}
                       >
                         <input type="radio" readOnly checked={!tdTasksEnabled} className="accent-[#141413]" />
-                        <span>NO – Disable Tasks &amp; Games</span>
+                        <span>NO – Disable ZENZE Unlock</span>
                       </button>
                       <button
                         type="button"
@@ -1570,13 +1570,13 @@ export function AdminFashionManagement({
                         }`}
                       >
                         <input type="radio" readOnly checked={tdTasksEnabled} className="accent-[#8C1D2F]" />
-                        <span>YES – Enable Tasks &amp; Games</span>
+                        <span>YES – Enable ZENZE Unlock</span>
                       </button>
                     </div>
                     {tdTasksEnabled && (
                       <div className="flex flex-wrap items-center gap-3 pt-1">
                         <label className="font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
-                          Special Request Price (₹) *:
+                          Special Price (₹) *:
                         </label>
                         <input
                           type="number"

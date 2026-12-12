@@ -85,7 +85,6 @@ export function StitchMyDressPage() {
   const [s1NeckPref, setS1NeckPref] = useState('Original Design');
   const [s1SleevePref, setS1SleevePref] = useState('Original Sleeve Spec');
   const [s1FitPref, setS1FitPref] = useState('Tailored Fit');
-  const [s1Urgent, setS1Urgent] = useState(false);
   const [s1Notes, setS1Notes] = useState('');
 
   useEffect(() => {
@@ -100,15 +99,8 @@ export function StitchMyDressPage() {
   const s1Variant = activeProd?.variants[s1VariantIdx] || activeProd?.variants[0] || null;
   const s1Days = Math.max(
     2,
-    (activeProd?.estimatedStitchingDays || fashionConfig.customStitchingEstimatedDays || 10) -
-      (s1Urgent ? 3 : 0)
+    activeProd?.estimatedStitchingDays || fashionConfig.customStitchingEstimatedDays || 10
   );
-  const s1StitchCharge = useMemo(() => {
-    if (!activeProd) return 0;
-    const urgentFee = s1Urgent ? 450 : 0;
-    const baseStitch = activeProd.productType === 'custom_stitching' ? 0 : 650;
-    return baseStitch + urgentFee;
-  }, [activeProd, s1Urgent]);
 
   const handleAddService1ToCart = () => {
     if (!activeProd || !s1Variant) return;
@@ -144,7 +136,7 @@ export function StitchMyDressPage() {
       sizeCode: s1MeasurementMode === 'custom' ? 'Custom' : s1StandardSize,
       quantity: 1,
       fabricSelected: activeProd.fabricName,
-      urgentStitching: s1Urgent,
+      urgentStitching: false,
       premiumPackaging: false,
       customizationNotes: compiledNotes,
     });
@@ -837,16 +829,6 @@ export function StitchMyDressPage() {
                     />
                   </div>
 
-                  <label className="flex items-center gap-2.5 text-xs font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={s1Urgent}
-                      onChange={(e) => setS1Urgent(e.target.checked)}
-                      className="rounded border-[#E8E4DC]"
-                    />
-                    <span>Priority Urgent Stitching (cuts ~3 days · +₹450 express priority)</span>
-                  </label>
-
                   {/* Summary + Add to Cart */}
                   <div className="p-4 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
@@ -855,12 +837,12 @@ export function StitchMyDressPage() {
                           <Clock className="w-3.5 h-3.5 text-[#8C1D2F]" />
                           Est. Delivery: <strong>~{s1Days} days</strong>
                         </span>
-                        <span>
-                          Stitch Fee Note: <strong>{s1StitchCharge > 0 ? `+${formatINR(s1StitchCharge)} Priority/Custom` : 'Included'}</strong>
-                        </span>
+                      </div>
+                      <div className="text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                        Normal Dress Price
                       </div>
                       <div className="font-mono-tabular text-xl font-bold text-[#141413] dark:text-[#F5F3EE]">
-                        {formatINR(activeProd.priceBreakdown.unitTotal + (s1Urgent ? 450 : 0))}
+                        {formatINR(activeProd.priceBreakdown.unitTotal)}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -1416,22 +1398,22 @@ export function StitchMyDressPage() {
                           <div className="p-3 rounded-xl border border-[#8C1D2F]/35 bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 space-y-1 text-xs">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                                {isSpecialUnlocked ? 'Special Price Unlocked' : 'Special Challenge Price'}
+                                {isSpecialUnlocked ? 'ZENZE UNLOCK Price · Unlocked' : 'ZENZE UNLOCK Price'}
                               </span>
                               <span className="font-mono-tabular font-bold text-sm text-[#141413] dark:text-[#F5F3EE]">
-                                {formatINR(specialRequestPrice)}
+                                {formatINR(specialRequestPrice)} {isSpecialUnlocked ? '· Unlocked' : '· Locked'}
                               </span>
                             </div>
                             <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
                               {isSpecialUnlocked
-                                ? 'All 6 challenges verified. Submit your request at the unlocked price.'
-                                : `Complete 6 assigned challenges to unlock ${formatINR(specialRequestPrice)} (Save ${formatINR(totalQuoted - specialRequestPrice)}).`}
+                                ? 'All 6 challenges verified. Submit your request at the unlocked ZENZE UNLOCK price.'
+                                : 'Complete 6 ZENZE UNLOCK challenges to unlock this price.'}
                             </p>
                           </div>
                         )}
 
                         {existingReq ? (
-                          <div className="w-full py-2.5 px-3 rounded-lg border border-[#16A34A]/40 bg-[#DCFCE7]/50 dark:bg-[#14532D]/30 text-center text-xs font-semibold text-[#14532D] dark:text-[#BBF7D0]">
+                          <div className="w-full py-2.5 px-3 rounded-lg border border-[#16A34A]/40 bg-[#DCFCE7]/50 dark:bg-[#14532D]/30 text-center text-xs font-semibold text-[#141413] dark:text-[#BBF7D0]">
                             Requested ({existingReq.bookingNumber}) · {existingReq.status}
                           </div>
                         ) : hasChallengeOffer && specialRequestPrice !== null ? (
@@ -1442,7 +1424,7 @@ export function StitchMyDressPage() {
                                 onClick={() => openRequestDesignModal(design, 'task_completion')}
                                 className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] text-white hover:bg-[#731625] text-xs font-semibold transition-colors cursor-pointer"
                               >
-                                Request at Special Price ({formatINR(specialRequestPrice)})
+                                Request at ZENZE UNLOCK Price ({formatINR(specialRequestPrice)})
                               </button>
                             ) : (
                               <button
@@ -1450,7 +1432,7 @@ export function StitchMyDressPage() {
                                 onClick={() => setChallengeModalDesign(design)}
                                 className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] text-white hover:bg-[#731625] text-xs font-semibold transition-colors cursor-pointer"
                               >
-                                Unlock Special Price ({formatINR(specialRequestPrice)}) · 6 Challenges
+                                Start ZENZE Unlock
                               </button>
                             )}
                             <button
@@ -1458,7 +1440,7 @@ export function StitchMyDressPage() {
                               onClick={() => openRequestDesignModal(design, 'normal')}
                               className="w-full min-h-[38px] py-2 px-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] hover:border-[#141413] text-xs font-medium transition-colors cursor-pointer"
                             >
-                              Request Directly at Normal Price ({formatINR(totalQuoted)})
+                              Request Directly at Normal Dress Price ({formatINR(totalQuoted)})
                             </button>
                           </div>
                         ) : (
@@ -1526,7 +1508,7 @@ export function StitchMyDressPage() {
                             </div>
                             {bk.pricingMode === 'task_completion' && (
                               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC] mt-0.5">
-                                Special Offer Applied
+                                ZENZE UNLOCK Price Applied
                               </div>
                             )}
                           </div>
@@ -1619,7 +1601,7 @@ export function StitchMyDressPage() {
                   bookingModalDesign.taskCompletionPrice != null ? (
                     <div className="space-y-0.5 pt-1">
                       <div className="font-mono-tabular font-bold text-sm text-[#15803D] dark:text-[#86EFAC]">
-                        Special Offer Price: {formatINR(Number(bookingModalDesign.taskCompletionPrice))}{' '}
+                        ZENZE UNLOCK Price: {formatINR(Number(bookingModalDesign.taskCompletionPrice))}{' '}
                         <span className="line-through text-xs text-[#8E8980] font-normal ml-1">
                           {formatINR(
                             Number(bookingModalDesign.totalPrice || 0) > 0
@@ -1803,7 +1785,7 @@ export function StitchMyDressPage() {
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
-                  Stitch My Dress · Unlock Special Request Price
+                  Stitch My Dress · ZENZE UNLOCK
                 </div>
                 <h3 className="font-display text-xl font-semibold break-words">
                   {challengeModalDesign.title}

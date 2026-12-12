@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, ExternalLink, Lock, Minus, Plus, Ruler, ShieldAlert, Ticket, Trash2, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ExternalLink, Lock, Minus, Plus, Ruler, ShieldAlert, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -14,6 +14,7 @@ interface PricingPreviewResponse {
     quantity: number;
     breakdown: {
       unitTotal: number;
+      originalUnitPrice?: number;
       lineTotal: number;
       taskSpecialPriceApplied?: boolean;
     };
@@ -59,7 +60,6 @@ export function CartCheckoutPage() {
     customerToken,
     setAuthModalOpen,
     paymentGateway,
-    activeCoupons,
     navigate,
     showToast,
   } = useStore();
@@ -67,9 +67,6 @@ export function CartCheckoutPage() {
   const [deliveryMode, setDeliveryMode] = useState<'standard' | 'express'>('standard');
   const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'netbanking' | 'wallet' | 'cod'>('upi');
   const [preview, setPreview] = useState<PricingPreviewResponse | null>(null);
-  const [couponInput, setCouponInput] = useState('');
-  const [appliedCouponCode, setAppliedCouponCode] = useState('');
-  const [couponFeedback, setCouponFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [fullName, setFullName] = useState(customerUser?.name || '');
   const [phone, setPhone] = useState(customerUser?.phone || '');
@@ -78,7 +75,7 @@ export function CartCheckoutPage() {
   const [city, setCity] = useState('');
   const [stateName, setStateName] = useState('');
   const [postalCode, setPostalCode] = useState('');
-  const [distanceKm, setDistanceKm] = useState(12);
+  const [distanceKm] = useState(12);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,70 +102,19 @@ export function CartCheckoutPage() {
           variantId: c.variantId,
           sizeCode: c.sizeCode,
           quantity: c.quantity,
-          urgentStitching: c.urgentStitching,
-          premiumPackaging: c.premiumPackaging,
+          urgentStitching: false,
+          premiumPackaging: false,
           taskSessionKey: c.taskSessionKey,
         })),
         deliveryMode,
         distanceKm,
-        couponCode: appliedCouponCode || undefined,
       },
     })
       .then((res) => {
         setPreview(res);
-        if (appliedCouponCode && res.couponError) {
-          setCouponFeedback({ ok: false, text: res.couponError });
-        }
       })
       .catch(() => {});
-  }, [cart, deliveryMode, distanceKm, appliedCouponCode, customerToken]);
-
-  const handleApplyCoupon = async (codeOverride?: string) => {
-    const cleanCode = String(codeOverride ?? couponInput).trim().toUpperCase();
-    if (!cleanCode) return;
-    setCouponFeedback(null);
-    try {
-      const res = await apiRequest<{
-        valid: boolean;
-        code: string;
-        title?: string;
-        discountAmount: number;
-        error?: string;
-      }>('/api/coupons/validate', {
-        method: 'POST',
-        token: customerToken || undefined,
-        body: {
-          code: cleanCode,
-          items: cart.map((c) => ({
-            productId: c.product.id,
-            variantId: c.variantId,
-            quantity: c.quantity,
-          })),
-        },
-      });
-      if (!res.valid) {
-        setCouponFeedback({ ok: false, text: res.error || 'Coupon not eligible for this basket.' });
-        return;
-      }
-      setAppliedCouponCode(res.code);
-      setCouponInput(res.code);
-      setCouponFeedback({
-        ok: true,
-        text: `Applied ${res.code} (${res.title || 'Promo'}) — saving ${formatINR(res.discountAmount)}!`,
-      });
-    } catch (err) {
-      setCouponFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Unable to validate coupon.',
-      });
-    }
-  };
-
-  const handleRemoveCoupon = () => {
-    setAppliedCouponCode('');
-    setCouponInput('');
-    setCouponFeedback(null);
-  };
+  }, [cart, deliveryMode, distanceKm, customerToken]);
 
   const loadRazorpayScript = (): Promise<boolean> => {
     return new Promise((resolve) => {
@@ -228,11 +174,14 @@ export function CartCheckoutPage() {
             sizeCode: c.sizeCode,
             quantity: c.quantity,
             fabricSelected: c.fabricSelected,
-            urgentStitching: c.urgentStitching,
-            premiumPackaging: c.premiumPackaging,
+            urgentStitching: false,
+            premiumPackaging: false,
             customizationNotes: c.customizationNotes,
             taskSessionKey: c.taskSessionKey,
-            pricingMode: c.taskSessionKey ? 'task_completion' : 'normal',
+            pricingMode:
+              c.taskSessionKey || c.product.specialPriceUnlocked || c.product.priceBreakdown?.taskSpecialPriceApplied
+                ? 'task_completion'
+                : 'normal',
           })),
           address: {
             fullName,
@@ -247,7 +196,6 @@ export function CartCheckoutPage() {
           },
           deliveryMode,
           paymentMethod,
-          couponCode: appliedCouponCode || undefined,
         },
       });
 
@@ -343,7 +291,7 @@ export function CartCheckoutPage() {
             <div className="min-w-0">
               <p className="text-xs font-medium text-[#16A34A] mb-1">
                 {confirmation.codConfirmed || confirmation.paymentMethod === 'cod'
-                  ? 'Cash on Delivery Confirmed — ₹0 COD Fee'
+                  ? 'Cash on Delivery Confirmed'
                   : confirmation.paymentStatus === 'advance_paid'
                     ? 'Advance Payment Verified'
                     : 'Full Payment Verified'}
@@ -485,7 +433,15 @@ export function CartCheckoutPage() {
               const previewItem = preview?.items?.[idx];
               const displayLineTotal =
                 previewItem?.breakdown?.lineTotal ?? item.product.priceBreakdown.unitTotal * item.quantity;
-              const taskSpecialApplied = Boolean(previewItem?.breakdown?.taskSpecialPriceApplied);
+              const originalLineTotal =
+                (previewItem?.breakdown?.originalUnitPrice ??
+                  item.product.priceBreakdown.originalUnitPrice ??
+                  item.product.priceBreakdown.unitTotal) * item.quantity;
+              const taskSpecialApplied = Boolean(
+                previewItem?.breakdown?.taskSpecialPriceApplied ||
+                  item.product.priceBreakdown?.taskSpecialPriceApplied ||
+                  item.product.specialPriceUnlocked
+              );
               return (
               <div
                 key={item.key}
@@ -505,7 +461,7 @@ export function CartCheckoutPage() {
                         </p>
                         {taskSpecialApplied && (
                           <span className="px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] text-[10px] font-semibold">
-                            Special Offer Applied
+                            ZENZE UNLOCK Price Unlocked
                           </span>
                         )}
                       </div>
@@ -525,8 +481,6 @@ export function CartCheckoutPage() {
 
                   <p className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
                     Colour: {item.colorName} · Size: {item.sizeCode}
-                    {item.urgentStitching ? ' · Priority 5-Day Stitching' : ''}
-                    {item.premiumPackaging ? ' · Keepsake Box' : ''}
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -547,9 +501,16 @@ export function CartCheckoutPage() {
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <span className="text-sm font-semibold font-mono-tabular">
-                      {formatINR(displayLineTotal)}
-                    </span>
+                    <div className="flex items-baseline gap-2">
+                      {taskSpecialApplied && originalLineTotal > displayLineTotal && (
+                        <span className="text-xs font-mono-tabular text-[#8E8980] line-through">
+                          {formatINR(originalLineTotal)}
+                        </span>
+                      )}
+                      <span className="text-sm font-semibold font-mono-tabular">
+                        {formatINR(displayLineTotal)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -666,7 +627,7 @@ export function CartCheckoutPage() {
               </div>
               <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
                 {paymentMethod === 'cod'
-                  ? 'Pay securely in cash or UPI upon delivery with ₹0 Cash on Delivery fee. No hidden handling charges.'
+                  ? 'Pay securely in cash or UPI upon delivery.'
                   : 'ZENZE never stores card numbers, CVV, or UPI PINs. Online payment authorization is handled exclusively through the payment gateway.'}
               </p>
               <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-5 gap-2.5">
@@ -676,7 +637,7 @@ export function CartCheckoutPage() {
                     { id: 'card', label: 'Credit / Debit Card' },
                     { id: 'netbanking', label: 'Net Banking' },
                     { id: 'wallet', label: 'Wallets' },
-                    { id: 'cod', label: 'Cash on Delivery (₹0 fee)' },
+                    { id: 'cod', label: 'Cash on Delivery' },
                   ] as const
                 ).map((m) => (
                   <button
@@ -700,114 +661,12 @@ export function CartCheckoutPage() {
         {/* Right: Authoritative Order Summary */}
         <div className="lg:col-span-5 lg:sticky lg:top-24 p-5 sm:p-7 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5 min-w-0">
           <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            Order Summary & Breakdown
+            Order Summary
           </h2>
 
-          {/* Coupon Code Application */}
-          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE]">
-              <span className="inline-flex items-center gap-1.5">
-                <Ticket className="w-3.5 h-3.5 text-[#8C1D2F]" />
-                <span>Apply Promo / Coupon Code</span>
-              </span>
-              {appliedCouponCode && (
-                <button
-                  type="button"
-                  onClick={handleRemoveCoupon}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#DC2626] hover:underline cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                  <span>Remove {appliedCouponCode}</span>
-                </button>
-              )}
-            </div>
-            <div className="flex flex-col min-[360px]:flex-row items-stretch min-[360px]:items-center gap-2">
-              <input
-                type="text"
-                value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                placeholder="Enter coupon code"
-                className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 text-xs font-mono-tabular uppercase rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-              />
-              <button
-                type="button"
-                onClick={() => handleApplyCoupon()}
-                className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer shrink-0"
-              >
-                Apply
-              </button>
-            </div>
-            {couponFeedback && (
-              <p className={`text-[11px] ${couponFeedback.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                {couponFeedback.text}
-              </p>
-            )}
-            {activeCoupons.length > 0 && !appliedCouponCode && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {activeCoupons.slice(0, 3).map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => handleApplyCoupon(c.code)}
-                    className="px-2 py-1 text-[10px] font-mono-tabular font-semibold rounded border border-dashed border-[#8C1D2F]/50 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
-                  >
-                    {c.code} ({c.discountType === 'percent' ? `${c.discountValue}%` : formatINR(c.discountValue)})
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
           {preview ? (
-            <div className="space-y-2.5 text-xs">
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Garments Subtotal</span>
-                <span className="font-mono-tabular">{formatINR(preview.subtotal)}</span>
-              </div>
-              {preview.packagingTotal > 0 && (
-                <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Packaging Charges</span>
-                  <span className="font-mono-tabular">{formatINR(preview.packagingTotal)}</span>
-                </div>
-              )}
-              {preview.convenienceTotal > 0 && (
-                <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Convenience Charges</span>
-                  <span className="font-mono-tabular">{formatINR(preview.convenienceTotal)}</span>
-                </div>
-              )}
-              {preview.urgentStitchingTotal > 0 && (
-                <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Urgent Stitching</span>
-                  <span className="font-mono-tabular">{formatINR(preview.urgentStitchingTotal)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Delivery Charges ({deliveryMode === 'express' ? 'Express' : 'Standard'})</span>
-                <span className="font-mono-tabular">
-                  {preview.deliveryTotal === 0 ? 'Free (₹0)' : formatINR(preview.deliveryTotal)}
-                </span>
-              </div>
-              {preview.discountTotal > 0 && (
-                <div className="flex justify-between text-[#16A34A]">
-                  <span>Offer Discounts</span>
-                  <span className="font-mono-tabular">−{formatINR(preview.discountTotal)}</span>
-                </div>
-              )}
-              {(preview.couponDiscountTotal ?? 0) > 0 && (
-                <div className="flex justify-between text-[#16A34A] font-medium">
-                  <span>Coupon ({preview.couponCode})</span>
-                  <span className="font-mono-tabular">−{formatINR(preview.couponDiscountTotal ?? 0)}</span>
-                </div>
-              )}
-              {preview.taxTotal > 0 && (
-                <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Taxes (GST)</span>
-                  <span className="font-mono-tabular">{formatINR(preview.taxTotal)}</span>
-                </div>
-              )}
-
-              <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            <div className="space-y-3 text-xs">
+              <div className="pt-1 flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
                 <span className="min-w-0">Total Payable Amount</span>
                 <span className="font-mono-tabular shrink-0">{formatINR(preview.grandTotal)}</span>
               </div>
@@ -817,7 +676,7 @@ export function CartCheckoutPage() {
                   <>
                     <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                       <span className="min-w-0">Payable Now</span>
-                      <span className="font-mono-tabular shrink-0">₹0 (COD · ₹0 Fee)</span>
+                      <span className="font-mono-tabular shrink-0">₹0 (Cash on Delivery)</span>
                     </div>
                     <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
                       <span className="min-w-0">Payable on Delivery</span>
@@ -841,7 +700,7 @@ export function CartCheckoutPage() {
               </div>
             </div>
           ) : (
-            <div className="text-xs text-[#6B6862]">Calculating exact breakdown...</div>
+            <div className="text-xs text-[#6B6862]">Calculating exact total...</div>
           )}
 
           {!customerUser ? (

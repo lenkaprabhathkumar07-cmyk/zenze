@@ -107,7 +107,7 @@ function RouterView() {
     content = <ShopPage mode="explore" />;
   } else if (path === '/new-in' || path === '/new-arrivals') {
     content = <ShopPage mode="new_in" />;
-  } else if (path === '/games-tasks') {
+  } else if (path === '/zenze-unlock' || path === '/games-tasks') {
     content = <GamesTasksPage />;
   } else if (path.startsWith('/product/')) {
     const slug = decodeURIComponent(path.slice('/product/'.length));

@@ -258,60 +258,13 @@ export interface PriceCalculationOptions {
   taskUnlockedSpecialPrice?: boolean;
 }
 
-interface ActiveOfferCandidateRow {
-  id: number;
-  title: string;
-  offer_type: string;
-  discount_type: 'none' | 'percent' | 'flat';
-  discount_value: number;
-  min_order_value: number;
-  max_discount: number;
-  start_date: string;
-  end_date: string;
-  promo_price: number | null;
-  discount_percent: number | null;
-}
-
 function parseDateMs(raw: string): number {
   const s = String(raw || '').trim();
   if (!s) return NaN;
-  // Normalize SQLite 'YYYY-MM-DD HH:MM:SS' (UTC) into ISO UTC if no timezone suffix present
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(s)
     ? s.replace(' ', 'T') + 'Z'
     : s;
   return Date.parse(normalized);
-}
-
-function computeOfferDiscount(
-  rawSelling: number,
-  qty: number,
-  offer: {
-    discountType: 'none' | 'percent' | 'flat';
-    discountValue: number;
-    minOrderValue: number;
-    maxDiscount: number;
-    promoPrice?: number | null;
-    discountPercent?: number | null;
-  }
-): number {
-  if (rawSelling <= 0) return 0;
-  if (offer.minOrderValue > 0 && rawSelling * qty < offer.minOrderValue) {
-    return 0;
-  }
-  let disc = 0;
-  if (offer.promoPrice !== null && offer.promoPrice !== undefined && offer.promoPrice > 0 && offer.promoPrice < rawSelling) {
-    disc = Math.round(rawSelling - offer.promoPrice);
-  } else if (offer.discountPercent !== null && offer.discountPercent !== undefined && offer.discountPercent > 0) {
-    disc = Math.round((rawSelling * Math.min(99, offer.discountPercent)) / 100);
-  } else if (offer.discountType === 'percent' && offer.discountValue > 0) {
-    disc = Math.round((rawSelling * Math.min(99, offer.discountValue)) / 100);
-  } else if (offer.discountType === 'flat' && offer.discountValue > 0) {
-    disc = Math.min(rawSelling, Math.round(offer.discountValue));
-  }
-  if (offer.maxDiscount > 0 && disc > offer.maxDiscount) {
-    disc = Math.round(offer.maxDiscount);
-  }
-  return Math.max(0, Math.min(rawSelling, disc));
 }
 
 export function getAllPricingRules(): PricingRule[] {
@@ -364,157 +317,22 @@ export function getDeliverySettingForCategory(categoryId: number): DeliverySetti
   };
 }
 
-function resolveRuleAmount(
-  rules: PricingRule[],
-  type: PricingRule['ruleType'],
-  productType: ProductType,
-  productId: number,
-  categoryId: number,
-  baseForPercent: number
-): number {
-  const matching = rules.filter(
-    (r) =>
-      r.isEnabled &&
-      r.ruleType === type &&
-      (r.appliesTo === 'all' || r.appliesTo === productType) &&
-      (r.productId === null || r.productId === productId) &&
-      (r.categoryId === null || r.categoryId === categoryId)
-  );
-  if (matching.length === 0) return 0;
-  // Product override > category override > global rule
-  const specific =
-    matching.find((r) => r.productId === productId) ||
-    matching.find((r) => r.categoryId === categoryId) ||
-    matching[0];
-  if (specific.calcMode === 'percent') {
-    return Math.round((baseForPercent * specific.amount) / 100);
-  }
-  return Math.round(specific.amount);
-}
-
 export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): CustomerPriceBreakdown {
   const pricing = db
     .prepare(`SELECT * FROM product_pricing WHERE product_id = ?`)
     .get(opts.productId) as ProductPricingRow | undefined;
 
-  const rules = getAllPricingRules();
-  const customChargeRows = db
-    .prepare(`SELECT * FROM product_charges WHERE product_id = ? AND is_enabled = 1 AND charge_scope = 'customer_visible'`)
-    .all(opts.productId) as Array<{ charge_name: string; amount: number }>;
-
   const qty = Math.max(1, Math.floor(opts.quantity ?? 1));
-  const variantAdj = opts.variantPriceAdjustment ?? 0;
+  const variantAdj = Math.round(Number(opts.variantPriceAdjustment ?? 0));
 
-  // Customer-facing pricing components (never reveals internal procurement margin)
-  const rawSelling = (pricing?.selling_price ?? 0) + variantAdj;
-  let baseDressPrice = rawSelling;
-  let fabricPrice = 0;
-  let stitchingFee = 0;
-  let embroideryFee = 0;
-  let customizationFee = 0;
+  // Admin-configured Normal Dress Price already includes dress, packing, delivery, and all other costs.
+  const rawSelling = Math.max(0, Math.round(Number(pricing?.selling_price ?? 0)) + variantAdj);
 
-  if (opts.productType === 'custom_stitching' && pricing) {
-    // Present transparent customer-facing craft breakdown summing to sellingPrice + variantAdj
-    const refFabric = Math.round(pricing.fabric_cost);
-    const refStitch = Math.round(pricing.stitching_cost);
-    const refEmb = Math.round(pricing.embroidery_cost);
-    const refCustom = Math.round(pricing.customization_cost);
-    const componentSum = refFabric + refStitch + refEmb + refCustom;
-    if (componentSum > 0 && componentSum < rawSelling) {
-      baseDressPrice = rawSelling - componentSum;
-      fabricPrice = refFabric;
-      stitchingFee = refStitch;
-      embroideryFee = refEmb;
-      customizationFee = refCustom;
-    } else {
-      baseDressPrice = Math.round(rawSelling * 0.55);
-      fabricPrice = Math.round(rawSelling * 0.2);
-      stitchingFee = Math.round(rawSelling * 0.2);
-      customizationFee = rawSelling - baseDressPrice - fabricPrice - stitchingFee;
-    }
-  }
-
-  // Base product/global discount
-  let productDiscount = 0;
-  if (pricing) {
-    if (pricing.discount_type === 'flat') {
-      productDiscount = Math.min(rawSelling, Math.round(pricing.discount_value));
-    } else if (pricing.discount_type === 'percent') {
-      productDiscount = Math.round((rawSelling * pricing.discount_value) / 100);
-    }
-  }
-  if (productDiscount === 0) {
-    productDiscount = resolveRuleAmount(rules, 'discount', opts.productType, opts.productId, opts.categoryId, rawSelling);
-  }
-
-  // Active promotional offers discount (strictly server-side validated)
-  let bestOfferDiscount = 0;
-  let appliedOfferId: number | null = null;
-  let appliedOfferTitle: string | null = null;
-
-  if (opts.offerOverride) {
-    bestOfferDiscount = computeOfferDiscount(rawSelling, qty, opts.offerOverride);
-    if (bestOfferDiscount > 0) {
-      appliedOfferId = opts.offerOverride.id ?? null;
-      appliedOfferTitle = opts.offerOverride.title ?? null;
-    }
-  } else {
-    const nowMs = Date.now();
-    const offerRows = db
-      .prepare(
-        `SELECT o.id, o.title, o.offer_type, o.discount_type, o.discount_value, o.min_order_value, o.max_discount,
-                o.start_date, o.end_date, op.promo_price, op.discount_percent
-         FROM offer_products op
-         JOIN offers o ON o.id = op.offer_id
-         WHERE op.product_id = ? AND o.is_active = 1
-         ORDER BY o.display_priority ASC, o.id ASC`
-      )
-      .all(opts.productId) as unknown as ActiveOfferCandidateRow[];
-
-    let isFirstOrderEligible: boolean | null = null;
-
-    for (const row of offerRows) {
-      const startMs = parseDateMs(row.start_date);
-      const endMs = parseDateMs(row.end_date);
-      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || nowMs < startMs || nowMs > endMs) {
-        continue;
-      }
-      if (row.offer_type === 'first_order') {
-        if (!opts.userId) continue;
-        if (isFirstOrderEligible === null) {
-          const prior = db
-            .prepare(`SELECT COUNT(*) AS cnt FROM orders WHERE user_id = ? AND order_status != 'Cancelled'`)
-            .get(opts.userId) as { cnt: number };
-          isFirstOrderEligible = Number(prior.cnt) === 0;
-        }
-        if (!isFirstOrderEligible) continue;
-      }
-      const cand = computeOfferDiscount(rawSelling, qty, {
-        discountType: row.discount_type,
-        discountValue: Number(row.discount_value),
-        minOrderValue: Number(row.min_order_value),
-        maxDiscount: Number(row.max_discount),
-        promoPrice: row.promo_price === null ? null : Number(row.promo_price),
-        discountPercent: row.discount_percent === null ? null : Number(row.discount_percent),
-      });
-      if (cand > bestOfferDiscount) {
-        bestOfferDiscount = cand;
-        appliedOfferId = Number(row.id);
-        appliedOfferTitle = String(row.title);
-      }
-    }
-  }
-
-  let discountAmount = productDiscount;
-  if (bestOfferDiscount > productDiscount) {
-    discountAmount = bestOfferDiscount;
-  } else {
-    appliedOfferId = null;
-    appliedOfferTitle = null;
-  }
-
-  // Server-verified Tasks & Games Special Completion Price unlock (only when Admin enabled Tasks & Games for this product)
+  let unitTotal = rawSelling;
+  const originalUnitPrice = rawSelling;
   let taskSpecialPriceApplied = false;
+
+  // Server-verified ZENZE UNLOCK Price (only when Admin enabled ZENZE UNLOCK for this product and all 6 challenges are verified)
   if (opts.taskUnlockedSpecialPrice) {
     const prodSpecialRow = db
       .prepare(`SELECT tasks_enabled, task_completion_price FROM products WHERE id = ?`)
@@ -522,208 +340,32 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     const isTasksEnabled = Boolean(prodSpecialRow?.tasks_enabled);
     const rawSpecialBase = prodSpecialRow?.task_completion_price;
     if (isTasksEnabled && rawSpecialBase !== null && rawSpecialBase !== undefined && Number(rawSpecialBase) > 0) {
-      const specialTotal = Math.round(Number(rawSpecialBase)) + variantAdj;
-      const taskDiscount = specialTotal < rawSelling ? Math.max(0, rawSelling - specialTotal) : 0;
-      if (taskDiscount > 0 && taskDiscount > discountAmount) {
-        discountAmount = taskDiscount;
-        appliedOfferId = null;
-        appliedOfferTitle = 'Tasks & Games Special Price';
-        taskSpecialPriceApplied = true;
+      const specialTotal = Math.max(0, Math.round(Number(rawSpecialBase)) + variantAdj);
+      if (specialTotal <= rawSelling) {
+        unitTotal = specialTotal;
+        taskSpecialPriceApplied = specialTotal < rawSelling;
       }
     }
   }
 
-  const netGarmentPrice = Math.max(0, rawSelling - discountAmount);
-
-  // Packaging
-  let packagingCharge =
-    pricing?.override_packaging_charge !== null && pricing?.override_packaging_charge !== undefined
-      ? Math.round(pricing.override_packaging_charge)
-      : resolveRuleAmount(rules, 'packaging', opts.productType, opts.productId, opts.categoryId, netGarmentPrice);
-
-  if (opts.premiumPackaging) {
-    packagingCharge += resolveRuleAmount(
-      rules,
-      'premium_packaging',
-      opts.productType,
-      opts.productId,
-      opts.categoryId,
-      netGarmentPrice
-    );
-  }
-
-  // Convenience
-  const convenienceCharge =
-    pricing?.override_convenience_charge !== null && pricing?.override_convenience_charge !== undefined
-      ? Math.round(pricing.override_convenience_charge)
-      : resolveRuleAmount(rules, 'convenience', opts.productType, opts.productId, opts.categoryId, netGarmentPrice);
-
-  // Urgent Stitching
-  let urgentStitchingCharge = 0;
-  if (opts.productType === 'custom_stitching' && opts.urgentStitching) {
-    urgentStitchingCharge =
-      pricing?.override_urgent_stitching_charge !== null &&
-      pricing?.override_urgent_stitching_charge !== undefined
-        ? Math.round(pricing.override_urgent_stitching_charge)
-        : resolveRuleAmount(
-            rules,
-            'urgent_stitching',
-            opts.productType,
-            opts.productId,
-            opts.categoryId,
-            netGarmentPrice
-          );
-  }
-
-  // Additional customer-visible custom charges on product
-  const customCharges = customChargeRows.map((c) => ({
-    name: String(c.charge_name),
-    amount: Math.round(Number(c.amount)),
-  }));
-  // Include enabled global custom rules
-  for (const r of rules) {
-    if (
-      r.isEnabled &&
-      r.ruleType === 'custom' &&
-      (r.appliesTo === 'all' || r.appliesTo === opts.productType) &&
-      (r.productId === null || r.productId === opts.productId)
-    ) {
-      const amt = r.calcMode === 'percent' ? Math.round((netGarmentPrice * r.amount) / 100) : Math.round(r.amount);
-      customCharges.push({ name: r.chargeName, amount: amt });
-    }
-  }
-  const customChargesTotal = customCharges.reduce((s, c) => s + c.amount, 0);
-
-  // Delivery charge
-  let deliveryCharge = 0;
-  if (opts.includeDelivery !== false) {
-    const delSetting = getDeliverySettingForCategory(opts.categoryId);
-    if (pricing?.override_delivery_charge !== null && pricing?.override_delivery_charge !== undefined) {
-      deliveryCharge = Math.round(pricing.override_delivery_charge);
-      if (opts.deliveryMode === 'express') {
-        deliveryCharge += Math.round(delSetting.expressCharge);
-      }
-    } else if (delSetting.isActive) {
-      const subtotalForThreshold = netGarmentPrice * qty;
-      const qualifiesFreeStandard =
-        delSetting.freeDeliveryThreshold > 0 &&
-        subtotalForThreshold >= delSetting.freeDeliveryThreshold &&
-        opts.deliveryMode !== 'express';
-      if (!qualifiesFreeStandard) {
-        deliveryCharge = Math.round(delSetting.baseCharge + delSetting.specialHandlingCharge);
-        if (delSetting.distanceEnabled && (opts.distanceKm ?? 0) > 0) {
-          deliveryCharge += Math.round(delSetting.distanceRatePerKm * (opts.distanceKm ?? 0));
-        }
-        if (opts.deliveryMode === 'express') {
-          deliveryCharge += Math.round(delSetting.expressCharge);
-        }
-      }
-    }
-  }
-
-  const perUnitCharges =
-    packagingCharge + convenienceCharge + urgentStitchingCharge + customChargesTotal;
-  const grossBeforeDelivery = netGarmentPrice * qty + perUnitCharges * qty;
-
-  // Tax (ONLY applied when Admin enables optional GST calculation for a registered business; 0% / hidden by default)
-  const taxConfig = getTaxRegistrationConfig();
-  const taxEnabled = Boolean(taxConfig.isGstRegistered && taxConfig.enableTaxCalculation);
-  let subtotalBeforeTax = grossBeforeDelivery;
-  let taxRate = 0;
-  let taxAmount = 0;
-  if (taxEnabled) {
-    if (pricing && pricing.gst_mode === 'inclusive' && Number(pricing.gst_rate ?? 0) > 0) {
-      taxRate = Number(pricing.gst_rate);
-      const netExGst = Math.round(grossBeforeDelivery / (1 + taxRate / 100));
-      taxAmount = Math.max(0, grossBeforeDelivery - netExGst);
-      subtotalBeforeTax = netExGst;
-    } else if (pricing && pricing.tax_type === 'flat' && Number(pricing.tax_value) > 0) {
-      taxAmount = Math.round(pricing.tax_value) * qty;
-    } else if (pricing && pricing.tax_type === 'percent' && Number(pricing.tax_value) > 0) {
-      taxRate = pricing.tax_value;
-      taxAmount = Math.round((subtotalBeforeTax * taxRate) / 100);
-    } else if (taxConfig.defaultGstRate > 0) {
-      taxRate = taxConfig.defaultGstRate;
-      if (taxConfig.taxMode === 'inclusive') {
-        const netExGst = Math.round(grossBeforeDelivery / (1 + taxRate / 100));
-        taxAmount = Math.max(0, grossBeforeDelivery - netExGst);
-        subtotalBeforeTax = netExGst;
-      } else {
-        taxAmount = Math.round((subtotalBeforeTax * taxRate) / 100);
-      }
-    } else {
-      const globalTaxRule = rules.find(
-        (r) => r.isEnabled && r.ruleType === 'tax' && (r.appliesTo === 'all' || r.appliesTo === opts.productType)
-      );
-      if (globalTaxRule && globalTaxRule.amount > 0) {
-        if (globalTaxRule.calcMode === 'percent') {
-          taxRate = globalTaxRule.amount;
-          taxAmount = Math.round((subtotalBeforeTax * taxRate) / 100);
-        } else {
-          taxAmount = Math.round(globalTaxRule.amount) * qty;
-        }
-      }
-    }
-  }
-
-  const lineTotal = subtotalBeforeTax + taxAmount + deliveryCharge;
-  const unitTotal = Math.round(lineTotal / qty);
-
-  // Compute undiscounted original unit price for accurate discount percentage
-  let originalUnitPrice = unitTotal;
-  if (discountAmount > 0) {
-    const origPackaging =
-      pricing?.override_packaging_charge !== null && pricing?.override_packaging_charge !== undefined
-        ? Math.round(pricing.override_packaging_charge)
-        : resolveRuleAmount(rules, 'packaging', opts.productType, opts.productId, opts.categoryId, rawSelling) +
-          (opts.premiumPackaging
-            ? resolveRuleAmount(rules, 'premium_packaging', opts.productType, opts.productId, opts.categoryId, rawSelling)
-            : 0);
-    const origConvenience =
-      pricing?.override_convenience_charge !== null && pricing?.override_convenience_charge !== undefined
-        ? Math.round(pricing.override_convenience_charge)
-        : resolveRuleAmount(rules, 'convenience', opts.productType, opts.productId, opts.categoryId, rawSelling);
-    const origUrgent =
-      opts.productType === 'custom_stitching' && opts.urgentStitching
-        ? pricing?.override_urgent_stitching_charge !== null &&
-          pricing?.override_urgent_stitching_charge !== undefined
-          ? Math.round(pricing.override_urgent_stitching_charge)
-          : resolveRuleAmount(rules, 'urgent_stitching', opts.productType, opts.productId, opts.categoryId, rawSelling)
-        : 0;
-    let origCustomTotal = customChargeRows.reduce((s, c) => s + Math.round(Number(c.amount)), 0);
-    for (const r of rules) {
-      if (
-        r.isEnabled &&
-        r.ruleType === 'custom' &&
-        (r.appliesTo === 'all' || r.appliesTo === opts.productType) &&
-        (r.productId === null || r.productId === opts.productId)
-      ) {
-        origCustomTotal += r.calcMode === 'percent' ? Math.round((rawSelling * r.amount) / 100) : Math.round(r.amount);
-      }
-    }
-    const origSubtotalBeforeTax = rawSelling * qty + (origPackaging + origConvenience + origUrgent + origCustomTotal) * qty;
-    let origTax = 0;
-    if (taxEnabled) {
-      if (pricing && pricing.gst_mode === 'inclusive' && Number(pricing.gst_rate ?? 0) > 0) {
-        origTax = 0; // already included in rawSelling
-      } else if (pricing && pricing.tax_type === 'flat' && Number(pricing.tax_value) > 0) {
-        origTax = Math.round(pricing.tax_value) * qty;
-      } else if (pricing && pricing.tax_type === 'percent' && Number(pricing.tax_value) > 0) {
-        origTax = Math.round((origSubtotalBeforeTax * pricing.tax_value) / 100);
-      } else if (taxRate > 0) {
-        origTax = Math.round((origSubtotalBeforeTax * taxRate) / 100);
-      } else {
-        origTax = taxAmount;
-      }
-    }
-    const origLineTotal = origSubtotalBeforeTax + origTax + deliveryCharge;
-    originalUnitPrice = Math.max(unitTotal, Math.round(origLineTotal / qty));
-  }
-
-  const discountPercentage =
-    originalUnitPrice > unitTotal
-      ? Math.max(1, Math.round(((originalUnitPrice - unitTotal) / originalUnitPrice) * 100))
-      : 0;
+  const baseDressPrice = unitTotal;
+  const fabricPrice = 0;
+  const stitchingFee = 0;
+  const embroideryFee = 0;
+  const customizationFee = 0;
+  const packagingCharge = 0;
+  const deliveryCharge = 0;
+  const convenienceCharge = 0;
+  const urgentStitchingCharge = 0;
+  const customCharges: Array<{ name: string; amount: number }> = [];
+  const discountAmount = 0;
+  const discountPercentage = 0;
+  const appliedOfferId: number | null = null;
+  const appliedOfferTitle: string | null = null;
+  const taxRate = 0;
+  const taxAmount = 0;
+  const subtotalBeforeTax = unitTotal * qty;
+  const lineTotal = subtotalBeforeTax;
 
   const clampedAdvPct =
     opts.productType === 'custom_stitching'

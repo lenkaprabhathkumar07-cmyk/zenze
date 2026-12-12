@@ -82,7 +82,11 @@ export function AdminPanel() {
   >('all');
   const [productSearch, setProductSearch] = useState('');
   const [demoBulkBusy, setDemoBulkBusy] = useState(false);
-  const [setupState, setSetupState] = useState<{ requiresSetup: boolean; hasEnvAdmin: boolean } | null>(null);
+  const [setupState, setSetupState] = useState<{
+    requiresSetup: boolean;
+    hasEnvAdmin: boolean;
+    devBypassActive?: boolean;
+  } | null>(null);
   const [sessionChecking, setSessionChecking] = useState(!adminToken);
 
   const [email, setEmail] = useState('');
@@ -107,9 +111,12 @@ export function AdminPanel() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean }>('/api/auth/admin/status').catch(() => ({
+      apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean; devBypassActive?: boolean }>(
+        '/api/auth/admin/status'
+      ).catch(() => ({
         requiresSetup: false,
         hasEnvAdmin: false,
+        devBypassActive: false,
       })),
       !adminToken
         ? apiRequest<{ authenticated: boolean; token: string | null; user: UserProfile | null }>(
@@ -229,10 +236,12 @@ export function AdminPanel() {
     }
   };
 
-  if (sessionChecking && (!adminUser || !adminToken)) {
+  if ((sessionChecking || setupState?.devBypassActive) && (!adminUser || !adminToken)) {
     return (
       <div className="min-h-dvh py-6 flex items-center justify-center bg-[#FAF9F7] dark:bg-[#0E0E10] px-4">
-        <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">Verifying administrator session...</div>
+        <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+          {setupState?.devBypassActive ? 'Opening ZENZE Admin Dashboard...' : 'Verifying administrator session...'}
+        </div>
       </div>
     );
   }
@@ -614,7 +623,7 @@ export function AdminPanel() {
                         <th className="py-2 pr-4">Type</th>
                         <th className="py-2 pr-4">Normal Price</th>
                         <th className="py-2 pr-4">Stock</th>
-                        <th className="py-2 pr-4">Task Special</th>
+                        <th className="py-2 pr-4">Special Price (ZENZE Unlock)</th>
                         <th className="py-2 pr-4">Status</th>
                         <th className="py-2 text-right">Actions</th>
                       </tr>

@@ -200,11 +200,11 @@ export function AdminProductCostManagement({
     const numericTaskPrice = Math.max(0, Number(taskCompletionPrice) || 0);
     if (tasksEnabled) {
       if (!Number.isFinite(numericTaskPrice) || numericTaskPrice <= 0) {
-        setError('Enter a valid Special Challenge Price (> ₹0) when Tasks & Games are enabled.');
+        setError('Enter a valid Special Price (> ₹0) when ZENZE Unlock is enabled.');
         return;
       }
       if (numericTaskPrice >= liveCalc.finalSellingPrice) {
-        setError('Special Challenge Price must be lower than the Normal Selling Price.');
+        setError('Special Price must be lower than the Normal Price.');
         return;
       }
     }
@@ -355,10 +355,10 @@ export function AdminProductCostManagement({
           <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Apply Tasks &amp; Games?
+                Apply ZENZE Unlock?
               </span>
               <span className="text-[11px] font-medium text-[#6B6862]">
-                {tasksEnabled ? 'YES – Enable Tasks & Games' : 'NO – Disable Tasks & Games'}
+                {tasksEnabled ? 'YES – Enable ZENZE Unlock' : 'NO – Disable ZENZE Unlock'}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
@@ -372,7 +372,7 @@ export function AdminProductCostManagement({
                 }`}
               >
                 <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
-                <span>NO – Disable Tasks &amp; Games</span>
+                <span>NO – Disable ZENZE Unlock</span>
               </button>
               <button
                 type="button"
@@ -384,7 +384,7 @@ export function AdminProductCostManagement({
                 }`}
               >
                 <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
-                <span>YES – Enable Tasks &amp; Games</span>
+                <span>YES – Enable ZENZE Unlock</span>
               </button>
             </div>
           </div>
@@ -420,7 +420,7 @@ export function AdminProductCostManagement({
               ['Other Expenses (₹)', otherExpenses, setOtherExpenses],
               ['Addl. Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
               ['Company Allocation (₹)', companyCommission, setCompanyCommission],
-              ['Normal Selling Price (₹)', sellingPrice, setSellingPrice],
+              ['Normal Price (₹)', sellingPrice, setSellingPrice],
             ].map(([label, val, setter]) => (
               <div key={String(label)}>
                 <label className="block text-xs font-medium mb-1">{String(label)}</label>
@@ -436,7 +436,7 @@ export function AdminProductCostManagement({
             {tasksEnabled && (
               <div>
                 <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
-                  Special Challenge Price (₹) *
+                  Special Price (₹) *
                 </label>
                 <input
                   type="number"

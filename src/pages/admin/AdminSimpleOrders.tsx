@@ -318,12 +318,12 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                         }`}
                       >
                         {ord.orderPricingType === 'task_completion'
-                          ? 'Task-Completion Special Price'
-                          : 'Normal Price'}
+                          ? 'ZENZE UNLOCK Price'
+                          : 'Normal Dress Price'}
                       </span>
                       <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[#FAF9F7] dark:bg-[#23232A] text-[#141413] dark:text-[#F5F3EE] border border-[#E8E4DC] dark:border-[#27272C]">
                         {ord.paymentMethod === 'cod'
-                          ? 'COD (₹0 Fee)'
+                          ? 'COD'
                           : (ord.paymentMethod || 'online').toUpperCase()}
                       </span>
                       <span className="text-[11px] text-[#6B6862]">{formatDate(ord.created_at)}</span>

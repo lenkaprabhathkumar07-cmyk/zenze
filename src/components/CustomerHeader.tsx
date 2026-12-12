@@ -54,11 +54,12 @@ export function CustomerHeader() {
             { label: 'Girls', to: '/womens' },
             { label: 'Explore', to: '/explore' },
             { label: 'New', to: '/new-in' },
-            { label: 'GAMES & TASKS', to: '/games-tasks' },
+            { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
             { label: 'Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/zenze-unlock' && currentPath === '/games-tasks') ||
               (link.to === '/womens' && currentPath.startsWith('/girls')) ||
               (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
@@ -89,11 +90,12 @@ export function CustomerHeader() {
             { label: 'Girls', to: '/womens' },
             { label: 'Explore', to: '/explore' },
             { label: 'New', to: '/new-in' },
-            { label: 'GAMES & TASKS', to: '/games-tasks' },
+            { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
             { label: 'My Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/zenze-unlock' && currentPath === '/games-tasks') ||
               (link.to === '/womens' && currentPath.startsWith('/girls')) ||
               (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
@@ -224,7 +226,7 @@ export function CustomerHeader() {
             { label: 'Stitch My Dress', to: '/womens/stitch' },
             { label: 'Explore Collections', to: '/explore' },
             { label: 'New', to: '/new-in' },
-            { label: 'GAMES & TASKS', to: '/games-tasks' },
+            { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
             { label: 'Shop All Dresses', to: '/shop' },
             { label: `Compare Dresses${compareIds.length ? ` (${compareIds.length})` : ''}`, to: '/compare' },
             { label: 'Wishlist', to: '/wishlist' },

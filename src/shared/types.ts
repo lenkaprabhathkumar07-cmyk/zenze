@@ -205,6 +205,7 @@ export interface Product {
   generatedViews?: ProductViewMedia[];
   tasksEnabled: boolean;
   taskCompletionPrice?: number | null;
+  specialPriceUnlocked?: boolean;
   isPublished: boolean;
   isTrending: boolean;
   isNewArrival: boolean;

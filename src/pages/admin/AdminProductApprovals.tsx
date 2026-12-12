@@ -58,11 +58,11 @@ export function AdminProductApprovals({
 
     if (decision === 'approve' && tasksEnabled) {
       if (specialNum === null || !Number.isFinite(specialNum) || specialNum <= 0) {
-        setError(`Enter a valid Special Challenge Price (> ₹0) for "${product.name}" or disable Tasks & Games.`);
+        setError(`Enter a valid Special Price (> ₹0) for "${product.name}" or disable ZENZE Unlock.`);
         return;
       }
       if (normalPrice > 0 && specialNum >= normalPrice) {
-        setError(`Special Challenge Price for "${product.name}" must be lower than ${formatINR(normalPrice)}.`);
+        setError(`Special Price for "${product.name}" must be lower than ${formatINR(normalPrice)}.`);
         return;
       }
     }
@@ -244,11 +244,11 @@ export function AdminProductApprovals({
                   </p>
                 )}
 
-                {/* Admin-Controlled Tasks & Games Gate */}
+                {/* Admin-Controlled ZENZE Unlock Gate */}
                 <div className="p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                      Apply Tasks &amp; Games?
+                      Apply ZENZE Unlock?
                     </span>
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -260,7 +260,7 @@ export function AdminProductApprovals({
                             : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
                         }`}
                       >
-                        NO – Disable Tasks &amp; Games
+                        NO – Disable ZENZE Unlock
                       </button>
                       <button
                         type="button"
@@ -271,14 +271,14 @@ export function AdminProductApprovals({
                             : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75'
                         }`}
                       >
-                        YES – Enable Tasks &amp; Games
+                        YES – Enable ZENZE Unlock
                       </button>
                     </div>
                   </div>
                   {getTasksEnabled(p) && (
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
-                        Special Challenge Price (₹) *:
+                        Special Price (₹) *:
                       </label>
                       <input
                         type="number"

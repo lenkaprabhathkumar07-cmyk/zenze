@@ -413,12 +413,12 @@ export function AdminProductEditor({
       const numericTaskPrice = Math.max(0, Number(taskCompletionPrice) || 0);
       if (effectiveTasksEnabled) {
         if (!Number.isFinite(numericTaskPrice) || numericTaskPrice <= 0) {
-          setError('Enter a valid Special Task-Completion Price greater than ₹0 when Tasks & Games are enabled.');
+          setError('Enter a valid Special Price greater than ₹0 when ZENZE Unlock is enabled.');
           setSaving(false);
           return;
         }
         if (numericTaskPrice >= netSellingPreview) {
-          setError('Special Task-Completion Price must be lower than the Normal Selling Price.');
+          setError('Special Price must be lower than the Normal Price.');
           setSaving(false);
           return;
         }
@@ -887,15 +887,15 @@ export function AdminProductEditor({
           </p>
         </div>
 
-        {/* Apply Tasks & Games? Setting */}
+        {/* Apply ZENZE Unlock Setting */}
         <div className="p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Apply Tasks &amp; Games?
+                Apply ZENZE Unlock?
               </span>
               <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                Controls whether customers can unlock a special challenge price by completing 6 verified challenges for this product.
+                Controls whether customers can unlock the Special Price by completing 6 verified challenges for this product.
               </span>
             </div>
             {canPublishDirect && (
@@ -904,14 +904,14 @@ export function AdminProductEditor({
                   ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
                   : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
               }`}>
-                {tasksEnabled ? 'YES – Tasks & Games Enabled' : 'NO – Tasks & Games Disabled'}
+                {tasksEnabled ? 'YES – ZENZE Unlock Enabled' : 'NO – ZENZE Unlock Disabled'}
               </span>
             )}
           </div>
 
           {!canPublishDirect ? (
             <p className="text-xs text-[#92400E] dark:text-[#FCD34D]">
-              Tasks &amp; Games eligibility and special challenge pricing are controlled exclusively by Main Admin during product approval.
+              ZENZE Unlock eligibility and Special Price are controlled exclusively by Main Admin during product approval.
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -926,10 +926,10 @@ export function AdminProductEditor({
               >
                 <div className="flex items-center gap-2 text-xs font-semibold">
                   <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
-                  <span>NO – Disable Tasks &amp; Games</span>
+                  <span>NO – Disable ZENZE Unlock</span>
                 </div>
                 <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
-                  Show only normal selling price. Customers order directly without any challenge UI or game discount.
+                  Show only Normal Price. Customers order directly without any challenge UI.
                 </p>
               </button>
 
@@ -944,10 +944,10 @@ export function AdminProductEditor({
               >
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                   <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
-                  <span>YES – Enable Tasks &amp; Games</span>
+                  <span>YES – Enable ZENZE Unlock</span>
                 </div>
                 <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
-                  Customers choose normal price or unlock the Special Challenge Price after backend verification of 6 challenges.
+                  Customers unlock the configured Special Price after backend verification of 6 challenges.
                 </p>
               </button>
             </div>
@@ -967,7 +967,7 @@ export function AdminProductEditor({
             ['Other Expenses (₹)', otherExpenses, setOtherExpenses],
             ['Additional Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
             ['4. Company Allocation (₹)', companyCommission, setCompanyCommission],
-            ['5. Normal Selling Price (₹)', sellingPrice, setSellingPrice],
+            ['5. Normal Price (₹)', sellingPrice, setSellingPrice],
           ].map(([label, val, setter]) => (
             <div key={String(label)}>
               <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
@@ -986,7 +986,7 @@ export function AdminProductEditor({
           {canPublishDirect && tasksEnabled && (
             <div>
               <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
-                6. Special Challenge Price (₹) *
+                6. Special Price (₹) *
               </label>
               <input
                 type="number"
@@ -994,7 +994,7 @@ export function AdminProductEditor({
                 required
                 value={Number(taskCompletionPrice)}
                 onChange={(e) => setTaskCompletionPrice(Number(e.target.value))}
-                placeholder="e.g. 349"
+                placeholder="e.g. 350"
                 className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]"
               />
             </div>

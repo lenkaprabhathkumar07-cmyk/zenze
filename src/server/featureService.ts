@@ -1,5 +1,9 @@
 import { db } from './db.ts';
-import { getProductSalesCountsMap, hydrateProduct } from './catalog.ts';
+import {
+  getProductSalesCountsMap,
+  getUnlockedProductIdsForCustomerOrSession,
+  hydrateProduct,
+} from './catalog.ts';
 import { resolveDepartmentGender, type DepartmentGender } from '../shared/gender.ts';
 import {
   MANUAL_ORDER_STATUSES,
@@ -491,7 +495,8 @@ export function getPersonalizedRecommendations(params: {
     .all() as Array<Record<string, unknown>>;
 
   const salesMap = getProductSalesCountsMap();
-  const allProducts = allPublishedRows.map((r) => hydrateProduct(r, false, salesMap));
+  const unlockedIds = getUnlockedProductIdsForCustomerOrSession({ userId, sessionKey: visitorKey });
+  const allProducts = allPublishedRows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
   const byId = new Map<number, Product>(allProducts.map((p) => [p.id, p]));
 
   const wishlistIds = new Set<number>();

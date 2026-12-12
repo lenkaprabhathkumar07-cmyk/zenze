@@ -162,6 +162,9 @@ function getBearerUser(req: Request): UserProfile | null {
   const token = header.slice(7).trim();
   const payload = verifyAuthToken(token);
   if (!payload) return null;
+  if (payload.uid === 0 && payload.role === 'admin' && isDevAdminBypassAllowed()) {
+    return buildDevEphemeralAdminProfile(payload.email);
+  }
   const row = db
     .prepare(`SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at FROM users WHERE id = ?`)
     .get(payload.uid) as
@@ -249,14 +252,18 @@ function getBearerUser(req: Request): UserProfile | null {
   };
 }
 
+function getCustomerOrBearerUser(req: Request): UserProfile | null {
+  return getBearerUser(req) || getCustomerUserFromSessionCookie(req)?.user || null;
+}
+
 export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {
-  const user = getBearerUser(req);
+  const user = getCustomerOrBearerUser(req);
   if (user) req.user = user;
   next();
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const user = getBearerUser(req);
+  const user = getCustomerOrBearerUser(req);
   if (!user) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
@@ -347,6 +354,7 @@ export function requireDriver(req: AuthenticatedRequest, res: Response, next: Ne
 }
 
 export const ADMIN_SESSION_COOKIE_NAME = 'zenze_admin_session';
+export const CUSTOMER_SESSION_COOKIE_NAME = 'zenze_customer_session';
 
 export function normalizeEnvSecret(raw?: string): string {
   const trimmed = String(raw || '').trim();
@@ -358,6 +366,35 @@ export function normalizeEnvSecret(raw?: string): string {
     }
   }
   return trimmed;
+}
+
+const COMMON_EMAIL_DOMAINS = [
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.in',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'proton.me',
+  'protonmail.com',
+  'zenze.fashion',
+];
+
+export function normalizeEnvEmail(raw?: string): string {
+  const cleaned = normalizeEnvSecret(raw).replace(/\s+/g, '').toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned.includes('@')) return cleaned;
+  for (const domain of COMMON_EMAIL_DOMAINS) {
+    if (cleaned.length > domain.length && cleaned.endsWith(domain)) {
+      const local = cleaned.slice(0, cleaned.length - domain.length);
+      if (local && !local.endsWith('.')) {
+        return `${local}@${domain}`;
+      }
+    }
+  }
+  return cleaned;
 }
 
 export function hashEnvSecretFingerprint(secret: string): string {
@@ -420,7 +457,117 @@ export function clearAdminSessionCookie(req: Request, res: Response): void {
   res.append('Set-Cookie', parts.join('; '));
 }
 
+export function setCustomerSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = 60 * 60 * 24 * 7;
+  const parts = [
+    `${CUSTOMER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearCustomerSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${CUSTOMER_SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function getCustomerUserFromSessionCookie(req: Request): { token: string; user: UserProfile } | null {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const rawToken = cookies[CUSTOMER_SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  const payload = verifyAuthToken(rawToken);
+  if (!payload || payload.role !== 'customer') return null;
+  const row = db
+    .prepare(
+      `SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at
+       FROM users
+       WHERE id = ? AND role = 'customer' AND is_active = 1
+       LIMIT 1`
+    )
+    .get(payload.uid) as
+    | {
+        id: number;
+        email: string;
+        name: string;
+        phone: string;
+        role: UserRole;
+        is_active: number;
+        preferred_fashion_section: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  const prefSection =
+    row.preferred_fashion_section === 'Mens' || row.preferred_fashion_section === 'Womens'
+      ? row.preferred_fashion_section
+      : '';
+  return {
+    token: rawToken,
+    user: {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      phone: row.phone,
+      role: 'customer',
+      isActive: true,
+      preferredFashionSection: prefSection,
+      createdAt: row.created_at,
+    },
+  };
+}
+
+// TEMPORARY DEV-ONLY BYPASS: Set to false to restore the Admin login screen in development.
+// Production (NODE_ENV === 'production' or non-development environments) ALWAYS rejects bypass.
+export const TEMP_DEV_ADMIN_BYPASS_ENABLED = true;
+
+export function isDevAdminBypassAllowed(): boolean {
+  if (!TEMP_DEV_ADMIN_BYPASS_ENABLED) return false;
+  const nodeEnv = String(process.env.NODE_ENV || '').trim().toLowerCase();
+  if (nodeEnv !== 'development') return false;
+  const appUrl = String(process.env.APP_URL || '').trim().toLowerCase();
+  if (appUrl.includes('ais-pre-')) return false;
+  return true;
+}
+
+function buildDevEphemeralAdminProfile(emailOverride?: string): UserProfile {
+  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+  const email =
+    emailOverride || (envEmail.includes('@') ? envEmail : 'dev-admin@zenze.local');
+  return {
+    id: 0,
+    email,
+    name: 'ZENZE Owner (Dev)',
+    phone: '',
+    role: 'admin',
+    isActive: true,
+    permissions: [...ALL_PERMISSION_KEYS],
+    preferredFashionSection: '',
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export function loadActiveAdminProfileById(adminId: number): UserProfile | null {
+  if (adminId === 0 && isDevAdminBypassAllowed()) {
+    return buildDevEphemeralAdminProfile();
+  }
   const row = db
     .prepare(
       `SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at
@@ -469,10 +616,45 @@ export function getAdminUserFromSessionCookie(req: Request): { token: string; us
   return { token: rawToken, user };
 }
 
+export function issueDevBypassAdminSession(): { token: string; user: UserProfile } | null {
+  if (!isDevAdminBypassAllowed()) return null;
+  const existingRow = db
+    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1`)
+    .get() as { id: number } | undefined;
+
+  let user: UserProfile | null = existingRow ? loadActiveAdminProfileById(existingRow.id) : null;
+
+  if (!user) {
+    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+    const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+    if (envPass && envEmail.includes('@')) {
+      const conflict = db
+        .prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)
+        .get(envEmail);
+      if (!conflict) {
+        const info = db
+          .prepare(
+            `INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, 'ZENZE Owner', '', ?, 'admin', 1)`
+          )
+          .run(envEmail, hashPassword(envPass));
+        user = loadActiveAdminProfileById(Number(info.lastInsertRowid));
+      }
+    }
+  }
+
+  if (!user) {
+    user = buildDevEphemeralAdminProfile();
+  }
+
+  const token = signAuthToken({ id: user.id, email: user.email, role: 'admin' });
+  return { token, user };
+}
+
 export function getAdminSetupState(): {
   hasEnvAdmin: boolean;
   isClaimed: boolean;
   requiresSetup: boolean;
+  devBypassActive: boolean;
 } {
   const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
   const hasEnvAdmin = envPass.length > 0;
@@ -484,5 +666,6 @@ export function getAdminSetupState(): {
     hasEnvAdmin,
     isClaimed,
     requiresSetup: !hasEnvAdmin && !isClaimed,
+    devBypassActive: isDevAdminBypassAllowed(),
   };
 }

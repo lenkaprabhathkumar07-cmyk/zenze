@@ -715,7 +715,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
             return (
               <>
                 <div className="p-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] space-y-2 text-xs">
-                  <div className="font-semibold">Apply Tasks &amp; Games?</div>
+                  <div className="font-semibold">Apply ZENZE Unlock?</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -733,7 +733,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                       }`}
                     >
                       <input type="radio" readOnly checked={!tasksOn} className="accent-[#141413]" />
-                      <span>NO – Disable Tasks &amp; Games</span>
+                      <span>NO – Disable ZENZE Unlock</span>
                     </button>
                     <button
                       type="button"
@@ -749,7 +749,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                       }`}
                     >
                       <input type="radio" readOnly checked={tasksOn} className="accent-[#8C1D2F]" />
-                      <span>YES – Enable Tasks &amp; Games</span>
+                      <span>YES – Enable ZENZE Unlock</span>
                     </button>
                   </div>
                 </div>
@@ -798,7 +798,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                   {tasksOn && (
                     <div>
                       <label className="block text-[10px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium mb-1">
-                        Special Task Price (₹) *
+                        Special Price (₹) *
                       </label>
                       <input
                         type="number"
@@ -927,8 +927,8 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
                 <strong>{draft.department === 'Mens' ? 'Boys / Men' : 'Girls / Women'}</strong> at{' '}
                 <strong>{formatINR(draft.normalPrice || 0)}</strong>
                 {draft.tasksEnabled && draft.taskCompletionPrice
-                  ? ` (Special: ${formatINR(draft.taskCompletionPrice)})`
-                  : ' (Tasks & Games: Disabled)'}
+                  ? ` (Special Price: ${formatINR(draft.taskCompletionPrice)})`
+                  : ' (ZENZE Unlock: NO)'}
                 ?
               </p>
               <div className="flex items-center gap-2">

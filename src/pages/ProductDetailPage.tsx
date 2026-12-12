@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   GitCompareArrows,
   Heart,
+  Lock,
   RotateCw,
   Ruler,
   ShieldCheck,
@@ -15,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
-import { CustomerTaskUnlockPanel, type TaskSessionProgressMeta } from '../components/CustomerTaskUnlockPanel';
+import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -58,7 +59,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setAuthModalOpen,
     recentlyViewedIds,
     recordRecentlyViewed,
-    pricingAddons,
+    refreshStorefront,
     showToast,
   } = useStore();
   const [product, setProduct] = useState<Product | null>(() => products.find((p) => p.slug === slug) || null);
@@ -69,23 +70,12 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [sizeError, setSizeError] = useState<string | null>(null);
   const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [urgentStitching, setUrgentStitching] = useState(false);
-  const [premiumPackaging, setPremiumPackaging] = useState(false);
   const [customizationNotes, setCustomizationNotes] = useState('');
   const [liveBreakdown, setLiveBreakdown] = useState<CustomerPriceBreakdown | null>(null);
   const [showSizeGuide, setShowSizeGuide] = useState(false);
-  const [purchaseOption, setPurchaseOption] = useState<'normal' | 'special'>('normal');
-  const [manualOptionChosen, setManualOptionChosen] = useState(false);
   const [taskUnlocked, setTaskUnlocked] = useState(false);
   const [taskSessionKey, setTaskSessionKey] = useState<string>('');
   const [specialPriceValue, setSpecialPriceValue] = useState<number | null>(null);
-  const [challengeProgress, setChallengeProgress] = useState<TaskSessionProgressMeta>({
-    approvedCount: 0,
-    totalRequired: 6,
-    hasStarted: false,
-  });
-  const [launchChallengeKey, setLaunchChallengeKey] = useState(0);
-  const taskPanelContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeStudioSlot, setActiveStudioSlot] = useState<ProductViewSlot | null>(null);
   const [turntableDeg, setTurntableDeg] = useState(0);
 
@@ -107,27 +97,25 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [recommendBasis, setRecommendBasis] = useState<string>('');
   const recentlyViewedIdsRef = useRef<number[]>(recentlyViewedIds);
   recentlyViewedIdsRef.current = recentlyViewedIds;
+  const prevUnlockedRef = useRef<boolean>(false);
 
   const handleTaskUnlockChange = useCallback(
     (
       unlocked: boolean,
       sessionKey: string,
-      specialPrice?: number | null,
-      progressMeta?: TaskSessionProgressMeta
+      specialPrice?: number | null
     ) => {
       setTaskUnlocked(unlocked);
       setTaskSessionKey(sessionKey);
       if (typeof specialPrice === 'number') {
         setSpecialPriceValue(specialPrice);
       }
-      if (progressMeta) {
-        setChallengeProgress(progressMeta);
-      }
-      if ((unlocked || progressMeta?.hasStarted) && !manualOptionChosen) {
-        setPurchaseOption('special');
+      if (unlocked && !prevUnlockedRef.current) {
+        prevUnlockedRef.current = true;
+        refreshStorefront();
       }
     },
-    [manualOptionChosen]
+    [refreshStorefront]
   );
 
   const loadReviews = useCallback(
@@ -154,13 +142,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
   useEffect(() => {
     setLoading(true);
+    setLiveBreakdown(null);
     setTaskUnlocked(false);
     setTaskSessionKey('');
-    setPurchaseOption('normal');
-    setManualOptionChosen(false);
     setSpecialPriceValue(null);
-    setChallengeProgress({ approvedCount: 0, totalRequired: 6, hasStarted: false });
-    setLaunchChallengeKey(0);
     setActiveStudioSlot(null);
     setTurntableDeg(0);
     setReviewSummary(null);
@@ -169,9 +154,17 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setReviewPhotos([]);
     setReviewTitle('');
     setReviewComment('');
-    apiRequest<{ product: Product }>(`/api/products/${encodeURIComponent(slug)}`)
+    prevUnlockedRef.current = false;
+    apiRequest<{ product: Product }>(`/api/products/${encodeURIComponent(slug)}`, {
+      token: customerToken || undefined,
+    })
       .then((res) => {
         setProduct(res.product);
+        setLiveBreakdown(res.product.priceBreakdown || null);
+        if (res.product.specialPriceUnlocked || res.product.priceBreakdown?.taskSpecialPriceApplied) {
+          setTaskUnlocked(true);
+          prevUnlockedRef.current = true;
+        }
         if (res.product.reviewSummary) {
           setReviewSummary(res.product.reviewSummary);
         }
@@ -212,19 +205,26 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     return product.variants[selectedVariantIdx] || product.variants[0] || null;
   }, [product, selectedVariantIdx]);
 
+  const normalCompareBasePrice = product
+    ? Math.max(
+        Number(product.priceBreakdown?.unitTotal ?? 0),
+        Number(product.priceBreakdown?.originalUnitPrice ?? 0)
+      )
+    : 0;
+
   const hasTasksOffer = Boolean(
     product &&
       product.tasksEnabled &&
       product.taskCompletionPrice != null &&
       product.taskCompletionPrice > 0 &&
-      product.taskCompletionPrice < Number(product.priceBreakdown?.unitTotal ?? 0)
+      product.taskCompletionPrice < normalCompareBasePrice
   );
 
   // Recalculate price breakdown dynamically from backend pricing engine when colour/qty/options/task unlock change
   useEffect(() => {
     if (!product || !activeVariant) return;
     const shouldApplyTaskSession = Boolean(
-      hasTasksOffer && purchaseOption === 'special' && taskUnlocked && taskSessionKey
+      hasTasksOffer && (taskUnlocked || product.specialPriceUnlocked)
     );
     apiRequest<{ items: Array<{ breakdown: CustomerPriceBreakdown }> }>('/api/pricing/preview', {
       method: 'POST',
@@ -236,12 +236,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             variantId: activeVariant.id,
             sizeCode: selectedSize || activeVariant.inventory[0]?.sizeCode || '',
             quantity,
-            urgentStitching,
-            premiumPackaging,
-            taskSessionKey: shouldApplyTaskSession ? taskSessionKey : undefined,
+            urgentStitching: false,
+            premiumPackaging: false,
+            taskSessionKey: shouldApplyTaskSession ? taskSessionKey || undefined : undefined,
           },
         ],
         deliveryMode: 'standard',
+        includeDelivery: false,
       },
     })
       .then((res) => {
@@ -253,11 +254,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     activeVariant,
     selectedSize,
     quantity,
-    urgentStitching,
-    premiumPackaging,
     customerToken,
     hasTasksOffer,
-    purchaseOption,
     taskUnlocked,
     taskSessionKey,
   ]);
@@ -349,9 +347,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const isWishlisted = wishlistIds.includes(product.id);
   const isCompared = compareIds.includes(product.id);
   const isSpecialUnlocked = Boolean(
-    hasTasksOffer && purchaseOption === 'special' && taskUnlocked && breakdown.taskSpecialPriceApplied
+    hasTasksOffer &&
+      (breakdown.taskSpecialPriceApplied || taskUnlocked || product.specialPriceUnlocked)
   );
   const effectiveSpecialUnitPrice = specialPriceValue ?? product.taskCompletionPrice ?? null;
+  const normalUnitTotalDisplay = Math.max(breakdown.unitTotal, breakdown.originalUnitPrice) * quantity;
+  const zenzeUnlockTotalDisplay = isSpecialUnlocked
+    ? breakdown.lineTotal
+    : (Math.round(Number(effectiveSpecialUnitPrice || 0)) + Number(activeVariant?.priceAdjustment || 0)) * quantity;
 
   const handleReviewPhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -440,10 +443,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       sizeCode: selectedSize,
       quantity,
       fabricSelected: product.fabricName,
-      urgentStitching,
-      premiumPackaging,
+      urgentStitching: false,
+      premiumPackaging: false,
       customizationNotes,
-      taskSessionKey: isSpecialUnlocked && taskSessionKey ? taskSessionKey : undefined,
+      taskSessionKey: isSpecialUnlocked ? (taskSessionKey || undefined) : undefined,
     });
     if (goCheckout) navigate('/cart');
   };
@@ -576,127 +579,97 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </a>
             )}
 
-            <div className="flex flex-wrap items-baseline gap-3 pt-1">
-              <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                {formatINR(breakdown.lineTotal)}
-              </span>
-              {breakdown.originalUnitPrice > breakdown.unitTotal && (
-                <span className="text-sm font-mono-tabular text-[#8E8980] line-through">
-                  {formatINR(breakdown.originalUnitPrice * quantity)}
+            {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
+              <div className="grid grid-cols-2 gap-3 pt-2">
+                <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1">
+                  <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
+                    Normal Dress Price
+                  </span>
+                  <div
+                    className={`text-xl sm:text-2xl font-semibold font-mono-tabular ${
+                      isSpecialUnlocked
+                        ? 'line-through text-[#8E8980]'
+                        : 'text-[#141413] dark:text-[#F5F3EE]'
+                    }`}
+                  >
+                    {formatINR(normalUnitTotalDisplay)}
+                  </div>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-xl border space-y-1 transition-colors ${
+                    isSpecialUnlocked
+                      ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
+                      : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
+                  }`}
+                >
+                  <span
+                    className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
+                      isSpecialUnlocked
+                        ? 'text-[#15803D] dark:text-[#86EFAC]'
+                        : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                    }`}
+                  >
+                    ZENZE UNLOCK Price
+                  </span>
+                  <div
+                    className={`text-xl sm:text-2xl font-bold font-mono-tabular ${
+                      isSpecialUnlocked
+                        ? 'text-[#15803D] dark:text-[#86EFAC]'
+                        : 'text-[#6B6862] dark:text-[#A39F97]'
+                    }`}
+                  >
+                    {formatINR(zenzeUnlockTotalDisplay)}
+                  </div>
+                  <div
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                      isSpecialUnlocked
+                        ? 'text-[#15803D] dark:text-[#86EFAC]'
+                        : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                    }`}
+                  >
+                    {isSpecialUnlocked ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Unlocked</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Locked · Complete 6 challenges</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="pt-2 space-y-1">
+                <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
+                  Normal Dress Price
                 </span>
-              )}
-              {isSpecialUnlocked ? (
-                <span className="text-xs font-semibold text-[#15803D] dark:text-[#86EFAC] tabular-nums">
-                  Task Special Price Unlocked
-                </span>
-              ) : breakdown.discountPercentage > 0 ? (
-                <span className="text-xs text-[#16A34A] font-semibold tabular-nums">
-                  {breakdown.discountPercentage}% OFF (Save {formatINR(breakdown.discountAmount * quantity)})
-                </span>
-              ) : null}
-            </div>
-            {breakdown.appliedOfferTitle && (
-              <p className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
-                Active Promotion: {breakdown.appliedOfferTitle}
-              </p>
+                <div className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                  {formatINR(normalUnitTotalDisplay)}
+                </div>
+              </div>
             )}
 
-            {isCustom && (
+            {isCustom && !hasTasksOffer && (
               <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] tabular-nums">
                 Pay <strong className="text-[#8C1D2F] dark:text-[#E06D7E]">{breakdown.advancePercentage}% advance ({formatINR(breakdown.advanceAmount)})</strong> now · Remaining balance {formatINR(breakdown.remainingBalance)} prior to dispatch
               </p>
             )}
           </div>
 
-          {/* Admin-Controlled Pricing Choice & Tasks & Games Panel (strictly hidden when disabled) */}
+          {/* ONE ZENZE UNLOCK Challenge Section directly under the two-price section */}
           {hasTasksOffer && effectiveSpecialUnitPrice != null && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                  Choose Pricing Option
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManualOptionChosen(true);
-                      setPurchaseOption('normal');
-                    }}
-                    className={`p-3.5 text-left border rounded-xl transition-colors cursor-pointer ${
-                      purchaseOption === 'normal'
-                        ? 'border-[#141413] dark:border-[#F5F3EE] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#141413] dark:ring-[#F5F3EE]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] hover:border-[#8C1D2F]/50'
-                    }`}
-                  >
-                    <div className="text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-                      Order Directly
-                    </div>
-                    <div className="font-mono-tabular text-base font-bold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
-                      {formatINR(product.priceBreakdown.unitTotal * quantity)}
-                    </div>
-                    <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                      Normal price · No challenges
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManualOptionChosen(true);
-                      setPurchaseOption('special');
-                    }}
-                    className={`p-3.5 text-left border rounded-xl transition-colors cursor-pointer ${
-                      purchaseOption === 'special'
-                        ? 'border-[#8C1D2F] bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 ring-1 ring-[#8C1D2F]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] hover:border-[#8C1D2F]/60'
-                    }`}
-                  >
-                    <div className="text-[10px] uppercase tracking-[0.14em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      {taskUnlocked ? 'Special Price Unlocked' : 'Special Challenge Price'}
-                    </div>
-                    <div className="font-mono-tabular text-base font-bold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
-                      {formatINR(effectiveSpecialUnitPrice * quantity)}
-                    </div>
-                    <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                      {taskUnlocked
-                        ? 'All 6 challenges verified'
-                        : 'Complete 6 challenges to unlock'}
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              {!taskUnlocked && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManualOptionChosen(true);
-                    setPurchaseOption('special');
-                    setLaunchChallengeKey((k) => k + 1);
-                    window.setTimeout(() => {
-                      taskPanelContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    }, 40);
-                  }}
-                  className="w-full min-h-[46px] py-3 px-5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-xs font-semibold uppercase tracking-[0.16em] transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <span>
-                    {challengeProgress.hasStarted && challengeProgress.totalRequired > 0
-                      ? `Play & Unlock Special Price (${challengeProgress.approvedCount}/${challengeProgress.totalRequired} Done)`
-                      : `Play & Unlock Special Price (${formatINR(effectiveSpecialUnitPrice * quantity)})`}
-                  </span>
-                </button>
-              )}
-
-              <div ref={taskPanelContainerRef} className={purchaseOption === 'special' ? 'block' : 'hidden'}>
-                <CustomerTaskUnlockPanel
-                  slug={product.slug}
-                  productId={product.id}
-                  customerToken={customerToken}
-                  autoLaunchKey={launchChallengeKey}
-                  onUnlockStateChange={handleTaskUnlockChange}
-                />
-              </div>
-            </div>
+            <CustomerTaskUnlockPanel
+              slug={product.slug}
+              productId={product.id}
+              customerToken={customerToken}
+              hidePriceComparison
+              completionMessage="All 6 challenges verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
+              onUnlockStateChange={handleTaskUnlockChange}
+            />
           )}
 
           <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
@@ -898,125 +871,18 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
             </div>
 
-            {pricingAddons.hasPremiumPackaging && (
-              <label className="flex items-center gap-2.5 text-xs text-[#57544F] dark:text-[#B5B0A8] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={premiumPackaging}
-                  onChange={(e) => setPremiumPackaging(e.target.checked)}
-                  className="rounded border-[#E8E4DC] accent-[#8C1D2F]"
+            {isCustom && (
+              <div>
+                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  Preliminary Design Notes (optional — full form sent after advance)
+                </label>
+                <textarea
+                  rows={2}
+                  value={customizationNotes}
+                  onChange={(e) => setCustomizationNotes(e.target.value)}
+                  placeholder="E.g. Boat neck, 3/4th sleeves, extra 1 inch margin..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
                 />
-                <span>Add Luxury Keepsake Garment Box</span>
-              </label>
-            )}
-
-            {isCustom && (
-              <>
-                {pricingAddons.hasUrgentStitching && (
-                  <label className="flex items-center gap-2.5 text-xs text-[#57544F] dark:text-[#B5B0A8] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={urgentStitching}
-                      onChange={(e) => setUrgentStitching(e.target.checked)}
-                      className="rounded border-[#E8E4DC] accent-[#8C1D2F]"
-                    />
-                    <span>Request Priority 5-Day Stitching</span>
-                  </label>
-                )}
-
-                <div>
-                  <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                    Preliminary Design Notes (optional — full form sent after advance)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={customizationNotes}
-                    onChange={(e) => setCustomizationNotes(e.target.value)}
-                    placeholder="E.g. Boat neck, 3/4th sleeves, extra 1 inch margin..."
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
-                  />
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Transparent Customer-Facing Price Breakdown */}
-          <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-2 text-xs">
-            <div className="font-semibold text-[#141413] dark:text-[#F5F3EE] pb-1 border-b border-[#E8E4DC] dark:border-[#27272C]">
-              Transparent Price Breakdown
-            </div>
-            <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-              <span>Garment & Tailored Base ({quantity}x)</span>
-              <span className="font-mono-tabular">{formatINR(breakdown.baseDressPrice * quantity)}</span>
-            </div>
-            {breakdown.fabricPrice > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Fabric Allocation</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.fabricPrice * quantity)}</span>
-              </div>
-            )}
-            {breakdown.stitchingFee > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Stitching Craftsmanship</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.stitchingFee * quantity)}</span>
-              </div>
-            )}
-            {breakdown.embroideryFee > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Embroidery & Handwork</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.embroideryFee * quantity)}</span>
-              </div>
-            )}
-            {breakdown.customizationFee > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Pattern Customization</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.customizationFee * quantity)}</span>
-              </div>
-            )}
-            {breakdown.packagingCharge > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Packaging</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.packagingCharge * quantity)}</span>
-              </div>
-            )}
-            {breakdown.convenienceCharge > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Order Care & Convenience</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.convenienceCharge * quantity)}</span>
-              </div>
-            )}
-            {breakdown.urgentStitchingCharge > 0 && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Priority Stitching</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.urgentStitchingCharge * quantity)}</span>
-              </div>
-            )}
-            {breakdown.customCharges.map((cc) => (
-              <div key={cc.name} className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>{cc.name}</span>
-                <span className="font-mono-tabular">{formatINR(cc.amount * quantity)}</span>
-              </div>
-            ))}
-            {breakdown.discountAmount > 0 && (
-              <div className="flex justify-between text-[#16A34A]">
-                <span>Collection Discount</span>
-                <span className="font-mono-tabular">−{formatINR(breakdown.discountAmount * quantity)}</span>
-              </div>
-            )}
-            {(breakdown.taxRate > 0 || breakdown.taxAmount > 0) && (
-              <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
-                <span>Taxes {breakdown.taxRate > 0 ? `(${breakdown.taxRate}%)` : ''}</span>
-                <span className="font-mono-tabular">{formatINR(breakdown.taxAmount)}</span>
-              </div>
-            )}
-            <div className="flex justify-between gap-2 font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-              <span className="min-w-0">Final Price (Free Delivery · No Extra Charges)</span>
-              <span className="font-mono-tabular shrink-0">{formatINR(breakdown.lineTotal)}</span>
-            </div>
-            {isCustom && (
-              <div className="flex justify-between gap-2 text-[#8C1D2F] dark:text-[#E06D7E] font-medium pt-1">
-                <span className="min-w-0">Advance Due at Checkout ({breakdown.advancePercentage}%)</span>
-                <span className="font-mono-tabular shrink-0">{formatINR(breakdown.advanceAmount)}</span>
               </div>
             )}
           </div>
@@ -1031,7 +897,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg border border-[#141413] dark:border-[#F5F3EE] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] transition-colors disabled:opacity-40 cursor-pointer"
               >
                 <ShoppingBag className="w-4 h-4 shrink-0" />
-                <span>{isOutOfStock ? 'Out of Stock' : isSpecialUnlocked ? 'Add Special Price' : 'Add to Cart'}</span>
+                <span>{isOutOfStock ? 'Out of Stock' : isSpecialUnlocked ? 'Add Unlocked Price' : 'Add to Cart'}</span>
               </button>
               <button
                 type="button"
@@ -1040,12 +906,12 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg bg-[#8C1D2F] text-white hover:bg-[#701625] transition-colors disabled:opacity-40 cursor-pointer text-center"
               >
                 <span>
-                  {isCustom
+                  {hasTasksOffer
                     ? isSpecialUnlocked
-                      ? `GET THIS DRESS AT ${formatINR(breakdown.advanceAmount)} ADV`
-                      : `ORDER AT ${formatINR(breakdown.advanceAmount)} ADV`
-                    : isSpecialUnlocked
-                      ? `GET THIS DRESS AT ${formatINR(breakdown.lineTotal)}`
+                      ? 'BUY AT UNLOCKED PRICE'
+                      : 'ORDER NOW'
+                    : isCustom
+                      ? `ORDER AT ${formatINR(breakdown.advanceAmount)} ADV`
                       : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
                 </span>
               </button>

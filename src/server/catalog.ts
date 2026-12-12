@@ -31,10 +31,76 @@ export function getProductSalesCountsMap(): Map<number, number> {
   return map;
 }
 
+export function getUnlockedProductIdsForCustomerOrSession(params: {
+  userId?: number | null;
+  sessionKey?: string | null;
+}): Set<number> {
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+  const ids = new Set<number>();
+  if (!userId && !cleanKey) return ids;
+
+  if (userId) {
+    const userRows = db
+      .prepare(
+        `SELECT DISTINCT cts.product_id
+         FROM customer_task_sessions cts
+         JOIN products p ON p.id = cts.product_id
+         WHERE cts.user_id = ?
+           AND cts.unlocked_special_price = 1
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(userId) as Array<{ product_id: number }>;
+    for (const r of userRows) ids.add(Number(r.product_id));
+  }
+
+  if (cleanKey) {
+    const sessRows = db
+      .prepare(
+        `SELECT DISTINCT cts.product_id
+         FROM customer_task_sessions cts
+         JOIN products p ON p.id = cts.product_id
+         WHERE cts.session_key = ?
+           AND cts.unlocked_special_price = 1
+           AND (cts.user_id IS NULL OR (? IS NOT NULL AND cts.user_id = ?))
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(cleanKey, userId, userId) as Array<{ product_id: number }>;
+    for (const r of sessRows) ids.add(Number(r.product_id));
+  }
+
+  return ids;
+}
+
+export function isProductUnlockedForCustomerOrSession(params: {
+  productId: number;
+  tasksEnabled: boolean | number;
+  taskCompletionPrice: unknown;
+  userId?: number | null;
+  sessionKey?: string | null;
+}): boolean {
+  if (!Boolean(params.tasksEnabled)) return false;
+  const parsedSpecial =
+    params.taskCompletionPrice !== null && params.taskCompletionPrice !== undefined
+      ? Number(params.taskCompletionPrice)
+      : 0;
+  if (!Number.isFinite(parsedSpecial) || parsedSpecial <= 0) return false;
+  const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+    userId: params.userId,
+    sessionKey: params.sessionKey,
+  });
+  return unlockedIds.has(Number(params.productId));
+}
+
 export function hydrateProduct(
   productRow: Record<string, unknown>,
   includeAdminData: boolean,
-  salesCountsMap?: Map<number, number>
+  salesCountsMap?: Map<number, number>,
+  unlockedProductIds?: Set<number>
 ): Product {
   const id = Number(productRow.id);
   const categoryId = Number(productRow.category_id);
@@ -84,6 +150,15 @@ export function hydrateProduct(
   const advancePercentage = Number(productRow.advance_percentage);
   const firstVariantAdj = variants[0]?.priceAdjustment ?? 0;
 
+  const rawTasksEnabled = Boolean(productRow.tasks_enabled);
+  const rawTaskPriceForCalc = productRow.task_completion_price;
+  const hasValidSpecial =
+    rawTasksEnabled &&
+    rawTaskPriceForCalc !== null &&
+    rawTaskPriceForCalc !== undefined &&
+    Number(rawTaskPriceForCalc) > 0;
+  const isSpecialUnlocked = !includeAdminData && hasValidSpecial && Boolean(unlockedProductIds?.has(id));
+
   const priceBreakdown = calculateCustomerPriceBreakdown({
     productId: id,
     productType,
@@ -92,6 +167,7 @@ export function hydrateProduct(
     variantPriceAdjustment: firstVariantAdj,
     quantity: 1,
     includeDelivery: false,
+    taskUnlockedSpecialPrice: isSpecialUnlocked,
   });
 
   const allCharges = getProductCustomCharges(id);
@@ -220,6 +296,7 @@ export function hydrateProduct(
     generatedViews,
     tasksEnabled,
     taskCompletionPrice,
+    specialPriceUnlocked: isSpecialUnlocked,
     isPublished: Boolean(productRow.is_published),
     isTrending: Boolean(productRow.is_trending),
     isNewArrival: Boolean(productRow.is_new_arrival),

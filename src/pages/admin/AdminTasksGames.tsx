@@ -414,11 +414,11 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     const specialNum = assignSpecialPrice ? Number(assignSpecialPrice) : 0;
     if (assignTasksEnabled) {
       if (!Number.isFinite(specialNum) || specialNum <= 0) {
-        setErrorMsg('Enter a valid Special Challenge Unlock Price (> ₹0) when Tasks & Games are enabled.');
+        setErrorMsg('Enter a valid Special Price (> ₹0) when ZENZE Unlock is enabled.');
         return;
       }
       if (targetProd && specialNum >= targetProd.priceBreakdown.unitTotal) {
-        setErrorMsg('Special Challenge Unlock Price must be lower than the product normal price.');
+        setErrorMsg('Special Price must be lower than the product Normal Price.');
         return;
       }
     }
@@ -437,8 +437,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       });
       setStatusMsg(
         assignTasksEnabled
-          ? 'Enabled Tasks & Games, special challenge price, and linked challenge pool for this product.'
-          : 'Disabled Tasks & Games for this product. Storefront will show normal price only.'
+          ? 'Enabled ZENZE Unlock, Special Price, and challenge pool for this product.'
+          : 'Disabled ZENZE Unlock for this product. Storefront will show Normal Price only.'
       );
       await Promise.all([loadData(), onRefresh()]);
     } catch (err) {
@@ -470,12 +470,12 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       });
       setStatusMsg(
         nextEnabled
-          ? `Enabled Tasks & Games (${formatINR(defaultSpecial)}) for "${prod.name}".`
-          : `Disabled Tasks & Games for "${prod.name}".`
+          ? `Enabled ZENZE Unlock (${formatINR(defaultSpecial)}) for "${prod.name}".`
+          : `Disabled ZENZE Unlock for "${prod.name}".`
       );
       await Promise.all([loadData(), onRefresh()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle Tasks & Games.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle ZENZE Unlock.');
     } finally {
       setQuickToggleId(null);
     }
@@ -504,7 +504,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-2xl font-semibold">ZENZE STYLE CHALLENGE Studio</h2>
+          <h2 className="font-display text-2xl font-semibold">ZENZE UNLOCK Studio</h2>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
             Configure all 9 interactive challenges, generate validated AI variations, and monitor abandonment rates.
           </p>
@@ -1114,7 +1114,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
               </select>
             </div>
             <div>
-              <label className="block font-medium mb-1">Apply Tasks &amp; Games?</label>
+              <label className="block font-medium mb-1">Apply ZENZE Unlock?</label>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -1126,7 +1126,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   }`}
                 >
                   <input type="radio" readOnly checked={!assignTasksEnabled} className="accent-[#141413]" />
-                  <span>NO – Disable</span>
+                  <span>NO</span>
                 </button>
                 <button
                   type="button"
@@ -1138,7 +1138,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   }`}
                 >
                   <input type="radio" readOnly checked={assignTasksEnabled} className="accent-[#8C1D2F]" />
-                  <span>YES – Enable</span>
+                  <span>YES</span>
                 </button>
               </div>
             </div>
@@ -1148,7 +1148,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
             <>
               <div className="max-w-sm text-xs">
                 <label className="block font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
-                  Special Challenge Unlock Price (₹) *
+                  Special Price (₹) *
                 </label>
                 <input
                   type="number"
@@ -1197,7 +1197,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
             </>
           ) : (
             <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs text-[#6B6862] dark:text-[#A39F97]">
-              Tasks &amp; Games are disabled for this product. Customers see only the normal price and order directly with no challenge buttons or discount offers.
+              ZENZE Unlock is disabled for this product. Customers see only the Normal Price and order directly with no challenge buttons.
             </div>
           )}
 
@@ -1207,19 +1207,19 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
             onClick={handleSaveProductAssign}
             className="px-4 py-2.5 rounded-md bg-[#141413] dark:bg-[#8C1D2F] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
           >
-            {saving ? 'Saving...' : 'Save Product Tasks & Games Setting'}
+            {saving ? 'Saving...' : 'Save Product ZENZE Unlock Setting'}
           </button>
 
-          {/* All Products Quick Tasks ON/OFF Matrix */}
+          {/* All Products Quick ZENZE Unlock ON/OFF Matrix */}
           <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <h3 className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  Catalog Tasks &amp; Games Status ({products.filter((p) => p.tasksEnabled).length} ON ·{' '}
-                  {products.filter((p) => !p.tasksEnabled).length} OFF)
+                  Catalog ZENZE Unlock Status ({products.filter((p) => p.tasksEnabled).length} YES ·{' '}
+                  {products.filter((p) => !p.tasksEnabled).length} NO)
                 </h3>
                 <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                  Quickly enable or disable Tasks &amp; Games per product. Changes reflect immediately on storefront.
+                  Quickly toggle Apply ZENZE Unlock (YES / NO) per product. Changes reflect immediately on storefront.
                 </p>
               </div>
               <input
@@ -1253,7 +1253,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                         <div className="text-[11px] text-[#6B6862] font-mono-tabular">
                           {p.parentSection} · Normal {formatINR(p.priceBreakdown.unitTotal)}
                           {p.tasksEnabled && p.taskCompletionPrice
-                            ? ` · Challenge Unlock ${formatINR(p.taskCompletionPrice)}`
+                            ? ` · Special Price ${formatINR(p.taskCompletionPrice)}`
                             : ''}
                         </div>
                       </div>
@@ -1275,7 +1275,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                               : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
                           }`}
                         >
-                          {busy ? 'Saving...' : p.tasksEnabled ? 'Tasks ON' : 'Tasks OFF'}
+                          {busy ? 'Saving...' : p.tasksEnabled ? 'YES' : 'NO'}
                         </button>
                       </div>
                     </div>

@@ -734,9 +734,48 @@ export function buildCustomerTaskSessionResponse(params: {
     }
   }
 
-  const subRows = db
+  const subRowsBefore = db
     .prepare(`SELECT * FROM customer_task_submissions WHERE session_key = ? AND product_id = ?`)
     .all(cleanKey, productId) as Array<Record<string, unknown>>;
+  const subByTaskIdBefore = new Map(subRowsBefore.map((s) => [Number(s.task_id), s]));
+
+  // Heal existing incomplete sessions that previously drew a non-deterministic slot (e.g. social_share)
+  if (!Boolean(sessionRow.unlocked_special_price) && orderedTaskIds.length > 0) {
+    const usedCoreTypes = new Set(
+      orderedTaskIds
+        .map((id) => activeMap.get(id))
+        .filter((t): t is TaskGameRecord => Boolean(t))
+        .map((t) => normalizeCoreChallengeType(t.taskType))
+    );
+    const deterministicPool = activeTasks.filter((t) => t.verificationMode === 'deterministic');
+    let changedSlots = false;
+    orderedTaskIds = orderedTaskIds.map((taskId) => {
+      const curr = activeMap.get(taskId);
+      if (!curr || curr.verificationMode === 'deterministic') return taskId;
+      const prevSubStatus = String(subByTaskIdBefore.get(taskId)?.status || 'Not Started');
+      if (prevSubStatus === 'Approved' || prevSubStatus === 'Admin Review') return taskId;
+      const replacement = deterministicPool.find(
+        (cand) => !orderedTaskIds.includes(cand.id) && !usedCoreTypes.has(normalizeCoreChallengeType(cand.taskType))
+      );
+      if (!replacement) return taskId;
+      usedCoreTypes.delete(normalizeCoreChallengeType(curr.taskType));
+      usedCoreTypes.add(normalizeCoreChallengeType(replacement.taskType));
+      changedSlots = true;
+      return replacement.id;
+    });
+    if (changedSlots) {
+      db.prepare(
+        `UPDATE customer_task_sessions SET assigned_task_ids_json = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(JSON.stringify(orderedTaskIds), Number(sessionRow.id));
+    }
+  }
+
+  const subRows = changedOrSameSubs();
+  function changedOrSameSubs() {
+    return db
+      .prepare(`SELECT * FROM customer_task_submissions WHERE session_key = ? AND product_id = ?`)
+      .all(cleanKey, productId) as Array<Record<string, unknown>>;
+  }
   const subByTaskId = new Map(subRows.map((s) => [Number(s.task_id), s]));
 
   const items: CustomerProductTaskItem[] = [];
@@ -2596,8 +2635,8 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(403).json({
         error:
           ctx.targetType === 'tailor_design'
-            ? 'Tasks & Games is disabled for this tailor design.'
-            : 'Tasks & Games is disabled for this product.',
+            ? 'ZENZE UNLOCK is disabled for this tailor design.'
+            : 'ZENZE UNLOCK is disabled for this product.',
       });
       return;
     }
@@ -2637,8 +2676,8 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(403).json({
         error:
           ctx.targetType === 'tailor_design'
-            ? 'Tasks & Games is disabled for this tailor design.'
-            : 'Tasks & Games is disabled for this product.',
+            ? 'ZENZE UNLOCK is disabled for this tailor design.'
+            : 'ZENZE UNLOCK is disabled for this product.',
       });
       return;
     }
@@ -3177,8 +3216,8 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(403).json({
         error:
           ctx.targetType === 'tailor_design'
-            ? 'Tasks & Games is disabled for this tailor design.'
-            : 'Tasks & Games is disabled for this product.',
+            ? 'ZENZE UNLOCK is disabled for this tailor design.'
+            : 'ZENZE UNLOCK is disabled for this product.',
       });
       return;
     }

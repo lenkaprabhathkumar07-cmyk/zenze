@@ -23,10 +23,25 @@ export function ProductCard({ product }: { product: Product }) {
     baseDisplayPrice,
     (product.priceBreakdown.originalUnitPrice ?? product.priceBreakdown.unitTotal) + variantDelta
   );
-  const discountPercentage =
-    originalDisplayPrice > baseDisplayPrice
-      ? Math.max(1, Math.round(((originalDisplayPrice - baseDisplayPrice) / originalDisplayPrice) * 100))
-      : product.priceBreakdown.discountPercentage || 0;
+  const isTaskSpecialApplied = Boolean(
+    product.priceBreakdown.taskSpecialPriceApplied || product.specialPriceUnlocked
+  );
+  const rawSpecialBase =
+    product.taskCompletionPrice != null ? Math.round(Number(product.taskCompletionPrice)) : 0;
+  const specialDisplayPrice =
+    rawSpecialBase > 0
+      ? Math.max(0, rawSpecialBase + (activeVariant?.priceAdjustment ?? 0))
+      : null;
+  const normalDisplayPrice = Math.max(
+    baseDisplayPrice,
+    originalDisplayPrice
+  );
+  const hasTasksPriceOption = Boolean(
+    product.tasksEnabled &&
+      specialDisplayPrice !== null &&
+      specialDisplayPrice > 0 &&
+      specialDisplayPrice < normalDisplayPrice
+  );
 
   const availableSizes = Array.from(
     new Set(
@@ -56,9 +71,9 @@ export function ProductCard({ product }: { product: Product }) {
           />
         </button>
 
-        {discountPercentage > 0 && (
-          <span className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 px-2 py-0.5 rounded bg-[#8C1D2F] text-white text-[10px] sm:text-[11px] font-semibold tracking-wide font-mono-tabular">
-            {discountPercentage}% OFF
+        {isTaskSpecialApplied && (
+          <span className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 px-2 py-0.5 rounded bg-[#166534] text-white text-[10px] sm:text-[11px] font-semibold tracking-wide">
+            ZENZE UNLOCKED
           </span>
         )}
 
@@ -153,33 +168,59 @@ export function ProductCard({ product }: { product: Product }) {
         </div>
 
         <div className="space-y-2 pt-1.5 min-w-0">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-            <div className="flex items-baseline gap-1.5 min-w-0">
-              <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                {formatINR(baseDisplayPrice)}
-              </span>
-              {originalDisplayPrice > baseDisplayPrice && (
-                <span className="text-[11px] sm:text-xs font-mono-tabular text-[#8E8980] line-through">
-                  {formatINR(originalDisplayPrice)}
+          {hasTasksPriceOption && specialDisplayPrice !== null ? (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <div className="min-w-0">
+                <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] truncate">
+                  Normal Dress Price
+                </span>
+                <span
+                  className={`text-sm font-semibold font-mono-tabular ${
+                    isTaskSpecialApplied
+                      ? 'line-through text-[#8E8980]'
+                      : 'text-[#141413] dark:text-[#F5F3EE]'
+                  }`}
+                >
+                  {formatINR(normalDisplayPrice)}
+                </span>
+              </div>
+              <div className="min-w-0 text-right">
+                <span
+                  className={`block text-[10px] uppercase tracking-wider font-semibold truncate ${
+                    isTaskSpecialApplied
+                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                      : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                  }`}
+                >
+                  ZENZE UNLOCK
+                </span>
+                <span
+                  className={`text-sm font-bold font-mono-tabular ${
+                    isTaskSpecialApplied
+                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                      : 'text-[#6B6862] dark:text-[#A39F97]'
+                  }`}
+                >
+                  {formatINR(specialDisplayPrice)} {isTaskSpecialApplied ? '· Unlocked' : '· Locked'}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <div className="min-w-0">
+                <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                  Normal Dress Price
+                </span>
+                <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                  {formatINR(normalDisplayPrice)}
+                </span>
+              </div>
+              {product.productType === 'custom_stitching' && (
+                <span className="text-[11px] sm:text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium tabular-nums">
+                  {product.advancePercentage}% Adv ({formatINR(Math.round((normalDisplayPrice * product.advancePercentage) / 100))})
                 </span>
               )}
             </div>
-            {product.productType === 'custom_stitching' ? (
-              <span className="text-[11px] sm:text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium tabular-nums">
-                {product.advancePercentage}% Adv ({formatINR(Math.round((baseDisplayPrice * product.advancePercentage) / 100))})
-              </span>
-            ) : (
-              discountPercentage > 0 && (
-                <span className="text-[11px] sm:text-xs text-[#16A34A] font-medium tabular-nums shrink-0">
-                  Save {discountPercentage}%
-                </span>
-              )
-            )}
-          </div>
-          {product.priceBreakdown.appliedOfferTitle && (
-            <p className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] truncate">
-              Offer: {product.priceBreakdown.appliedOfferTitle}
-            </p>
           )}
           <div className="flex items-center gap-2">
             <button

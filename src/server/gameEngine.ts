@@ -1429,18 +1429,26 @@ export function selectSixFromNineTasks(params: {
   for (const r of recentRows) recentCoreTypes.add(r.core_type);
 
   const availableTypes = Array.from(byCoreType.keys());
-  const freshTypes = fisherYatesShuffle(availableTypes.filter((t) => !recentCoreTypes.has(t)));
-  const seenTypes = fisherYatesShuffle(availableTypes.filter((t) => recentCoreTypes.has(t)));
+  const deterministicTypes = availableTypes.filter((cType) =>
+    (byCoreType.get(cType) || []).some((t) => t.verificationMode === 'deterministic')
+  );
+  const nonDeterministicTypes = availableTypes.filter((cType) => !deterministicTypes.includes(cType));
+
+  const freshDeterministic = fisherYatesShuffle(deterministicTypes.filter((t) => !recentCoreTypes.has(t)));
+  const seenDeterministic = fisherYatesShuffle(deterministicTypes.filter((t) => recentCoreTypes.has(t)));
+  const fallbackOther = fisherYatesShuffle(nonDeterministicTypes);
 
   const targetCount = Math.min(6, availableTypes.length);
-  const chosenTypes = [...freshTypes, ...seenTypes].slice(0, targetCount);
+  const chosenTypes = [...freshDeterministic, ...seenDeterministic, ...fallbackOther].slice(0, targetCount);
   const finalShuffledTypes = fisherYatesShuffle(chosenTypes);
 
   const selectedIds: number[] = [];
   for (const cType of finalShuffledTypes) {
     const candidates = byCoreType.get(cType) || [];
-    if (candidates.length > 0) {
-      const pick = candidates[crypto.randomInt(0, candidates.length)];
+    const deterministicCandidates = candidates.filter((t) => t.verificationMode === 'deterministic');
+    const pool = deterministicCandidates.length > 0 ? deterministicCandidates : candidates;
+    if (pool.length > 0) {
+      const pick = pool[crypto.randomInt(0, pool.length)];
       selectedIds.push(pick.id);
     }
   }

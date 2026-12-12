@@ -15,7 +15,7 @@ export function MobileBottomNav() {
     pathOnly === '/new-arrivals' ||
     (pathOnly === '/shop' &&
       (params.get('sort') === 'newest' || params.get('offerSection') === 'new_arrivals'));
-  const isGames = pathOnly === '/games-tasks';
+  const isGames = pathOnly === '/zenze-unlock' || pathOnly === '/games-tasks';
   const isBag = pathOnly === '/cart' || pathOnly === '/checkout';
   const isAccount =
     pathOnly === '/account' || pathOnly === '/orders' || pathOnly === '/wishlist';
@@ -23,7 +23,7 @@ export function MobileBottomNav() {
   const navItems = [
     { key: 'explore', label: t.bottomExplore, icon: Compass, to: '/explore', active: isExplore },
     { key: 'new-in', label: t.bottomNewIn, icon: Sparkles, to: '/new-in', active: isNewIn },
-    { key: 'games', label: 'Games', icon: Award, to: '/games-tasks', active: isGames },
+    { key: 'games', label: 'ZENZE Unlock', icon: Award, to: '/zenze-unlock', active: isGames },
     { key: 'bag', label: t.bottomBag, icon: ShoppingBag, to: '/cart', active: isBag, badge: cartCount },
     { key: 'account', label: t.bottomMyAccount, icon: UserCircle, to: '/account', active: isAccount },
   ];
@@ -69,7 +69,7 @@ export function MobileBottomNav() {
                   </span>
                 )}
               </div>
-              <span className="text-[11px] leading-none tracking-tight whitespace-nowrap truncate max-w-full px-1">
+              <span className="text-[10px] sm:text-[11px] leading-none tracking-tight whitespace-nowrap truncate max-w-full px-0.5">
                 {item.label}
               </span>
             </button>
