@@ -2133,19 +2133,22 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
-                              <span className="inline-flex items-center gap-1.5">
-                                {item.color_hex && (
-                                  <span
-                                    className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                                    style={{ backgroundColor: item.color_hex }}
-                                  />
-                                )}
-                                <span>
-                                  Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
-                                  {item.color_hex ? ` (${item.color_hex})` : ''}
+                              {item.color_name && item.color_name.trim() !== '' && (
+                                <span className="inline-flex items-center gap-1.5">
+                                  {item.color_hex && (
+                                    <span
+                                      className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                      style={{ backgroundColor: item.color_hex }}
+                                    />
+                                  )}
+                                  <span>
+                                    Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
+                                    {item.color_hex ? ` (${item.color_hex})` : ''}
+                                  </span>
+                                  <span>·</span>
                                 </span>
-                              </span>
-                              <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
+                              )}
+                              <span>Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
                               <span>· Qty: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{item.quantity}</strong></span>
                             </div>
                             {order.order_status === 'Delivered' && elig?.deliveredAt && (

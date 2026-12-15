@@ -350,17 +350,22 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                               {item.product_name}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                              {item.color_hex && (
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                                  style={{ backgroundColor: item.color_hex }}
-                                />
+                              {item.color_name && item.color_name.trim() !== '' && (
+                                <>
+                                  {item.color_hex && (
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                      style={{ backgroundColor: item.color_hex }}
+                                    />
+                                  )}
+                                  <span>
+                                    {item.color_name}
+                                    {item.color_hex ? ` (${item.color_hex})` : ''}
+                                  </span>
+                                  <span>·</span>
+                                </>
                               )}
-                              <span>
-                                {item.color_name}
-                                {item.color_hex ? ` (${item.color_hex})` : ''}
-                              </span>
-                              <span>· Size {item.size_code}</span>
+                              <span>Size {item.size_code}</span>
                               <span>· Qty {item.quantity}</span>
                               <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
                                 · {formatINR(item.unit_price * item.quantity)}

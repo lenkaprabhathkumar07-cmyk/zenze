@@ -139,11 +139,12 @@ export function ProductCard({ product }: { product: Product }) {
             </div>
           )}
 
-          {/* Interactive colour swatches (only configured colours, out-of-stock swatches disabled) */}
-          {product.variants.length > 0 && (
+          {/* Interactive colour swatches (shown only when colours are configured) */}
+          {(product.variants.length > 1 || product.variants.some((v) => v.colorName.trim() !== '')) && (
             <div className="flex items-center flex-wrap gap-2.5 pt-0.5">
               {product.variants.map((variant, idx) => {
                 const avail = isVariantAvailable(variant);
+                const label = variant.colorName.trim() || `Style ${idx + 1}`;
                 return (
                 <button
                   key={variant.id}
@@ -152,8 +153,8 @@ export function ProductCard({ product }: { product: Product }) {
                   onClick={() => {
                     if (avail) setSelectedVariantIdx(idx);
                   }}
-                  title={avail ? variant.colorName : `${variant.colorName} (Out of Stock)`}
-                  aria-label={avail ? `Select ${variant.colorName}` : `${variant.colorName} Out of Stock`}
+                  title={avail ? label : `${label} (Out of Stock)`}
+                  aria-label={avail ? `Select ${label}` : `${label} Out of Stock`}
                   className={`relative w-4 h-4 rounded-full transition-transform border before:content-[''] before:absolute before:-inset-1 ${
                     !avail
                       ? 'opacity-35 cursor-not-allowed border-[#DC2626]/60'
@@ -166,7 +167,7 @@ export function ProductCard({ product }: { product: Product }) {
                 );
               })}
               <span className="text-xs text-[#6B6862] dark:text-[#A39F97] ml-0.5 truncate max-w-full">
-                {activeVariant?.colorName}
+                {activeVariant?.colorName?.trim() || `Style ${selectedVariantIdx + 1}`}
                 {!activeVariantAvailable && ' · Out of Stock'}
               </span>
             </div>
@@ -198,7 +199,7 @@ export function ProductCard({ product }: { product: Product }) {
             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
                 <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] truncate">
-                  Normal Dress Price
+                  Total Price
                 </span>
                 <span
                   className={`text-sm font-semibold font-mono-tabular ${
@@ -235,17 +236,15 @@ export function ProductCard({ product }: { product: Product }) {
             <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
                 <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                  Normal Dress Price
+                  Total Price
                 </span>
                 <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
                   {formatINR(normalDisplayPrice)}
                 </span>
               </div>
-              {product.productType === 'custom_stitching' && (
-                <span className="text-[11px] sm:text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium tabular-nums">
-                  {product.advancePercentage}% Adv ({formatINR(Math.round((normalDisplayPrice * product.advancePercentage) / 100))})
-                </span>
-              )}
+              <span className="text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
+                Cash on Delivery Available
+              </span>
             </div>
           )}
           <div className="flex items-center gap-2">

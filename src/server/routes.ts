@@ -23,12 +23,14 @@ import {
   setAdminSessionCookie,
   setCustomerSessionCookie,
   signAuthToken,
-  signPasswordResetToken,
   verifyMeasurementToken,
   verifyPassword,
-  verifyPasswordResetToken,
   type AuthenticatedRequest,
 } from './auth.ts';
+import {
+  normalizePhoneNumber,
+  type NormalizedPhone,
+} from './smsOtp.ts';
 import {
   getProductSalesCountsMap,
   getUnlockedProductIdsForCustomerOrSession,
@@ -104,12 +106,7 @@ import {
   updateStitchingTask,
   updateSupportTicket,
 } from './rbac.ts';
-import {
-  createGatewayOrder,
-  getRazorpayConfig,
-  verifyRazorpaySignature,
-  verifyWebhookSignature,
-} from './payments.ts';
+import { getCodPaymentConfig } from './payments.ts';
 import {
   buildManualWhatsAppUrl,
   dispatchCustomMeasurementWhatsApp,
@@ -250,13 +247,7 @@ function sanitizeVariantPayload(raw: Record<string, unknown>, isCreate: boolean)
   images?: string[];
   inventory?: Array<{ sizeCode: string; stockQty: number; sku: string }>;
 } {
-  const colorName = raw.colorName !== undefined ? String(raw.colorName).trim() : undefined;
-  if (isCreate && !colorName) {
-    return { error: 'Each product colour must have a colour name.' };
-  }
-  if (colorName !== undefined && !colorName) {
-    return { error: 'Colour name cannot be empty.' };
-  }
+  const colorName = raw.colorName !== undefined ? String(raw.colorName).trim() : isCreate ? '' : undefined;
 
   let colorHex: string | undefined;
   if (raw.colorHex !== undefined || isCreate) {
@@ -371,7 +362,7 @@ function ensureCustomerPreferences(userId: number, fullName: string, phone: stri
     ).run(userId, fullName, phone, phone, code);
     return {
       preferredLanguage: 'en',
-      preferredPaymentMethod: 'upi',
+      preferredPaymentMethod: 'cod',
       notifyOrderUpdates: true,
       notifyPromotions: true,
       referralCode: code,
@@ -385,13 +376,10 @@ function ensureCustomerPreferences(userId: number, fullName: string, phone: stri
   }
 
   const lang = String(row.preferred_language || 'en');
-  const pay = String(row.preferred_payment_method || 'upi');
 
   return {
     preferredLanguage: (['en', 'te', 'hi'].includes(lang) ? lang : 'en') as LanguageCode,
-    preferredPaymentMethod: (['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(pay)
-      ? pay
-      : 'upi') as PreferredPaymentMethod,
+    preferredPaymentMethod: 'cod',
     notifyOrderUpdates: row.notify_order_updates === undefined ? true : Boolean(row.notify_order_updates),
     notifyPromotions: row.notify_promotions === undefined ? true : Boolean(row.notify_promotions),
     referralCode,
@@ -508,64 +496,6 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 }
 
 export function registerApiRoutes(app: Express): void {
-  // Raw body capture for Razorpay Webhook verification
-  app.post(
-    '/api/webhooks/razorpay',
-    express.raw({ type: 'application/json' }),
-    async (req: Request, res: Response) => {
-      const signature = String(req.headers['x-razorpay-signature'] || '');
-      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body);
-      if (!verifyWebhookSignature(raw, signature)) {
-        res.status(400).json({ error: 'Invalid webhook signature' });
-        return;
-      }
-      try {
-        const event = JSON.parse(raw) as {
-          event?: string;
-          payload?: { payment?: { entity?: { order_id?: string; id?: string; method?: string } } };
-        };
-        if (event.event === 'payment.captured') {
-          const entity = event.payload?.payment?.entity;
-          if (entity?.order_id && entity?.id) {
-            db.prepare(
-              `UPDATE payments SET status = 'verified', gateway_payment_id = ?, verified_at = datetime('now') WHERE gateway_order_id = ?`
-            ).run(entity.id, entity.order_id);
-            const payRow = db
-              .prepare(`SELECT order_id, amount, payment_stage FROM payments WHERE gateway_order_id = ?`)
-              .get(entity.order_id) as { order_id: number; amount: number; payment_stage: string } | undefined;
-            if (payRow) {
-              await sendAdminOrderEmailNotification({
-                orderId: Number(payRow.order_id),
-                eventType: 'payment_update',
-                eventContext: `Razorpay webhook captured payment ${entity.id} (INR ${Number(payRow.amount)}, stage: ${payRow.payment_stage}).`,
-              });
-            }
-          }
-        } else if (event.event === 'payment.failed') {
-          const entity = event.payload?.payment?.entity;
-          if (entity?.order_id) {
-            db.prepare(
-              `UPDATE payments SET status = 'failed' WHERE gateway_order_id = ? AND status = 'created'`
-            ).run(entity.order_id);
-            const payRow = db
-              .prepare(`SELECT order_id, amount, payment_stage FROM payments WHERE gateway_order_id = ?`)
-              .get(entity.order_id) as { order_id: number; amount: number; payment_stage: string } | undefined;
-            if (payRow) {
-              await sendAdminOrderEmailNotification({
-                orderId: Number(payRow.order_id),
-                eventType: 'payment_update',
-                eventContext: `Razorpay webhook reported payment failure for gateway order ${entity.order_id} (INR ${Number(payRow.amount)}).`,
-              });
-            }
-          }
-        }
-        res.json({ received: true });
-      } catch {
-        res.status(400).json({ error: 'Malformed webhook payload' });
-      }
-    }
-  );
-
   app.use(express.json({ limit: '20mb' }));
   app.use('/uploads', express.static(UPLOAD_ROOT));
 
@@ -609,7 +539,7 @@ export function registerApiRoutes(app: Express): void {
       sessionKey: taskSessionKey,
     });
     const products = prodRows.map((r) => hydrateProduct(r, false, salesMap, unlockedProductIds));
-    const razorpay = getRazorpayConfig();
+    const paymentGateway = getCodPaymentConfig();
     const { sections: offerSections, activeOffers, promoBanners } = buildDynamicHomepageSections(products);
     const homepageBanners = getLiveBannersForStorefront();
     const activeCoupons = getLiveCouponsForStorefront();
@@ -646,10 +576,7 @@ export function registerApiRoutes(app: Express): void {
       tailorDesigns,
       taxConfig,
       pricingAddons,
-      paymentGateway: {
-        mode: razorpay.mode,
-        keyId: razorpay.keyId,
-      },
+      paymentGateway,
     });
   });
 
@@ -1097,8 +1024,9 @@ export function registerApiRoutes(app: Express): void {
       deliveryTotal,
       taxTotal,
       grandTotal,
-      dueNow,
-      remainingBalance,
+      dueNow: 0,
+      remainingBalance: grandTotal,
+      paymentMethod: 'COD',
     });
   });
 
@@ -1142,42 +1070,129 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // ==================== AUTHENTICATION ====================
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  function findCustomerByNormalizedPhone(norm: NormalizedPhone): Record<string, unknown> | undefined {
+    if (!norm.valid) return undefined;
+    const direct = db
+      .prepare(`SELECT * FROM users WHERE role = 'customer' AND phone_normalized = ? LIMIT 1`)
+      .get(norm.e164) as Record<string, unknown> | undefined;
+    if (direct) return direct;
+
+    // Fallback scan for legacy customer accounts that stored non-E.164 formatting
+    const candidates = db
+      .prepare(`SELECT * FROM users WHERE role = 'customer' AND phone != ''`)
+      .all() as Array<Record<string, unknown>>;
+    for (const row of candidates) {
+      const candidateNorm = normalizePhoneNumber(String(row.phone || ''));
+      if (candidateNorm.valid && candidateNorm.e164 === norm.e164) {
+        db.prepare(
+          `UPDATE users SET phone_normalized = ? WHERE id = ? AND (phone_normalized IS NULL OR phone_normalized = '')`
+        ).run(norm.e164, Number(row.id));
+        return row;
+      }
+    }
+    return undefined;
+  }
+
+  function isStrongCustomerPassword(password: string): boolean {
+    return password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
+  }
+
   app.post('/api/auth/register', (req: Request, res: Response) => {
-    const { email, password, name, phone, referralCode: inviteReferralCode, visitorKey } = req.body as {
-      email?: string;
-      password?: string;
+    const {
+      fullName,
+      name,
+      phone,
+      email,
+      password,
+      confirmPassword,
+      referralCode: inviteReferralCode,
+      visitorKey,
+    } = req.body as {
+      fullName?: string;
       name?: string;
       phone?: string;
+      email?: string;
+      password?: string;
+      confirmPassword?: string;
       referralCode?: string;
       visitorKey?: string;
     };
+
+    const cleanName = String(fullName ?? name ?? '').trim();
+    const norm = normalizePhoneNumber(String(phone || ''));
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanName = String(name || '').trim();
-    const cleanPhone = String(phone || '').trim();
     const rawPass = String(password || '');
+    const rawConfirm = String(confirmPassword || '');
 
-    if (!cleanEmail || !cleanEmail.includes('@') || !cleanName || rawPass.length < 6) {
-      res.status(400).json({ error: 'Valid name, email, and password (min 6 characters) are required.' });
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 80) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
+    if (!norm.valid) {
+      res.status(400).json({ error: 'Please enter a valid mobile phone number.' });
+      return;
+    }
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!isStrongCustomerPassword(rawPass)) {
+      res.status(400).json({
+        error: 'Password must be at least 8 characters and include both letters and numbers.',
+      });
+      return;
+    }
+    if (rawPass !== rawConfirm) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
       return;
     }
 
-    const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
-    if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
-      return;
+    const passwordHash = hashPassword(rawPass);
+    let userId = 0;
+    let referralCode = '';
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingEmail = db
+        .prepare(`SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1`)
+        .get(cleanEmail) as { id: number } | undefined;
+      if (existingEmail) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'An account with this email address already exists. Please login.' });
+        return;
+      }
+
+      if (findCustomerByNormalizedPhone(norm)) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'An account with this phone number already exists. Please login.' });
+        return;
+      }
+
+      // Role is strictly hardcoded to 'customer'
+      const info = db
+        .prepare(
+          `INSERT INTO users (email, name, phone, phone_normalized, password_hash, role, is_active, email_verified)
+           VALUES (?, ?, ?, ?, ?, 'customer', 1, 1)`
+        )
+        .run(cleanEmail, cleanName, norm.e164, norm.e164, passwordHash);
+      userId = Number(info.lastInsertRowid);
+
+      referralCode = generateCustomerReferralCode(userId);
+      db.prepare(
+        `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
+      ).run(userId, cleanName, norm.e164, norm.e164, referralCode);
+
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
     }
-
-    const hash = hashPassword(rawPass);
-    // Role is strictly hardcoded to 'customer' for public registration
-    const info = db
-      .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, ?, ?, ?, 'customer')`)
-      .run(cleanEmail, cleanName, cleanPhone, hash);
-    const userId = Number(info.lastInsertRowid);
-
-    const referralCode = generateCustomerReferralCode(userId);
-    db.prepare(
-      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, cleanName, cleanPhone, cleanPhone, referralCode);
 
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
@@ -1203,7 +1218,7 @@ export function registerApiRoutes(app: Express): void {
           referralCode: cleanInvite,
           newUserId: userId,
           newUserEmail: cleanEmail,
-          newUserPhone: cleanPhone,
+          newUserPhone: norm.e164,
           ipHash,
           uaHash,
         });
@@ -1218,13 +1233,13 @@ export function registerApiRoutes(app: Express): void {
         id: userId,
         email: cleanEmail,
         name: cleanName,
-        phone: cleanPhone,
+        phone: norm.e164,
         role: 'customer',
         preferredFashionSection: '',
       },
       preferences: {
         preferredLanguage: 'en',
-        preferredPaymentMethod: 'upi',
+        preferredPaymentMethod: 'cod',
         notifyOrderUpdates: true,
         notifyPromotions: true,
         referralCode,
@@ -1233,20 +1248,50 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
-    const { email, password, visitorKey } = req.body as { email?: string; password?: string; visitorKey?: string };
-    const cleanEmail = String(email || '').trim().toLowerCase();
+    const { identifier, email, phone, password, visitorKey } = req.body as {
+      identifier?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      visitorKey?: string;
+    };
+    const rawIdentifier = String(identifier ?? email ?? phone ?? '').trim();
     const rawPass = String(password || '');
 
-    const userRow = db
-      .prepare(`SELECT * FROM users WHERE email = ? AND role = 'customer'`)
-      .get(cleanEmail) as Record<string, unknown> | undefined;
+    if (!rawIdentifier || !rawPass) {
+      res.status(400).json({ error: 'Enter your registered phone number or email and password.' });
+      return;
+    }
+
+    let userRow: Record<string, unknown> | undefined;
+    if (rawIdentifier.includes('@')) {
+      const cleanEmail = rawIdentifier.toLowerCase();
+      if (EMAIL_REGEX.test(cleanEmail)) {
+        userRow = db
+          .prepare(`SELECT * FROM users WHERE LOWER(email) = ? AND role = 'customer' LIMIT 1`)
+          .get(cleanEmail) as Record<string, unknown> | undefined;
+      }
+    } else {
+      const norm = normalizePhoneNumber(rawIdentifier);
+      if (norm.valid) {
+        userRow = findCustomerByNormalizedPhone(norm);
+      }
+    }
 
     if (!userRow || !verifyPassword(rawPass, String(userRow.password_hash))) {
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(401).json({ error: 'Invalid phone number/email or password.' });
+      return;
+    }
+
+    if (!userRow.is_active) {
+      res.status(403).json({ error: 'Your customer account is inactive.' });
       return;
     }
 
     const userId = Number(userRow.id);
+    const cleanEmail = String(userRow.email || '').trim().toLowerCase();
+    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(userId);
+
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
       bindGuestTaskSessionToUser(incomingTaskKey, userId);
@@ -1263,7 +1308,7 @@ export function registerApiRoutes(app: Express): void {
         id: userId,
         email: cleanEmail,
         name: String(userRow.name),
-        phone: String(userRow.phone),
+        phone: String(userRow.phone || ''),
         role: 'customer',
         preferredFashionSection: prefSec,
       },
@@ -1293,95 +1338,6 @@ export function registerApiRoutes(app: Express): void {
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     res.json({ user: req.user });
-  });
-
-  app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
-    const { email, phone } = req.body as { email?: string; phone?: string };
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const rawPhoneDigits = String(phone || '').replace(/\D/g, '');
-    if (!cleanEmail || !cleanEmail.includes('@') || rawPhoneDigits.length < 6) {
-      res.status(400).json({ error: 'Enter your registered email address and mobile number.' });
-      return;
-    }
-
-    const userRow = db
-      .prepare(
-        `SELECT id, email, name, phone, password_hash, is_active FROM users WHERE email = ? AND role = 'customer'`
-      )
-      .get(cleanEmail) as
-      | {
-          id: number;
-          email: string;
-          name: string;
-          phone: string;
-          password_hash: string;
-          is_active: number;
-        }
-      | undefined;
-
-    if (!userRow || !userRow.is_active) {
-      res.status(404).json({ error: 'No matching customer account was found for that email and mobile number.' });
-      return;
-    }
-
-    const storedDigits = String(userRow.phone || '').replace(/\D/g, '');
-    const phoneMatches =
-      storedDigits.length >= 6 &&
-      (storedDigits === rawPhoneDigits ||
-        (storedDigits.length >= 10 &&
-          rawPhoneDigits.length >= 10 &&
-          storedDigits.slice(-10) === rawPhoneDigits.slice(-10)));
-
-    if (!phoneMatches) {
-      res.status(400).json({ error: 'Email and registered mobile number do not match our records.' });
-      return;
-    }
-
-    const fingerprint = String(userRow.password_hash).slice(0, 16);
-    const resetToken = signPasswordResetToken(userRow.id, userRow.email, fingerprint);
-    res.json({
-      verified: true,
-      resetToken,
-      accountName: userRow.name,
-      email: userRow.email,
-    });
-  });
-
-  app.post('/api/auth/reset-password', (req: Request, res: Response) => {
-    const { resetToken, newPassword } = req.body as { resetToken?: string; newPassword?: string };
-    const rawNew = String(newPassword || '');
-    if (!resetToken || rawNew.length < 6) {
-      res.status(400).json({ error: 'Valid reset session and a new password (min 6 characters) are required.' });
-      return;
-    }
-
-    const verified = verifyPasswordResetToken(String(resetToken));
-    if (!verified) {
-      res.status(400).json({ error: 'Your password reset session has expired. Please verify your details again.' });
-      return;
-    }
-
-    const userRow = db
-      .prepare(`SELECT id, email, password_hash, is_active FROM users WHERE id = ? AND role = 'customer'`)
-      .get(verified.userId) as
-      | { id: number; email: string; password_hash: string; is_active: number }
-      | undefined;
-
-    if (
-      !userRow ||
-      !userRow.is_active ||
-      userRow.email !== verified.email ||
-      String(userRow.password_hash).slice(0, 16) !== verified.fp
-    ) {
-      res.status(400).json({ error: 'This reset session is no longer valid. Please verify your details again.' });
-      return;
-    }
-
-    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).run(
-      hashPassword(rawNew),
-      userRow.id
-    );
-    res.json({ reset: true, email: userRow.email });
   });
 
   // Admin auth status, session hydration, first-run claim, login, logout & password rotation
@@ -1886,7 +1842,7 @@ export function registerApiRoutes(app: Express): void {
     }
     if (cleanEmail !== user.email) {
       const duplicate = db
-        .prepare(`SELECT id FROM users WHERE email = ? AND id != ?`)
+        .prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND id != ?`)
         .get(cleanEmail, user.id);
       if (duplicate) {
         res.status(409).json({ error: 'This email address is already registered to another account.' });
@@ -1894,24 +1850,40 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    db.prepare(`UPDATE users SET name = ?, phone = ?, email = ?, updated_at = datetime('now') WHERE id = ?`).run(
-      cleanName,
-      cleanPhone,
-      cleanEmail,
-      user.id
-    );
-    ensureCustomerPreferences(user.id, cleanName, cleanPhone);
+    let nextPhone = cleanPhone;
+    let nextPhoneNormalized = '';
+    if (cleanPhone) {
+      const phoneNorm = normalizePhoneNumber(cleanPhone);
+      if (!phoneNorm.valid) {
+        res.status(400).json({ error: 'Please provide a valid mobile phone number.' });
+        return;
+      }
+      const duplicatePhone = db
+        .prepare(`SELECT id FROM users WHERE role = 'customer' AND phone_normalized = ? AND id != ? LIMIT 1`)
+        .get(phoneNorm.e164, user.id);
+      if (duplicatePhone) {
+        res.status(409).json({ error: 'This mobile phone number is already registered to another account.' });
+        return;
+      }
+      nextPhone = phoneNorm.e164;
+      nextPhoneNormalized = phoneNorm.e164;
+    }
+
+    db.prepare(
+      `UPDATE users SET name = ?, phone = ?, phone_normalized = ?, email = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(cleanName, nextPhone, nextPhoneNormalized, cleanEmail, user.id);
+    ensureCustomerPreferences(user.id, cleanName, nextPhone);
     db.prepare(`UPDATE customers SET full_name = ?, phone = ?, whatsapp_number = ? WHERE user_id = ?`).run(
       cleanName,
-      cleanPhone,
-      cleanPhone,
+      nextPhone,
+      nextPhone,
       user.id
     );
 
     const updatedUser = {
       ...user,
       name: cleanName,
-      phone: cleanPhone,
+      phone: nextPhone,
       email: cleanEmail,
     };
     const nextToken =
@@ -1936,14 +1908,15 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const nextPay =
+    const nextPayRaw =
       body.preferredPaymentMethod !== undefined
-        ? String(body.preferredPaymentMethod)
-        : current.preferredPaymentMethod;
-    if (!['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(nextPay)) {
-      res.status(400).json({ error: 'Unsupported preferred payment method.' });
+        ? String(body.preferredPaymentMethod).trim().toLowerCase()
+        : 'cod';
+    if (nextPayRaw !== 'cod') {
+      res.status(400).json({ error: 'Only Cash on Delivery (COD) is supported.' });
       return;
     }
+    const nextPay = 'cod';
 
     const nextNotifyOrder =
       body.notifyOrderUpdates !== undefined ? Boolean(body.notifyOrderUpdates) : current.notifyOrderUpdates;
@@ -2341,7 +2314,7 @@ export function registerApiRoutes(app: Express): void {
           distanceKm?: number;
         };
         deliveryMode?: 'standard' | 'express';
-        paymentMethod?: 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
+        paymentMethod?: string;
       };
 
       if (!Array.isArray(body.items) || body.items.length === 0) {
@@ -2353,11 +2326,19 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
 
+      if (
+        body.paymentMethod !== undefined &&
+        String(body.paymentMethod).trim() !== '' &&
+        String(body.paymentMethod).trim().toLowerCase() !== 'cod'
+      ) {
+        res.status(400).json({ error: 'Only Cash on Delivery (COD) is supported.' });
+        return;
+      }
+
       const deliveryMode = body.deliveryMode === 'express' ? 'express' : 'standard';
-      const paymentMethod = ['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(String(body.paymentMethod))
-        ? (body.paymentMethod as 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod')
-        : 'upi';
-      const isCodOrder = paymentMethod === 'cod';
+      const paymentMethod = 'cod';
+      const orderPaymentMethod = 'COD';
+      const isCodOrder = true;
       const distanceKm = Number(body.address.distanceKm) || 12;
 
       let subtotal = 0;
@@ -2401,9 +2382,10 @@ export function registerApiRoutes(app: Express): void {
           res.status(400).json({ error: `Selected colour is unavailable for ${String(prod.name)}.` });
           return;
         }
+        const variantLabel = String(variant.color_name || '').trim() || 'Default Style';
         if (Number(variant.is_out_of_stock) === 1) {
           res.status(400).json({
-            error: `Selected colour "${String(variant.color_name)}" is currently Out of Stock for ${String(prod.name)}. Please choose an available colour.`,
+            error: `Selected style "${variantLabel}" is currently Out of Stock for ${String(prod.name)}. Please choose an available option.`,
           });
           return;
         }
@@ -2422,13 +2404,13 @@ export function registerApiRoutes(app: Express): void {
             .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
           if (!inv || inv.stock_qty <= 0) {
             res.status(400).json({
-              error: `Size ${selectedSizeCode} in ${String(variant.color_name)} is currently out of stock for ${String(prod.name)}.`,
+              error: `Size ${selectedSizeCode} (${variantLabel}) is currently out of stock for ${String(prod.name)}.`,
             });
             return;
           }
           if (inv.stock_qty < qty) {
             res.status(400).json({
-              error: `Only ${inv.stock_qty} left in stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${selectedSizeCode}).`,
+              error: `Only ${inv.stock_qty} left in stock for ${String(prod.name)} (${variantLabel}, Size ${selectedSizeCode}).`,
             });
             return;
           }
@@ -2440,7 +2422,7 @@ export function registerApiRoutes(app: Express): void {
               .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
             if (!inv) {
               res.status(400).json({
-                error: `Selected size ${selectedSizeCode} in ${String(variant.color_name)} is unavailable for ${String(prod.name)}.`,
+                error: `Selected size ${selectedSizeCode} (${variantLabel}) is unavailable for ${String(prod.name)}.`,
               });
               return;
             }
@@ -2561,7 +2543,6 @@ export function registerApiRoutes(app: Express): void {
       const summaryType =
         hasReady && hasCustom ? 'mixed' : hasCustom ? 'custom_stitching' : 'ready_to_ship';
       const orderNumber = `ZK-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
-      const overallAdvPct = totalAmount > 0 ? Math.round((dueNow / totalAmount) * 100) : 100;
       const extendedPrepared = preparedItems as unknown as Array<{
         product: Record<string, unknown>;
         variant: Record<string, unknown>;
@@ -2578,8 +2559,9 @@ export function registerApiRoutes(app: Express): void {
       const firstTaskKey = extendedPrepared.find((pi) => pi.taskKey)?.taskKey || '';
 
       const initialOrderStatus = 'Order Received';
-      const effectiveDueNow = isCodOrder ? 0 : dueNow;
-      const effectiveRemainingBalance = isCodOrder ? totalAmount : remainingBalance;
+      const overallAdvPct = 0;
+      const effectiveDueNow = 0;
+      const effectiveRemainingBalance = totalAmount;
 
       let orderId = 0;
       let confirmedItems: Array<{
@@ -2604,10 +2586,10 @@ export function registerApiRoutes(app: Express): void {
               order_number, user_id, customer_name, customer_email, customer_phone,
               delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
-              advance_percentage, amount_paid, remaining_balance, payment_status,
+              advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
               order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
               order_pricing_type, task_session_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             orderNumber,
@@ -2625,7 +2607,8 @@ export function registerApiRoutes(app: Express): void {
             packagingCharge,
             totalAmount,
             overallAdvPct,
-            totalAmount,
+            effectiveRemainingBalance,
+            orderPaymentMethod,
             initialOrderStatus,
             deliveryMode,
             hasCustom ? 'pending' : 'not_applicable',
@@ -2645,7 +2628,7 @@ export function registerApiRoutes(app: Express): void {
         recordOrderStatusHistory(
           createdOrderId,
           initialOrderStatus,
-          isCodOrder ? 'Cash on Delivery order received.' : 'Order received awaiting payment verification.',
+          'Cash on Delivery order received. Payment pending until cash collection.',
           req.user!.email
         );
 
@@ -2676,9 +2659,10 @@ export function registerApiRoutes(app: Express): void {
           const freshVariant = db
             .prepare(`SELECT id, color_name, color_hex, is_enabled, is_out_of_stock FROM product_variants WHERE id = ? AND product_id = ?`)
             .get(Number(item.variant.id), Number(item.product.id)) as Record<string, unknown> | undefined;
+          const itemVariantLabel = String(item.variant.color_name || '').trim() || 'Default Style';
           if (!freshVariant || Number(freshVariant.is_enabled) !== 1 || Number(freshVariant.is_out_of_stock) === 1) {
             throw new CheckoutValidationError(
-              `Selected colour "${String(item.variant.color_name)}" is no longer available for ${String(item.product.name)}.`
+              `Selected option "${itemVariantLabel}" is no longer available for ${String(item.product.name)}.`
             );
           }
 
@@ -2691,7 +2675,7 @@ export function registerApiRoutes(app: Express): void {
                 .run(Number(item.input.quantity), Number(item.variant.id), String(item.input.sizeCode), Number(item.input.quantity));
               if (deduct.changes !== 1) {
                 throw new CheckoutValidationError(
-                  `Insufficient stock for ${String(item.product.name)} (${String(item.variant.color_name)}, Size ${String(item.input.sizeCode)}).`
+                  `Insufficient stock for ${String(item.product.name)} (${itemVariantLabel}, Size ${String(item.input.sizeCode)}).`
                 );
               }
             } else {
@@ -2700,7 +2684,7 @@ export function registerApiRoutes(app: Express): void {
                 .get(Number(item.variant.id), String(item.input.sizeCode)) as { stock_qty: number } | undefined;
               if (!invCheck || invCheck.stock_qty < Number(item.input.quantity)) {
                 throw new CheckoutValidationError(
-                  `Insufficient stock for ${String(item.product.name)} (${String(item.variant.color_name)}, Size ${String(item.input.sizeCode)}).`
+                  `Insufficient stock for ${String(item.product.name)} (${itemVariantLabel}, Size ${String(item.input.sizeCode)}).`
                 );
               }
             }
@@ -2796,55 +2780,32 @@ export function registerApiRoutes(app: Express): void {
 
       evaluateOrderReferralReward(orderId);
 
-      const gatewayOrder = isCodOrder
-        ? {
-            gateway: 'demo_verified' as const,
-            gatewayOrderId: `cod_${crypto.randomBytes(6).toString('hex')}`,
-            amountPaise: Math.round(totalAmount * 100),
-            currency: 'INR',
-            keyId: '',
-            mode: 'demo' as const,
-          }
-        : await createGatewayOrder({
-            amountInr: dueNow,
-            receipt: orderNumber,
-          });
-
-      const paymentStage = !isCodOrder && hasCustom && remainingBalance > 0 ? 'advance' : 'full';
+      const codReferenceId = `cod_${crypto.randomBytes(6).toString('hex')}`;
       const payRes = db
         .prepare(
           `INSERT INTO payments (
             order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'created')`
+          ) VALUES (?, ?, 'demo_verified', ?, 'cod', 'full', ?, 'INR', 'created')`
         )
-        .run(
-          orderId,
-          req.user!.id,
-          gatewayOrder.gateway,
-          gatewayOrder.gatewayOrderId,
-          paymentMethod,
-          paymentStage,
-          isCodOrder ? totalAmount : effectiveDueNow
-        );
+        .run(orderId, req.user!.id, codReferenceId, totalAmount);
 
       const emailNotification = await sendAdminOrderEmailNotification({
         orderId,
         eventType: 'new_order',
-        eventContext: `New order placed (${isCodOrder ? 'Cash on Delivery · ₹0 fee' : paymentMethod.toUpperCase()}, ${deliveryMode} delivery).`,
+        eventContext: `New Cash on Delivery (COD) order placed · Payable on Delivery: INR ${totalAmount} (${deliveryMode} delivery).`,
       });
 
       res.status(201).json({
         orderId,
         orderNumber,
         totalAmount,
-        dueNow: effectiveDueNow,
-        remainingBalance: effectiveRemainingBalance,
-        paymentMethod,
+        dueNow: 0,
+        remainingBalance: totalAmount,
+        paymentMethod: orderPaymentMethod,
         paymentStatus: 'pending',
         amountPaid: 0,
-        codConfirmed: isCodOrder,
+        codConfirmed: true,
         paymentId: Number(payRes.lastInsertRowid),
-        gatewayOrder,
         whatsapp: whatsappResult,
         items: confirmedItems,
         emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
@@ -2858,223 +2819,12 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/payments/verify', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const body = req.body as {
-      orderNumber: string;
-      gatewayOrderId: string;
-      razorpayPaymentId?: string;
-      razorpaySignature?: string;
-      method?: 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
-    };
-
-    const order = db
-      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
-      .get(String(body.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-
-    const payment = db
-      .prepare(`SELECT * FROM payments WHERE order_id = ? AND gateway_order_id = ?`)
-      .get(Number(order.id), String(body.gatewayOrderId || '')) as Record<string, unknown> | undefined;
-    if (!payment) {
-      res.status(404).json({ error: 'Payment transaction record not found.' });
-      return;
-    }
-
-    if (String(payment.method) === 'cod') {
-      const codItems = db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(order.id));
-      res.json({
-        verified: true,
-        orderNumber: String(order.order_number),
-        paymentStatus: String(order.payment_status),
-        amountPaid: Number(order.amount_paid),
-        remainingBalance: Number(order.remaining_balance),
-        paymentMethod: 'cod',
-        codConfirmed: true,
-        items: codItems,
-      });
-      return;
-    }
-
-    if (payment.gateway === 'razorpay') {
-      const ok = verifyRazorpaySignature({
-        razorpayOrderId: String(body.gatewayOrderId),
-        razorpayPaymentId: String(body.razorpayPaymentId || ''),
-        razorpaySignature: String(body.razorpaySignature || ''),
-      });
-      if (!ok) {
-        db.prepare(`UPDATE payments SET status = 'failed' WHERE id = ?`).run(Number(payment.id));
-        await sendAdminOrderEmailNotification({
-          orderId: Number(order.id),
-          eventType: 'payment_update',
-          eventContext: 'Payment verification failed due to invalid gateway signature.',
-        });
-        res.status(400).json({ error: 'Payment signature verification failed.' });
-        return;
-      }
-    }
-
-    const gatewayPaymentId =
-      body.razorpayPaymentId || `demo_pay_${crypto.randomBytes(6).toString('hex')}`;
-    const chosenMethod = ['upi', 'card', 'netbanking', 'wallet'].includes(String(body.method))
-      ? String(body.method)
-      : String(payment.method);
-
-    const paidAmount = Number(payment.amount);
-    const prevPaid = Number(order.amount_paid);
-    const newPaid = prevPaid + paidAmount;
-    const totalAmount = Number(order.total_amount);
-    const newRemaining = Math.max(0, totalAmount - newPaid);
-
-    const paymentStage = String(payment.payment_stage);
-    const isCustom = order.product_type_summary !== 'ready_to_ship';
-
-    let newPaymentStatus = 'paid';
-    if (paymentStage === 'advance' || newRemaining > 0) {
-      newPaymentStatus = 'advance_paid';
-    } else if (paymentStage === 'remaining_balance') {
-      newPaymentStatus = 'paid';
-    }
-
-    let orderItemsSnapshot: Array<Record<string, unknown>> = [];
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      const items = db
-        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
-        .all(Number(order.id)) as Array<Record<string, unknown>>;
-
-      // Atomic Ready-to-Ship variant & stock revalidation before confirming payment
-      if (paymentStage !== 'remaining_balance') {
-        for (const item of items) {
-          if (item.variant_id) {
-            const vRow = db
-              .prepare(`SELECT is_enabled, is_out_of_stock, color_name FROM product_variants WHERE id = ?`)
-              .get(Number(item.variant_id)) as Record<string, unknown> | undefined;
-            if (!vRow || Number(vRow.is_enabled) !== 1 || Number(vRow.is_out_of_stock) === 1) {
-              throw new CheckoutValidationError(
-                `Selected colour "${String(item.color_name)}" for ${String(item.product_name)} is no longer available.`
-              );
-            }
-          }
-          if (item.product_type === 'ready_to_ship') {
-            const deduct = db
-              .prepare(
-                `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
-              )
-              .run(Number(item.quantity), Number(item.variant_id), String(item.size_code), Number(item.quantity));
-            if (deduct.changes !== 1) {
-              throw new CheckoutValidationError(
-                `Insufficient stock for ${String(item.product_name)} (${String(item.color_name)}, Size ${String(item.size_code)}).`
-              );
-            }
-          }
-        }
-      }
-
-      db.prepare(
-        `UPDATE payments SET status = 'verified', gateway_payment_id = ?, gateway_signature = ?, method = ?, verified_at = datetime('now') WHERE id = ?`
-      ).run(gatewayPaymentId, String(body.razorpaySignature || 'demo_verified'), chosenMethod, Number(payment.id));
-
-      // Never automatically advance orders.order_status; Admin controls all order status changes manually
-      db.prepare(
-        `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(newPaid, newRemaining, newPaymentStatus, Number(order.id));
-      orderItemsSnapshot = items;
-      db.exec('COMMIT;');
-    } catch (err) {
-      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
-      if (err instanceof CheckoutValidationError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
-      }
-      throw err;
-    }
-
-    evaluateOrderReferralReward(Number(order.id));
-
-    // Dispatch WhatsApp measurement link for Custom-Stitching orders after advance payment
-    let whatsappResult = null;
-    if (isCustom && paymentStage !== 'remaining_balance') {
-      const customItem = db
-        .prepare(`SELECT * FROM order_items WHERE order_id = ? AND product_type = 'custom_stitching' LIMIT 1`)
-        .get(Number(order.id)) as Record<string, unknown> | undefined;
-      if (customItem) {
-        whatsappResult = await dispatchCustomMeasurementWhatsApp({
-          orderId: Number(order.id),
-          orderNumber: String(order.order_number),
-          userId: req.user!.id,
-          customerPhone: String(order.customer_phone),
-          customerName: String(order.customer_name),
-          designName: String(customItem.product_name),
-          colorName: String(customItem.color_name),
-          fabricSelected: String(customItem.fabric_selected),
-          appBaseUrl: getAppBaseUrl(req),
-        });
-      }
-    }
-
-    createOrSyncParcelForOrder(
-      Number(order.id),
-      req.user!.email,
-      isCustom ? 'Preparing' : 'Order Confirmed'
-    );
-
-    await sendAdminOrderEmailNotification({
-      orderId: Number(order.id),
-      eventType: 'payment_update',
-      eventContext: `Payment verified (${chosenMethod.toUpperCase()}, stage: ${paymentStage}, paid now: INR ${paidAmount}, total paid: INR ${newPaid}).`,
-    });
-
-    res.json({
-      verified: true,
-      orderNumber: String(order.order_number),
-      paymentStatus: newPaymentStatus,
-      amountPaid: newPaid,
-      remainingBalance: newRemaining,
-      paymentMethod: chosenMethod,
-      items: orderItemsSnapshot,
-      whatsapp: whatsappResult,
-    });
+  app.post('/api/payments/verify', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(410).json({ error: 'Online payments are disabled. ZENZE supports Cash on Delivery (COD) only.' });
   });
 
-  app.post('/api/orders/:orderNumber/pay-balance', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const order = db
-      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
-      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-    const remaining = Number(order.remaining_balance);
-    if (remaining <= 0) {
-      res.status(400).json({ error: 'No remaining balance due on this order.' });
-      return;
-    }
-
-    const gatewayOrder = await createGatewayOrder({
-      amountInr: remaining,
-      receipt: `${String(order.order_number)}-BAL`,
-    });
-    const method = (req.body as { method?: string }).method || 'upi';
-    db.prepare(
-      `INSERT INTO payments (order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status)
-       VALUES (?, ?, ?, ?, ?, 'remaining_balance', ?, 'INR', 'created')`
-    ).run(
-      Number(order.id),
-      req.user!.id,
-      gatewayOrder.gateway,
-      gatewayOrder.gatewayOrderId,
-      ['upi', 'card', 'netbanking', 'wallet', 'cod'].includes(method) ? method : 'upi',
-      remaining
-    );
-
-    res.json({
-      orderNumber: String(order.order_number),
-      dueNow: remaining,
-      gatewayOrder,
-    });
+  app.post('/api/orders/:orderNumber/pay-balance', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(410).json({ error: 'Online payments are disabled. ZENZE supports Cash on Delivery (COD) only.' });
   });
 
   // ==================== CUSTOMER ORDERS & MEASUREMENTS ====================
@@ -3135,6 +2885,7 @@ export function registerApiRoutes(app: Express): void {
       }
       return {
         ...o,
+        paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(o.delivery_address_json),
         items,
         measurements,
@@ -3181,6 +2932,7 @@ export function registerApiRoutes(app: Express): void {
     res.json({
       order: {
         ...order,
+        paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(order.delivery_address_json),
         items,
         measurements,
@@ -3884,7 +3636,6 @@ export function registerApiRoutes(app: Express): void {
 
     const recentOrders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC LIMIT 8`).all();
     const whatsappStatus = getWhatsAppConfigStatus();
-    const razorpayStatus = getRazorpayConfig();
     const resendStatus = getResendConfigStatus();
 
     res.json({
@@ -3931,7 +3682,7 @@ export function registerApiRoutes(app: Express): void {
       },
       recentOrders,
       integrations: {
-        razorpayConfigured: razorpayStatus.isConfigured,
+        codOnly: true,
         whatsappConfigured: whatsappStatus.isConfigured,
         resendConfigured: resendStatus.isReady,
       },
@@ -4032,8 +3783,15 @@ export function registerApiRoutes(app: Express): void {
       const estStitchingDays = Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || (productType === 'custom_stitching' ? 10 : 5))));
 
       const pricing = (b.pricing || b.costing || {}) as Record<string, unknown>;
-      const plannedSellingPrice =
-        pricing.sellingPrice !== undefined && pricing.sellingPrice !== null && pricing.sellingPrice !== ''
+      const hasSimpleCreatePricing =
+        pricing.customerDressPrice !== undefined &&
+        pricing.customerDressPrice !== null &&
+        pricing.customerDressPrice !== '';
+      const plannedSellingPrice = hasSimpleCreatePricing
+        ? Math.max(0, Number(pricing.customerDressPrice) || 0) +
+          Math.max(0, Number(pricing.companyProfit ?? pricing.companyCommission ?? 0) || 0) +
+          Math.max(0, Number(pricing.deliveryCharges ?? pricing.deliveryExpense ?? 0) || 0)
+        : pricing.sellingPrice !== undefined && pricing.sellingPrice !== null && pricing.sellingPrice !== ''
           ? Number(pricing.sellingPrice)
           : DEFAULT_PRICING_STRUCTURE.normalPrice;
 
@@ -4076,6 +3834,14 @@ export function registerApiRoutes(app: Express): void {
           res.status(400).json({ error: 'Product primary image must be a valid uploaded asset path or http(s) URL.' });
           return;
         }
+      }
+
+      const hasAnyUploadedPhoto =
+        requestedPrimary.length > 0 ||
+        sanitizedVariants.some((v) => (v.images?.length ?? 0) > 0);
+      if (!hasAnyUploadedPhoto) {
+        res.status(400).json({ error: 'Please upload at least one product photo before saving.' });
+        return;
       }
 
       const info = db
@@ -4149,6 +3915,13 @@ export function registerApiRoutes(app: Express): void {
             .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0)
         : 0;
       const computedCost = computeProductCostSummary({
+        customerDressPrice: hasSimpleCreatePricing ? Number(pricing.customerDressPrice) : null,
+        deliveryCharges: hasSimpleCreatePricing
+          ? Number(pricing.deliveryCharges ?? pricing.deliveryExpense ?? 0)
+          : null,
+        companyProfit: hasSimpleCreatePricing
+          ? Number(pricing.companyProfit ?? pricing.companyCommission ?? 0)
+          : null,
         dressCost:
           pricing.dressCost !== undefined && pricing.dressCost !== null && pricing.dressCost !== ''
             ? Number(pricing.dressCost)
@@ -4202,16 +3975,20 @@ export function registerApiRoutes(app: Express): void {
 
       db.prepare(
         `INSERT INTO product_pricing (
-          product_id, dress_cost, fabric_cost, stitching_cost, design_cost,
+          product_id, customer_dress_price, delivery_charges, company_profit,
+          dress_cost, fabric_cost, stitching_cost, design_cost,
           embroidery_cost, customization_cost, additional_material_cost,
           packaging_expense, delivery_expense, other_expenses, company_commission,
           gst_rate, gst_mode, gst_amount,
           selling_price, discount_type, discount_value, tax_type, tax_value,
           override_packaging_charge, override_delivery_charge, override_convenience_charge, override_urgent_stitching_charge,
           return_pickup_charge, refund_amount_override, return_deduction_disclosed, return_deduction_policy
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         productId,
+        computedCost.customerDressPrice,
+        computedCost.deliveryCharges,
+        computedCost.companyProfitInput,
         computedCost.dressCost,
         computedCost.fabricCost,
         computedCost.stitchingCost,
@@ -4277,7 +4054,7 @@ export function registerApiRoutes(app: Express): void {
         }
       });
 
-      // Colour Variants
+      // Colour Variants (colourName is optional — empty string means no colour label)
       sanitizedVariants.forEach((v, idx) => {
         const vRes = db
           .prepare(
@@ -4285,7 +4062,7 @@ export function registerApiRoutes(app: Express): void {
           )
           .run(
             productId,
-            v.colorName || 'Signature Shade',
+            v.colorName ?? '',
             v.colorHex || '#141413',
             v.priceAdjustment ?? 0,
             v.isEnabled ?? 1,
@@ -4434,12 +4211,19 @@ export function registerApiRoutes(app: Express): void {
           : null;
 
     if (nextTasksEnabled === 1) {
-      const existingPricingRow = db.prepare(`SELECT selling_price FROM product_pricing WHERE product_id = ?`).get(productId) as
-        | { selling_price: number }
+      const existingPricingRow = db.prepare(`SELECT selling_price, customer_dress_price, company_profit, delivery_charges FROM product_pricing WHERE product_id = ?`).get(productId) as
+        | { selling_price: number; customer_dress_price?: number | null; company_profit?: number | null; delivery_charges?: number | null }
         | undefined;
       const incomingPricing = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
-      const effectiveSelling =
-        incomingPricing?.sellingPrice !== undefined && incomingPricing.sellingPrice !== ''
+      const hasIncomingSimple =
+        incomingPricing?.customerDressPrice !== undefined &&
+        incomingPricing.customerDressPrice !== null &&
+        incomingPricing.customerDressPrice !== '';
+      const effectiveSelling = hasIncomingSimple
+        ? Math.max(0, Number(incomingPricing!.customerDressPrice) || 0) +
+          Math.max(0, Number(incomingPricing!.companyProfit ?? incomingPricing!.companyCommission ?? 0) || 0) +
+          Math.max(0, Number(incomingPricing!.deliveryCharges ?? incomingPricing!.deliveryExpense ?? 0) || 0)
+        : incomingPricing?.sellingPrice !== undefined && incomingPricing.sellingPrice !== ''
           ? Number(incomingPricing.sellingPrice)
           : Number(existingPricingRow?.selling_price ?? 499);
       if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSelling) {
@@ -4530,7 +4314,30 @@ export function registerApiRoutes(app: Express): void {
             ).total
           );
 
+      const hasSimpleUpdatePricing =
+        p.customerDressPrice !== undefined &&
+        p.customerDressPrice !== null &&
+        p.customerDressPrice !== '';
+      const prevHasSimple =
+        prevPricing?.customer_dress_price !== null &&
+        prevPricing?.customer_dress_price !== undefined;
+
       const computedCost = computeProductCostSummary({
+        customerDressPrice: hasSimpleUpdatePricing
+          ? Number(p.customerDressPrice)
+          : prevHasSimple
+            ? Number(prevPricing!.customer_dress_price)
+            : null,
+        deliveryCharges: hasSimpleUpdatePricing
+          ? Number(p.deliveryCharges ?? p.deliveryExpense ?? 0)
+          : prevHasSimple
+            ? Number(prevPricing!.delivery_charges ?? prevPricing!.delivery_expense ?? 0)
+            : null,
+        companyProfit: hasSimpleUpdatePricing
+          ? Number(p.companyProfit ?? p.companyCommission ?? 0)
+          : prevHasSimple
+            ? Number(prevPricing!.company_profit ?? prevPricing!.company_commission ?? 0)
+            : null,
         dressCost: p.dressCost !== undefined ? Number(p.dressCost) : Number(prevPricing?.dress_cost ?? 0),
         fabricCost: p.fabricCost !== undefined ? Number(p.fabricCost) : Number(prevPricing?.fabric_cost ?? 0),
         stitchingCost: p.stitchingCost !== undefined ? Number(p.stitchingCost) : Number(prevPricing?.stitching_cost ?? 0),
@@ -4577,6 +4384,7 @@ export function registerApiRoutes(app: Express): void {
 
       db.prepare(
         `UPDATE product_pricing SET
+          customer_dress_price = ?, delivery_charges = ?, company_profit = ?,
           dress_cost = ?, fabric_cost = ?, stitching_cost = ?, design_cost = ?,
           embroidery_cost = ?, customization_cost = ?, additional_material_cost = ?,
           packaging_expense = ?, delivery_expense = ?, other_expenses = ?, company_commission = ?,
@@ -4589,6 +4397,9 @@ export function registerApiRoutes(app: Express): void {
           updated_at = datetime('now')
          WHERE product_id = ?`
       ).run(
+        computedCost.customerDressPrice,
+        computedCost.deliveryCharges,
+        computedCost.companyProfitInput,
         computedCost.dressCost,
         computedCost.fabricCost,
         computedCost.stitchingCost,
@@ -4748,8 +4559,17 @@ export function registerApiRoutes(app: Express): void {
           ? Number(existing.task_completion_price)
           : null;
 
-    const effectiveCostingSelling =
-      b.sellingPrice !== undefined ? Number(b.sellingPrice) : Number(prevPricing?.selling_price ?? 499);
+    const hasSimpleCosting =
+      b.customerDressPrice !== undefined &&
+      b.customerDressPrice !== null &&
+      b.customerDressPrice !== '';
+    const effectiveCostingSelling = hasSimpleCosting
+      ? Math.max(0, Number(b.customerDressPrice) || 0) +
+        Math.max(0, Number(b.companyProfit ?? b.companyCommission ?? 0) || 0) +
+        Math.max(0, Number(b.deliveryCharges ?? b.deliveryExpense ?? 0) || 0)
+      : b.sellingPrice !== undefined
+        ? Number(b.sellingPrice)
+        : Number(prevPricing?.selling_price ?? 499);
     if (nextTasksEnabled === 1 && (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)) {
       res.status(400).json({
         error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
@@ -4766,6 +4586,9 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const computed = computeProductCostSummary({
+      customerDressPrice: hasSimpleCosting ? Number(b.customerDressPrice) : null,
+      deliveryCharges: hasSimpleCosting ? Number(b.deliveryCharges ?? b.deliveryExpense ?? 0) : null,
+      companyProfit: hasSimpleCosting ? Number(b.companyProfit ?? b.companyCommission ?? 0) : null,
       dressCost: b.dressCost !== undefined ? Number(b.dressCost) : Number(prevPricing?.dress_cost ?? 0),
       fabricCost: b.fabricCost !== undefined ? Number(b.fabricCost) : Number(prevPricing?.fabric_cost ?? 0),
       stitchingCost: b.stitchingCost !== undefined ? Number(b.stitchingCost) : Number(prevPricing?.stitching_cost ?? 0),
@@ -4790,6 +4613,7 @@ export function registerApiRoutes(app: Express): void {
 
     db.prepare(
       `UPDATE product_pricing SET
+        customer_dress_price = ?, delivery_charges = ?, company_profit = ?,
         dress_cost = ?, fabric_cost = ?, stitching_cost = ?, design_cost = ?,
         embroidery_cost = ?, customization_cost = ?, additional_material_cost = ?,
         packaging_expense = ?, delivery_expense = ?, other_expenses = ?,
@@ -4800,6 +4624,9 @@ export function registerApiRoutes(app: Express): void {
         updated_at = datetime('now')
        WHERE product_id = ?`
     ).run(
+      computed.customerDressPrice,
+      computed.deliveryCharges,
+      computed.companyProfitInput,
       computed.dressCost,
       computed.fabricCost,
       computed.stitchingCost,
@@ -5002,10 +4829,13 @@ export function registerApiRoutes(app: Express): void {
 
   app.delete('/api/admin/products/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const productId = Number(req.params.id);
-    const used = db.prepare(`SELECT id FROM order_items WHERE product_id = ? LIMIT 1`).get(productId);
+    const used =
+      db.prepare(`SELECT id FROM order_items WHERE product_id = ? LIMIT 1`).get(productId) ||
+      db.prepare(`SELECT id FROM return_request_items WHERE product_id = ? LIMIT 1`).get(productId) ||
+      db.prepare(`SELECT id FROM exchange_records WHERE replacement_product_id = ? LIMIT 1`).get(productId);
     if (used) {
       // Preserve order history integrity by unpublishing rather than breaking FK
-      db.prepare(`UPDATE products SET is_published = 0 WHERE id = ?`).run(productId);
+      db.prepare(`UPDATE products SET is_published = 0, updated_at = datetime('now') WHERE id = ?`).run(productId);
       res.json({ unpublished: true, message: 'Product has historical orders so it was unpublished.' });
       return;
     }
@@ -5286,6 +5116,7 @@ export function registerApiRoutes(app: Express): void {
       const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
       const hydrated = orders.map((o) => ({
         ...o,
+        paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(o.delivery_address_json),
         items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
         measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
@@ -5309,8 +5140,12 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const { orderStatus, statusNote } = req.body as { orderStatus?: string; statusNote?: string };
-    const cleanStatus = String(orderStatus || '').trim();
+    const { orderStatus, paymentStatus, statusNote } = req.body as {
+      orderStatus?: string;
+      paymentStatus?: string;
+      statusNote?: string;
+    };
+    const cleanStatus = String(orderStatus || existingOrder.order_status || '').trim();
     if (!cleanStatus) {
       res.status(400).json({ error: 'Order status is required.' });
       return;
@@ -5319,6 +5154,7 @@ export function registerApiRoutes(app: Express): void {
     const result = setManualOrderStatus({
       orderId,
       nextOrderStatus: cleanStatus,
+      nextPaymentStatus: paymentStatus ? String(paymentStatus).trim() : undefined,
       note: statusNote,
       updatedBy: req.user!.email,
     });

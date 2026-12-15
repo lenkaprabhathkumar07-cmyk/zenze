@@ -381,9 +381,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   );
   const effectiveSpecialUnitPrice = specialPriceValue ?? product.taskCompletionPrice ?? null;
   const normalUnitTotalDisplay = Math.max(breakdown.unitTotal, breakdown.originalUnitPrice) * quantity;
+  const activeDressCostDisplay = Math.round(breakdown.baseDressPrice * quantity * 100) / 100;
+  const activeDeliveryDisplay = Math.round((breakdown.deliveryCharge ?? (breakdown.unitDeliveryCharge ?? 0) * quantity) * 100) / 100;
   const zenzeUnlockTotalDisplay = isSpecialUnlocked
     ? breakdown.lineTotal
     : (Math.round(Number(effectiveSpecialUnitPrice || 0)) + Number(activeVariant?.priceAdjustment || 0)) * quantity;
+  const activeColorDisplayName = activeVariant?.colorName?.trim() || '';
+  const hasNamedColors = product.variants.some((v) => v.colorName.trim() !== '');
+  const showColorSelector = product.variants.length > 1 || hasNamedColors;
 
   const handleReviewPhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -500,7 +505,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             <div className="w-full h-full transition-transform duration-300" style={studioStageStyle}>
               <SmartImage
                 src={mainImage}
-                alt={`${product.name} in ${activeVariant?.colorName || 'Signature'}`}
+                alt={activeColorDisplayName ? `${product.name} in ${activeColorDisplayName}` : product.name}
                 className="w-full h-full object-cover"
               />
             </div>
@@ -602,24 +607,41 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             )}
 
             {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
-              <div className="grid grid-cols-2 gap-3 pt-2">
-                <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
                   <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                    Normal Dress Price
+                    Normal Price
                   </span>
-                  <div
-                    className={`text-xl sm:text-2xl font-semibold font-mono-tabular ${
-                      isSpecialUnlocked
-                        ? 'line-through text-[#8E8980]'
-                        : 'text-[#141413] dark:text-[#F5F3EE]'
-                    }`}
-                  >
-                    {formatINR(normalUnitTotalDisplay)}
+                  {!isSpecialUnlocked && (
+                    <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Dress Cost</span>
+                        <span>{formatINR(activeDressCostDisplay)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Delivery Charges</span>
+                        <span>{formatINR(activeDeliveryDisplay)}</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      TOTAL PRICE
+                    </span>
+                    <span
+                      className={`text-xl font-semibold font-mono-tabular ${
+                        isSpecialUnlocked
+                          ? 'line-through text-[#8E8980]'
+                          : 'text-[#141413] dark:text-[#F5F3EE]'
+                      }`}
+                    >
+                      {formatINR(normalUnitTotalDisplay)}
+                    </span>
                   </div>
                 </div>
 
                 <div
-                  className={`p-3.5 rounded-xl border space-y-1 transition-colors ${
+                  className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
                     isSpecialUnlocked
                       ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
                       : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
@@ -634,14 +656,31 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   >
                     ZENZE UNLOCK Price
                   </span>
-                  <div
-                    className={`text-xl sm:text-2xl font-bold font-mono-tabular ${
-                      isSpecialUnlocked
-                        ? 'text-[#15803D] dark:text-[#86EFAC]'
-                        : 'text-[#6B6862] dark:text-[#A39F97]'
-                    }`}
-                  >
-                    {formatINR(zenzeUnlockTotalDisplay)}
+                  {isSpecialUnlocked && (
+                    <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Dress Cost</span>
+                        <span>{formatINR(activeDressCostDisplay)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Delivery Charges</span>
+                        <span>{formatINR(activeDeliveryDisplay)}</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      TOTAL PRICE
+                    </span>
+                    <span
+                      className={`text-xl font-bold font-mono-tabular ${
+                        isSpecialUnlocked
+                          ? 'text-[#15803D] dark:text-[#86EFAC]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                      }`}
+                    >
+                      {formatINR(zenzeUnlockTotalDisplay)}
+                    </span>
                   </div>
                   <div
                     className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
@@ -665,12 +704,26 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 </div>
               </div>
             ) : (
-              <div className="pt-2 space-y-1">
-                <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                  Normal Dress Price
-                </span>
-                <div className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                  {formatINR(normalUnitTotalDisplay)}
+              <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                  <span>Dress Cost</span>
+                  <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                    {formatINR(activeDressCostDisplay)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                  <span>Delivery Charges</span>
+                  <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                    {formatINR(activeDeliveryDisplay)}
+                  </span>
+                </div>
+                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                    TOTAL PRICE
+                  </span>
+                  <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                    {formatINR(breakdown.lineTotal)}
+                  </span>
                 </div>
               </div>
             )}
@@ -698,8 +751,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             {product.description}
           </p>
 
-          {/* Product Colours Selector */}
-          {product.variants.length > 0 && (
+          {/* Product Colours Selector (shown when colours are configured) */}
+          {showColorSelector && product.variants.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-2 font-medium text-[#141413] dark:text-[#F5F3EE]">
@@ -711,7 +764,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     />
                   )}
                   <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                    {activeVariant?.colorName}
+                    {activeColorDisplayName || `Style ${selectedVariantIdx + 1}`}
                   </span>
                   {!activeColorAvailable && (
                     <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5] text-[10px] font-semibold">
@@ -731,13 +784,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   const active = idx === selectedVariantIdx;
                   const available = isColorVariantAvailable(variant);
                   const thumb = variant.images[0] || product.primaryImages[0] || '';
+                  const label = variant.colorName.trim() || `Style ${idx + 1}`;
                   return (
                     <button
                       key={variant.id}
                       type="button"
                       disabled={!available}
                       aria-disabled={!available}
-                      title={available ? variant.colorName : `${variant.colorName} — Out of Stock`}
+                      title={available ? label : `${label} — Out of Stock`}
                       onClick={() => handleSelectColor(idx)}
                       className={`flex items-center gap-2.5 p-1.5 pr-3 rounded-lg border transition-all ${
                         !available
@@ -748,16 +802,18 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                       }`}
                     >
                       <div className="w-8 h-10 rounded overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
-                        <SmartImage src={thumb} alt={variant.colorName} className="w-full h-full object-cover" />
+                        <SmartImage src={thumb} alt={label} className="w-full h-full object-cover" />
                       </div>
                       <div className="text-left">
                         <div className="flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                            style={{ backgroundColor: variant.colorHex }}
-                          />
+                          {variant.colorName.trim() !== '' && (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                              style={{ backgroundColor: variant.colorHex }}
+                            />
+                          )}
                           <span className={`text-xs font-medium whitespace-nowrap ${!available ? 'line-through text-[#6B6862] dark:text-[#A39F97]' : 'text-[#141413] dark:text-[#F5F3EE]'}`}>
-                            {variant.colorName}
+                            {label}
                           </span>
                         </div>
                         {!available && (
@@ -849,7 +905,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
             ) : (
               <div className="p-3 rounded-lg bg-[#FEE2E2]/70 dark:bg-[#451A1A]/50 text-xs font-medium text-[#991B1B] dark:text-[#FCA5A5]">
-                Out of Stock — No available sizes for {activeVariant?.colorName}.
+                Out of Stock — No available sizes{activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''}.
               </div>
             )}
 
@@ -861,14 +917,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
             <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
               {isAllOutOfStock
-                ? `${activeVariant?.colorName || 'This colour'} is currently out of stock. Please select another available colour.`
+                ? `${activeColorDisplayName || 'This option'} is currently out of stock.${showColorSelector ? ' Please select another available option.' : ''}`
                 : !selectedSize
                   ? availableVariantSizes.length > 0
-                    ? `Available sizes for ${activeVariant?.colorName}: ${availableVariantSizes.map((i) => i.sizeCode).join(', ')}. Choose one to continue.`
+                    ? `Available sizes${activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''}: ${availableVariantSizes.map((i) => i.sizeCode).join(', ')}. Choose one to continue.`
                     : 'Choose an option above.'
                   : isCustom
-                    ? `Tailored to order in ${activeVariant?.colorName} (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after advance payment.`
-                    : `${stockCount} pieces in stock for ${activeVariant?.colorName} (Size ${selectedSize})`}
+                    ? `Tailored to order${activeColorDisplayName ? ` in ${activeColorDisplayName}` : ''} (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after advance payment.`
+                    : `${stockCount} pieces in stock${activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''} (Size ${selectedSize})`}
             </p>
 
             {showSizeGuide && (() => {

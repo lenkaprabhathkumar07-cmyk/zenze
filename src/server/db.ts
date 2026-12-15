@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
+import { normalizePhoneNumber } from './smsOtp.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -235,6 +236,7 @@ export function initDatabase(): void {
       advance_percentage INTEGER NOT NULL DEFAULT 100,
       amount_paid REAL NOT NULL DEFAULT 0,
       remaining_balance REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'COD',
       payment_status TEXT NOT NULL CHECK (payment_status IN ('pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed')) DEFAULT 'pending',
       order_status TEXT NOT NULL DEFAULT 'Order Received',
       delivery_mode TEXT NOT NULL CHECK (delivery_mode IN ('standard', 'express')) DEFAULT 'standard',
@@ -2842,6 +2844,94 @@ function runSchemaMigrations(): void {
       updatedBy: 'system',
     })
   );
+
+  // 26. Simplified 3-Field Pricing Model on product_pricing (nullable for safe legacy compatibility)
+  const pricingCols26 = db.prepare(`PRAGMA table_info(product_pricing)`).all() as Array<{ name: string }>;
+  const pricingColSet26 = new Set(pricingCols26.map((c) => c.name));
+  if (!pricingColSet26.has('customer_dress_price')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN customer_dress_price REAL;`);
+  }
+  if (!pricingColSet26.has('delivery_charges')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN delivery_charges REAL;`);
+  }
+  if (!pricingColSet26.has('company_profit')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN company_profit REAL;`);
+  }
+
+  // 27. Customer Phone Normalization & Backend SMS OTP Verification Challenges
+  const userCols27 = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+  const userColSet27 = new Set(userCols27.map((c) => c.name));
+  if (!userColSet27.has('phone_normalized')) {
+    db.exec(`ALTER TABLE users ADD COLUMN phone_normalized TEXT NOT NULL DEFAULT '';`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_users_phone_normalized ON users(role, phone_normalized);`);
+
+  const unnormalizedUsers = db
+    .prepare(`SELECT id, phone FROM users WHERE phone != '' AND (phone_normalized IS NULL OR phone_normalized = '')`)
+    .all() as Array<{ id: number; phone: string }>;
+  const updatePhoneNormStmt = db.prepare(`UPDATE users SET phone_normalized = ? WHERE id = ?`);
+  for (const u of unnormalizedUsers) {
+    const norm = normalizePhoneNumber(u.phone);
+    if (norm.valid) {
+      updatePhoneNormStmt.run(norm.e164, u.id);
+    }
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS customer_otp_challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      purpose TEXT NOT NULL CHECK (purpose IN ('register', 'forgot_password')),
+      phone_e164 TEXT NOT NULL,
+      email TEXT NOT NULL,
+      otp_hash TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      verified_token_hash TEXT NOT NULL DEFAULT '',
+      consumed_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_customer_otp_lookup
+      ON customer_otp_challenges(purpose, phone_e164, email, created_at);
+  `);
+
+  // 28. Verified Customer Flag & Email OTP Challenges (5-minute expiry)
+  const userCols28 = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+  const userColSet28 = new Set(userCols28.map((c) => c.name));
+  if (!userColSet28.has('email_verified')) {
+    db.exec(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1;`);
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS customer_email_otp_challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      purpose TEXT NOT NULL CHECK (purpose IN ('register', 'forgot_password')),
+      email TEXT NOT NULL,
+      full_name TEXT NOT NULL DEFAULT '',
+      phone_e164 TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL DEFAULT '',
+      otp_hash TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      verified_token_hash TEXT NOT NULL DEFAULT '',
+      consumed_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_customer_email_otp_lookup
+      ON customer_email_otp_challenges(purpose, email, created_at);
+  `);
+
+  // 29. Explicit payment_method column on orders (COD-only default)
+  const orderCols29 = db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>;
+  const orderColSet29 = new Set(orderCols29.map((c) => c.name));
+  if (!orderColSet29.has('payment_method')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'COD';`);
+  }
 }
 
 function seedInitialData(): void {

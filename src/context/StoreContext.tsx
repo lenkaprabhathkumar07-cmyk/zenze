@@ -72,6 +72,7 @@ interface StoreContextValue {
   updateFashionPreference: (dept: FashionDepartment | '') => Promise<void>;
   introCompleted: boolean;
   completeIntro: () => void;
+  authSessionChecked: boolean;
   recentlyViewedIds: number[];
   recentlyViewedProducts: Product[];
   recordRecentlyViewed: (productId: number) => void;
@@ -84,7 +85,7 @@ interface StoreContextValue {
   refreshStorefront: () => Promise<void>;
   taxConfig: TaxRegistrationConfig;
   pricingAddons: { hasPremiumPackaging: boolean; hasUrgentStitching: boolean };
-  paymentGateway: { mode: 'live' | 'demo'; keyId: string };
+  paymentGateway: { mode: 'cod'; allowedMethods?: ['cod'] };
   customerUser: UserProfile | null;
   customerToken: string | null;
   setCustomerAuth: (user: UserProfile | null, token: string | null) => void;
@@ -309,9 +310,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     hasPremiumPackaging: boolean;
     hasUrgentStitching: boolean;
   }>({ hasPremiumPackaging: false, hasUrgentStitching: false });
-  const [paymentGateway, setPaymentGateway] = useState<{ mode: 'live' | 'demo'; keyId: string }>({
-    mode: 'demo',
-    keyId: '',
+  const [paymentGateway, setPaymentGateway] = useState<{ mode: 'cod'; allowedMethods?: ['cod'] }>({
+    mode: 'cod',
+    allowedMethods: ['cod'],
   });
 
   // Security: Auth tokens stored strictly in React JS memory (never localStorage/sessionStorage)
@@ -330,6 +331,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [authSessionChecked, setAuthSessionChecked] = useState<boolean>(false);
   const [introCompleted, setIntroCompleted] = useState<boolean>(() => {
     try {
       const pathOnly = window.location.pathname || '/';
@@ -663,7 +665,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         tailorDesigns?: TailorDesignRecord[];
         taxConfig?: TaxRegistrationConfig;
         pricingAddons?: { hasPremiumPackaging: boolean; hasUrgentStitching: boolean };
-        paymentGateway: { mode: 'live' | 'demo'; keyId: string };
+        paymentGateway: { mode: 'cod'; allowedMethods?: ['cod'] };
       }>('/api/storefront/init', {
         token: customerToken || undefined,
       });
@@ -727,16 +729,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (res.authenticated && res.user && res.token && !customerTokenRef.current) {
           setCustomerUser(res.user);
           setCustomerToken(res.token);
+          completeIntro();
           if (res.user.preferredFashionSection === 'Mens' || res.user.preferredFashionSection === 'Womens') {
             setPreferredStyleHint(res.user.preferredFashionSection);
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setAuthSessionChecked(true);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [completeIntro]);
 
   useEffect(() => {
     const cleanName = brandIdentity.brandName || settings.brandName || 'ZENZE';
@@ -828,13 +834,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (item: Omit<CartItem, 'key'>) => {
       const matchedVariant = item.product.variants.find((v) => v.id === item.variantId);
       const isReady = item.product.productType === 'ready_to_ship';
+      const displayColor = (matchedVariant?.colorName || item.colorName || '').trim();
       if (matchedVariant && (matchedVariant.isOutOfStock || matchedVariant.isAvailable === false)) {
-        showToast(`${matchedVariant.colorName} is currently Out of Stock.`);
+        showToast(`${displayColor || item.product.name} is currently Out of Stock.`);
         return;
       }
       const matchedInv = matchedVariant?.inventory.find((i) => i.sizeCode === item.sizeCode);
       if (isReady && (!matchedInv || matchedInv.stockQty <= 0)) {
-        showToast(`Size ${item.sizeCode} in ${item.colorName} is currently out of stock.`);
+        showToast(
+          displayColor
+            ? `Size ${item.sizeCode} in ${displayColor} is currently out of stock.`
+            : `Size ${item.sizeCode} is currently out of stock.`
+        );
         return;
       }
       const maxStock = isReady && matchedInv ? matchedInv.stockQty : 99;
@@ -861,7 +872,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ];
       });
-      showToast(`Added ${item.product.name} (${item.colorName}) to your Cart.`);
+      showToast(
+        displayColor
+          ? `Added ${item.product.name} (${displayColor}) to your Cart.`
+          : `Added ${item.product.name} to your Cart.`
+      );
     },
     [showToast]
   );
@@ -880,7 +895,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const inv = v?.inventory.find((i) => i.sizeCode === c.sizeCode);
             const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
             if (maxStock > 0 && qty > maxStock) {
-              showToast(`Only ${maxStock} left in stock for ${c.product.name} (${c.colorName}, Size ${c.sizeCode}).`);
+              const colorLabel = c.colorName.trim();
+              showToast(
+                colorLabel
+                  ? `Only ${maxStock} left in stock for ${c.product.name} (${colorLabel}, Size ${c.sizeCode}).`
+                  : `Only ${maxStock} left in stock for ${c.product.name} (Size ${c.sizeCode}).`
+              );
               return { ...c, quantity: maxStock };
             }
           }
@@ -955,6 +975,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateFashionPreference,
         introCompleted,
         completeIntro,
+        authSessionChecked,
         recentlyViewedIds,
         recentlyViewedProducts,
         recordRecentlyViewed,

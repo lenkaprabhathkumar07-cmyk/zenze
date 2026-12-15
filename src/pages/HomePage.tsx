@@ -871,13 +871,13 @@ export function HomePage() {
             <div className="space-y-3">
               <div className="inline-flex items-center gap-2 text-xs font-medium text-[#E6D5B8]">
                 <Ruler className="w-4 h-4 shrink-0" />
-                <span>Made to Order · 20%–40% Advance</span>
+                <span>Made to Order · Cash on Delivery</span>
               </div>
               <h3 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                 Custom-Stitching
               </h3>
               <p className="text-sm text-[#B5B0A8] leading-relaxed">
-                Reserve your bespoke dress by paying only the configured advance percentage. Within 12 hours of verified payment, receive your secure WhatsApp measurement link to submit custom body measurements and neckline, sleeve, or length preferences.
+                Reserve your bespoke dress with Cash on Delivery. Right after placing your order, receive your secure WhatsApp measurement link to submit custom body measurements and neckline, sleeve, or length preferences.
               </p>
             </div>
             <div>

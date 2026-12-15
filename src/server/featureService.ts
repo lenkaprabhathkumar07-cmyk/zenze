@@ -107,27 +107,54 @@ export function setManualOrderStatus(params: {
 
   runSavepoint('manual_order_status', () => {
     const syncPaidAmounts = nextPaymentStatus === 'paid';
+    const syncPendingAmounts = nextPaymentStatus === 'pending';
     if (cleanStatus === 'Delivered') {
       db.prepare(
         `UPDATE orders
          SET order_status = ?,
              payment_status = ?,
-             amount_paid = CASE WHEN ? = 1 AND amount_paid <= 0 THEN total_amount ELSE amount_paid END,
-             remaining_balance = CASE WHEN ? = 1 THEN 0 ELSE remaining_balance END,
+             amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
+             remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
              delivered_at = COALESCE(delivered_at, datetime('now')),
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(cleanStatus, nextPaymentStatus, syncPaidAmounts ? 1 : 0, syncPaidAmounts ? 1 : 0, params.orderId);
+      ).run(
+        cleanStatus,
+        nextPaymentStatus,
+        syncPaidAmounts ? 1 : 0,
+        syncPendingAmounts ? 1 : 0,
+        syncPaidAmounts ? 1 : 0,
+        syncPendingAmounts ? 1 : 0,
+        params.orderId
+      );
     } else {
       db.prepare(
         `UPDATE orders
          SET order_status = ?,
              payment_status = ?,
-             amount_paid = CASE WHEN ? = 1 AND amount_paid <= 0 THEN total_amount ELSE amount_paid END,
-             remaining_balance = CASE WHEN ? = 1 THEN 0 ELSE remaining_balance END,
+             amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
+             remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(cleanStatus, nextPaymentStatus, syncPaidAmounts ? 1 : 0, syncPaidAmounts ? 1 : 0, params.orderId);
+      ).run(
+        cleanStatus,
+        nextPaymentStatus,
+        syncPaidAmounts ? 1 : 0,
+        syncPendingAmounts ? 1 : 0,
+        syncPaidAmounts ? 1 : 0,
+        syncPendingAmounts ? 1 : 0,
+        params.orderId
+      );
+    }
+
+    if (syncPaidAmounts) {
+      db.prepare(
+        `UPDATE payments SET status = 'verified', verified_at = COALESCE(verified_at, datetime('now')) WHERE order_id = ?`
+      ).run(params.orderId);
+    } else if (syncPendingAmounts) {
+      db.prepare(`UPDATE payments SET status = 'created', verified_at = NULL WHERE order_id = ?`).run(
+        params.orderId
+      );
     }
 
     const defaultNote =

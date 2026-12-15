@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, ExternalLink, Lock, Minus, Plus, Phone, Ruler, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, Minus, Plus, Phone, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -14,6 +14,9 @@ interface PricingPreviewResponse {
     sizeCode: string;
     quantity: number;
     breakdown: {
+      baseDressPrice?: number;
+      unitDeliveryCharge?: number;
+      deliveryCharge?: number;
       unitTotal: number;
       originalUnitPrice?: number;
       lineTotal: number;
@@ -75,14 +78,12 @@ export function CartCheckoutPage() {
     customerUser,
     customerToken,
     setAuthModalOpen,
-    paymentGateway,
     supportSettings,
     navigate,
     showToast,
   } = useStore();
 
   const [deliveryMode, setDeliveryMode] = useState<'standard' | 'express'>('standard');
-  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'netbanking' | 'wallet' | 'cod'>('upi');
   const [preview, setPreview] = useState<PricingPreviewResponse | null>(null);
 
   const [fullName, setFullName] = useState(customerUser?.name || '');
@@ -133,20 +134,6 @@ export function CartCheckoutPage() {
       .catch(() => {});
   }, [cart, deliveryMode, distanceKm, customerToken]);
 
-  const loadRazorpayScript = (): Promise<boolean> => {
-    return new Promise((resolve) => {
-      if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
-        resolve(true);
-        return;
-      }
-      const script = document.createElement('script');
-      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.onload = () => resolve(true);
-      script.onerror = () => resolve(false);
-      document.body.appendChild(script);
-    });
-  };
-
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -174,14 +161,6 @@ export function CartCheckoutPage() {
         codConfirmed?: boolean;
         items?: ConfirmedOrderItemSummary[];
         whatsapp?: OrderConfirmationState['whatsapp'];
-        gatewayOrder: {
-          gateway: 'razorpay' | 'demo_verified' | 'cod';
-          gatewayOrderId: string;
-          amountPaise: number;
-          currency: string;
-          keyId: string;
-          mode: 'live' | 'demo' | 'cod';
-        };
       }>('/api/orders/checkout', {
         method: 'POST',
         token: customerToken,
@@ -213,87 +192,21 @@ export function CartCheckoutPage() {
             distanceKm,
           },
           deliveryMode,
-          paymentMethod,
+          paymentMethod: 'cod',
         },
       });
 
-      if (paymentMethod === 'cod' || checkoutRes.codConfirmed || checkoutRes.gatewayOrder.mode === 'cod') {
-        clearCart();
-        setConfirmation({
-          orderNumber: checkoutRes.orderNumber,
-          paymentMethod: 'cod',
-          codConfirmed: true,
-          paymentStatus: checkoutRes.paymentStatus || 'pending',
-          amountPaid: 0,
-          remainingBalance: Number(checkoutRes.remainingBalance ?? checkoutRes.totalAmount ?? 0),
-          items: checkoutRes.items,
-          whatsapp: checkoutRes.whatsapp ?? null,
-        });
-        return;
-      }
-
-      if (checkoutRes.gatewayOrder.mode === 'live' && checkoutRes.gatewayOrder.keyId) {
-        const loaded = await loadRazorpayScript();
-        if (!loaded) {
-          throw new Error('Could not load Razorpay checkout SDK.');
-        }
-        const RazorpayCtor = (window as unknown as {
-          Razorpay: new (opts: Record<string, unknown>) => { open: () => void };
-        }).Razorpay;
-
-        await new Promise<void>((resolve, reject) => {
-          const rzp = new RazorpayCtor({
-            key: checkoutRes.gatewayOrder.keyId,
-            amount: checkoutRes.gatewayOrder.amountPaise,
-            currency: checkoutRes.gatewayOrder.currency,
-            name: 'ZENZE',
-            description: `Order ${checkoutRes.orderNumber}`,
-            order_id: checkoutRes.gatewayOrder.gatewayOrderId,
-            prefill: { name: fullName, email: customerUser.email, contact: phone },
-            handler: async (resp: {
-              razorpay_payment_id: string;
-              razorpay_order_id: string;
-              razorpay_signature: string;
-            }) => {
-              try {
-                const verified = await apiRequest<OrderConfirmationState>('/api/payments/verify', {
-                  method: 'POST',
-                  token: customerToken,
-                  body: {
-                    orderNumber: checkoutRes.orderNumber,
-                    gatewayOrderId: resp.razorpay_order_id,
-                    razorpayPaymentId: resp.razorpay_payment_id,
-                    razorpaySignature: resp.razorpay_signature,
-                    method: paymentMethod,
-                  },
-                });
-                clearCart();
-                setConfirmation(verified);
-                resolve();
-              } catch (err) {
-                reject(err);
-              }
-            },
-            modal: {
-              ondismiss: () => reject(new Error('Payment window closed before completion.')),
-            },
-          });
-          rzp.open();
-        });
-      } else {
-        // Explicit transparent Demo Mode verification on backend
-        const verified = await apiRequest<OrderConfirmationState>('/api/payments/verify', {
-          method: 'POST',
-          token: customerToken,
-          body: {
-            orderNumber: checkoutRes.orderNumber,
-            gatewayOrderId: checkoutRes.gatewayOrder.gatewayOrderId,
-            method: paymentMethod,
-          },
-        });
-        clearCart();
-        setConfirmation(verified);
-      }
+      clearCart();
+      setConfirmation({
+        orderNumber: checkoutRes.orderNumber,
+        paymentMethod: checkoutRes.paymentMethod || 'COD',
+        codConfirmed: true,
+        paymentStatus: checkoutRes.paymentStatus || 'pending',
+        amountPaid: 0,
+        remainingBalance: Number(checkoutRes.remainingBalance ?? checkoutRes.totalAmount ?? 0),
+        items: checkoutRes.items,
+        whatsapp: checkoutRes.whatsapp ?? null,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Checkout failed.');
     } finally {
@@ -309,33 +222,17 @@ export function CartCheckoutPage() {
             <CheckCircle2 className="w-8 h-8 text-[#16A34A] shrink-0 mt-1" />
             <div className="min-w-0">
               <p className="text-xs font-medium text-[#16A34A] mb-1">
-                {confirmation.codConfirmed || confirmation.paymentMethod === 'cod'
-                  ? 'Cash on Delivery Confirmed'
-                  : confirmation.paymentStatus === 'advance_paid'
-                    ? 'Advance Payment Verified'
-                    : 'Full Payment Verified'}
+                Cash on Delivery Confirmed
               </p>
               <h1 className="font-display text-[clamp(1.5rem,3.5vw,2rem)] leading-[1.15] font-semibold text-[#141413] dark:text-[#F5F3EE] break-words">
                 Order {confirmation.orderNumber} Confirmed
               </h1>
               <p className="text-sm text-[#6B6862] dark:text-[#A39F97] mt-1">
-                {confirmation.codConfirmed || confirmation.paymentMethod === 'cod' ? (
-                  <>
-                    Payment Mode: <strong className="text-[#141413] dark:text-[#F5F3EE]">Cash on Delivery</strong> · Payable on Delivery:{' '}
-                    <strong className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
-                      {formatINR(confirmation.remainingBalance)}
-                    </strong>
-                  </>
-                ) : (
-                  <>
-                    Amount Paid: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{formatINR(confirmation.amountPaid)}</strong>
-                    {confirmation.remainingBalance > 0 && (
-                      <>
-                        {' '}· Remaining Balance: <strong className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">{formatINR(confirmation.remainingBalance)}</strong>
-                      </>
-                    )}
-                  </>
-                )}
+                Payment Mode: <strong className="text-[#141413] dark:text-[#F5F3EE]">Cash on Delivery (COD)</strong> · Payment Status:{' '}
+                <strong className="capitalize text-[#141413] dark:text-[#F5F3EE]">{confirmation.paymentStatus || 'Pending'}</strong> · Payable on Delivery:{' '}
+                <strong className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
+                  {formatINR(confirmation.remainingBalance)}
+                </strong>
               </p>
             </div>
           </div>
@@ -363,19 +260,22 @@ export function CartCheckoutPage() {
                         {item.product_name}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
-                        <span className="inline-flex items-center gap-1.5">
-                          {item.color_hex && (
-                            <span
-                              className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                              style={{ backgroundColor: item.color_hex }}
-                            />
-                          )}
-                          <span>
-                            Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
-                            {item.color_hex ? ` (${item.color_hex})` : ''}
+                        {item.color_name && item.color_name.trim() !== '' && (
+                          <span className="inline-flex items-center gap-1.5">
+                            {item.color_hex && (
+                              <span
+                                className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                style={{ backgroundColor: item.color_hex }}
+                              />
+                            )}
+                            <span>
+                              Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
+                              {item.color_hex ? ` (${item.color_hex})` : ''}
+                            </span>
+                            <span>·</span>
                           </span>
-                        </span>
-                        <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
+                        )}
+                        <span>Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
                         <span>· Qty: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{item.quantity}</strong></span>
                       </div>
                     </div>
@@ -513,18 +413,9 @@ export function CartCheckoutPage() {
     <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-10">
       <div className="pb-5 sm:pb-6 border-b border-[#E8E4DC] dark:border-[#27272C] mb-6 sm:mb-8">
         <h1 className="font-display text-[clamp(1.75rem,3.5vw,2.25rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE]">
-          Shopping Basket & Secure Checkout
+          Shopping Basket & Cash on Delivery Checkout
         </h1>
       </div>
-
-      {paymentGateway.mode === 'demo' && (
-        <div className="mb-8 p-4 rounded-xl border border-[#D97706]/40 bg-[#FEF3C7]/60 dark:bg-[#451A03]/40 flex items-start gap-3 text-xs text-[#92400E] dark:text-[#FCD34D]">
-          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="min-w-0 break-words">
-            <strong>Payment Gateway Demo Mode:</strong> Razorpay live credentials (`RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`) are not configured in server secrets. Placing an order runs an explicit server-verified demo transaction (`demo_verified`) without collecting real card/UPI funds.
-          </div>
-        </div>
-      )}
 
       {error && (
         <div className="mb-6 p-4 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-sm">
@@ -567,8 +458,8 @@ export function CartCheckoutPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-xs text-[#8C1D2F] dark:text-[#E06D7E]">
                           {item.product.productType === 'custom_stitching'
-                            ? `Custom Stitching (${item.product.advancePercentage}% Advance)`
-                            : 'Ready-to-Ship (100% Payment)'}
+                            ? 'Custom Stitching · Cash on Delivery'
+                            : 'Ready-to-Ship · Cash on Delivery'}
                         </p>
                         {taskSpecialApplied && (
                           <span className="px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] text-[10px] font-semibold">
@@ -591,25 +482,28 @@ export function CartCheckoutPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
-                    <span className="inline-flex items-center gap-1.5">
-                      {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex) && (
-                        <span
-                          className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                          style={{
-                            backgroundColor:
-                              item.colorHex ||
-                              item.product.variants.find((v) => v.id === item.variantId)?.colorHex,
-                          }}
-                        />
-                      )}
-                      <span>
-                        Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.colorName}</strong>
-                        {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex)
-                          ? ` (${item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex})`
-                          : ''}
+                    {item.colorName && item.colorName.trim() !== '' && (
+                      <span className="inline-flex items-center gap-1.5">
+                        {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex) && (
+                          <span
+                            className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                            style={{
+                              backgroundColor:
+                                item.colorHex ||
+                                item.product.variants.find((v) => v.id === item.variantId)?.colorHex,
+                            }}
+                          />
+                        )}
+                        <span>
+                          Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.colorName}</strong>
+                          {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex)
+                            ? ` (${item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex})`
+                            : ''}
+                        </span>
+                        <span>·</span>
                       </span>
-                    </span>
-                    <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.sizeCode}</strong></span>
+                    )}
+                    <span>Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.sizeCode}</strong></span>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -750,38 +644,20 @@ export function CartCheckoutPage() {
             <div className="space-y-3 pt-2">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <h3 className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  {paymentMethod === 'cod' ? 'Payment Method (Cash on Delivery)' : 'Payment Method (Razorpay Secure Checkout)'}
+                  Payment Method
                 </h3>
                 <BrandLogo variant="simplified" imgClassName="h-5" />
               </div>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                {paymentMethod === 'cod'
-                  ? 'Pay securely in cash or UPI upon delivery.'
-                  : 'ZENZE never stores card numbers, CVV, or UPI PINs. Online payment authorization is handled exclusively through the payment gateway.'}
-              </p>
-              <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-5 gap-2.5">
-                {(
-                  [
-                    { id: 'upi', label: 'UPI' },
-                    { id: 'card', label: 'Credit / Debit Card' },
-                    { id: 'netbanking', label: 'Net Banking' },
-                    { id: 'wallet', label: 'Wallets' },
-                    { id: 'cod', label: 'Cash on Delivery' },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setPaymentMethod(m.id)}
-                    className={`min-h-[42px] py-2.5 px-3 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                      paymentMethod === m.id
-                        ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+              <div className="p-4 rounded-xl border border-[#141413] dark:border-[#F5F3EE] bg-[#FAF9F7] dark:bg-[#0E0E10] flex items-start gap-3">
+                <Banknote className="w-5 h-5 text-[#16A34A] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                    Cash on Delivery (COD) — Automatically Selected
+                  </div>
+                  <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                    Cash on Delivery is available for all ZENZE garments. Pay in cash when your order is delivered.
+                  </p>
+                </div>
               </div>
             </div>
           </form>
@@ -795,37 +671,31 @@ export function CartCheckoutPage() {
 
           {preview ? (
             <div className="space-y-3 text-xs">
-              <div className="pt-1 flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                <span className="min-w-0">Total Payable Amount</span>
+              <div className="space-y-1.5 pb-2.5 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                <div className="flex justify-between gap-2 text-[#57544F] dark:text-[#B5B0A8]">
+                  <span className="min-w-0">Dress Cost</span>
+                  <span className="font-mono-tabular shrink-0">{formatINR(preview.subtotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2 text-[#57544F] dark:text-[#B5B0A8]">
+                  <span className="min-w-0">Delivery Charges</span>
+                  <span className="font-mono-tabular shrink-0">{formatINR(preview.deliveryTotal)}</span>
+                </div>
+              </div>
+
+              <div className="pt-0.5 flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                <span className="min-w-0">TOTAL PRICE</span>
                 <span className="font-mono-tabular shrink-0">{formatINR(preview.grandTotal)}</span>
               </div>
 
               <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
-                {paymentMethod === 'cod' ? (
-                  <>
-                    <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      <span className="min-w-0">Payable Now</span>
-                      <span className="font-mono-tabular shrink-0">₹0 (Cash on Delivery)</span>
-                    </div>
-                    <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
-                      <span className="min-w-0">Payable on Delivery</span>
-                      <span className="font-mono-tabular font-semibold shrink-0">{formatINR(preview.grandTotal)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      <span className="min-w-0">Payable Now</span>
-                      <span className="font-mono-tabular shrink-0">{formatINR(preview.dueNow)}</span>
-                    </div>
-                    {preview.remainingBalance > 0 && (
-                      <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
-                        <span className="min-w-0">Remaining Balance (Due before dispatch)</span>
-                        <span className="font-mono-tabular shrink-0">{formatINR(preview.remainingBalance)}</span>
-                      </div>
-                    )}
-                  </>
-                )}
+                <div className="flex justify-between gap-2 text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                  <span className="min-w-0">Payable Now</span>
+                  <span className="font-mono-tabular shrink-0">₹0 (Cash on Delivery)</span>
+                </div>
+                <div className="flex justify-between gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                  <span className="min-w-0">Final Amount Payable on Delivery</span>
+                  <span className="font-mono-tabular font-semibold shrink-0">{formatINR(preview.grandTotal)}</span>
+                </div>
               </div>
             </div>
           ) : (
@@ -862,14 +732,8 @@ export function CartCheckoutPage() {
               <Lock className="w-4 h-4 shrink-0" />
               <span>
                 {submitting
-                  ? paymentMethod === 'cod'
-                    ? 'Confirming Cash on Delivery Order...'
-                    : 'Verifying with Payment Gateway...'
-                  : paymentMethod === 'cod'
-                    ? `Place Cash on Delivery Order — ${preview ? formatINR(preview.grandTotal) : ''}`
-                    : paymentGateway.mode === 'live'
-                      ? `Pay ${preview ? formatINR(preview.dueNow) : ''} via Razorpay`
-                      : `Confirm & Verify ${preview ? formatINR(preview.dueNow) : ''} (Demo Mode)`}
+                  ? 'Confirming Cash on Delivery Order...'
+                  : `Place Order (Cash on Delivery — ${preview ? formatINR(preview.grandTotal) : ''})`}
               </span>
             </button>
           )}

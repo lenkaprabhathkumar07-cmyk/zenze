@@ -98,6 +98,7 @@ export interface ProductCustomCharge {
 
 export interface CustomerPriceBreakdown {
   baseDressPrice: number;
+  unitDeliveryCharge?: number;
   fabricPrice: number;
   stitchingFee: number;
   embroideryFee: number;
@@ -124,6 +125,10 @@ export interface CustomerPriceBreakdown {
 }
 
 export interface AdminProductPricing {
+  customerDressPrice?: number | null;
+  deliveryCharges?: number | null;
+  companyProfitInput?: number | null;
+  dressCostSummary?: number;
   dressCost: number;
   fabricCost: number;
   stitchingCost: number;
@@ -404,7 +409,7 @@ export type BannerPlacement =
 export type BannerDestinationType = 'category' | 'product' | 'offer' | 'section' | 'url';
 
 export type LanguageCode = 'en' | 'te' | 'hi';
-export type PreferredPaymentMethod = 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
+export type PreferredPaymentMethod = 'cod';
 
 export interface CustomerPreferences {
   preferredLanguage: LanguageCode;

@@ -78,6 +78,9 @@ export function saveTaxRegistrationConfig(input: Partial<TaxRegistrationConfig>)
 
 interface ProductPricingRow {
   product_id: number;
+  customer_dress_price?: number | null;
+  delivery_charges?: number | null;
+  company_profit?: number | null;
   dress_cost: number;
   fabric_cost: number;
   stitching_cost: number;
@@ -107,7 +110,14 @@ interface ProductPricingRow {
   return_deduction_policy?: string;
 }
 
+function roundMoney(val: number): number {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
 export function computeProductCostSummary(input: {
+  customerDressPrice?: number | null;
+  deliveryCharges?: number | null;
+  companyProfit?: number | null;
   dressCost?: number;
   fabricCost?: number;
   stitchingCost?: number;
@@ -125,6 +135,64 @@ export function computeProductCostSummary(input: {
   sellingPrice?: number;
   taskCompletionPrice?: number | null;
 }) {
+  const usesSimplePricing =
+    input.customerDressPrice !== undefined &&
+    input.customerDressPrice !== null &&
+    Number.isFinite(Number(input.customerDressPrice));
+
+  if (usesSimplePricing) {
+    const customerDressPrice = roundMoney(Math.max(0, Number(input.customerDressPrice) || 0));
+    const deliveryCharges = roundMoney(Math.max(0, Number(input.deliveryCharges ?? input.deliveryExpense ?? 0) || 0));
+    const companyProfitInput = roundMoney(Math.max(0, Number(input.companyProfit ?? input.companyCommission ?? 0) || 0));
+    const dressCostSummary = roundMoney(customerDressPrice + companyProfitInput);
+    const finalSellingPrice = roundMoney(dressCostSummary + deliveryCharges);
+
+    const rawTaskPrice =
+      input.taskCompletionPrice !== undefined &&
+      input.taskCompletionPrice !== null &&
+      Number(input.taskCompletionPrice) > 0
+        ? Math.round(Number(input.taskCompletionPrice))
+        : null;
+    const taskEstimatedBalance =
+      rawTaskPrice !== null
+        ? roundMoney(rawTaskPrice - customerDressPrice - deliveryCharges)
+        : null;
+
+    return {
+      customerDressPrice,
+      deliveryCharges,
+      companyProfitInput,
+      dressCostSummary,
+      dressCost: customerDressPrice,
+      fabricCost: 0,
+      stitchingCost: 0,
+      designCost: 0,
+      embroideryCost: 0,
+      customizationCost: 0,
+      additionalMaterialCost: 0,
+      packagingExpense: 0,
+      deliveryExpense: deliveryCharges,
+      otherExpenses: 0,
+      companyCommission: companyProfitInput,
+      companyAllocation: companyProfitInput,
+      gstRate: 0,
+      gstMode: 'inclusive' as const,
+      gstAmount: 0,
+      sellingPrice: finalSellingPrice,
+      taskCompletionPrice: rawTaskPrice,
+      totalProductCost: customerDressPrice,
+      totalAdditionalExpenses: deliveryCharges,
+      directOperatingCost: roundMoney(customerDressPrice + deliveryCharges),
+      totalInternalCostWithAllocation: finalSellingPrice,
+      companyProfit: companyProfitInput,
+      normalEstimatedBalance: companyProfitInput,
+      taskEstimatedBalance,
+      finalSellingPrice,
+      internalTotalCost: roundMoney(customerDressPrice + deliveryCharges),
+      estimatedMargin: companyProfitInput,
+    };
+  }
+
   const dressCost = Math.max(0, Number(input.dressCost) || 0);
   const fabricCost = Math.max(0, Number(input.fabricCost) || 0);
   const stitchingCost = Math.max(0, Number(input.stitchingCost) || 0);
@@ -200,6 +268,10 @@ export function computeProductCostSummary(input: {
   }
 
   return {
+    customerDressPrice: null,
+    deliveryCharges: null,
+    companyProfitInput: null,
+    dressCostSummary: finalSellingPrice,
     dressCost,
     fabricCost,
     stitchingCost,
@@ -325,12 +397,32 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
   const qty = Math.max(1, Math.floor(opts.quantity ?? 1));
   const variantAdj = Math.round(Number(opts.variantPriceAdjustment ?? 0));
 
-  // Admin-configured Normal Dress Price already includes dress, packing, delivery, and all other costs.
-  const rawSelling = Math.max(0, Math.round(Number(pricing?.selling_price ?? 0)) + variantAdj);
+  const hasSimplePricing =
+    pricing?.customer_dress_price !== null &&
+    pricing?.customer_dress_price !== undefined &&
+    Number.isFinite(Number(pricing.customer_dress_price));
+
+  let unitDressCost = 0;
+  let unitDeliveryCharge = 0;
+  let rawSelling = 0;
+
+  if (hasSimplePricing && pricing) {
+    const unitCustomerDressPrice = Math.max(0, Number(pricing.customer_dress_price) || 0);
+    const unitCompanyProfit = Math.max(0, Number(pricing.company_profit ?? pricing.company_commission ?? 0) || 0);
+    unitDeliveryCharge = roundMoney(Math.max(0, Number(pricing.delivery_charges ?? pricing.delivery_expense ?? 0) || 0));
+    unitDressCost = roundMoney(Math.max(0, unitCustomerDressPrice + unitCompanyProfit + variantAdj));
+    rawSelling = roundMoney(unitDressCost + unitDeliveryCharge);
+  } else {
+    rawSelling = Math.max(0, Math.round(Number(pricing?.selling_price ?? 0)) + variantAdj);
+    unitDressCost = rawSelling;
+    unitDeliveryCharge = 0;
+  }
 
   let unitTotal = rawSelling;
   const originalUnitPrice = rawSelling;
   let taskSpecialPriceApplied = false;
+  let effectiveUnitDressCost = unitDressCost;
+  let effectiveUnitDelivery = unitDeliveryCharge;
 
   // Server-verified ZENZE UNLOCK Price (only when Admin enabled ZENZE UNLOCK for this product and all 6 challenges are verified)
   if (opts.taskUnlockedSpecialPrice) {
@@ -344,17 +436,31 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
       if (specialTotal <= rawSelling) {
         unitTotal = specialTotal;
         taskSpecialPriceApplied = specialTotal < rawSelling;
+        if (hasSimplePricing) {
+          if (specialTotal >= unitDeliveryCharge) {
+            effectiveUnitDelivery = unitDeliveryCharge;
+            effectiveUnitDressCost = roundMoney(specialTotal - unitDeliveryCharge);
+          } else {
+            effectiveUnitDelivery = 0;
+            effectiveUnitDressCost = specialTotal;
+          }
+        } else {
+          effectiveUnitDressCost = specialTotal;
+          effectiveUnitDelivery = 0;
+        }
       }
     }
   }
 
-  const baseDressPrice = unitTotal;
+  // Note: NEVER expose raw customer_dress_price or company_profit in CustomerPriceBreakdown.
+  // baseDressPrice = Dress Cost shown to customer (= Customer Dress Price + Company Profit).
+  const baseDressPrice = effectiveUnitDressCost;
   const fabricPrice = 0;
   const stitchingFee = 0;
   const embroideryFee = 0;
   const customizationFee = 0;
   const packagingCharge = 0;
-  const deliveryCharge = 0;
+  const deliveryCharge = roundMoney(effectiveUnitDelivery * qty);
   const convenienceCharge = 0;
   const urgentStitchingCharge = 0;
   const customCharges: Array<{ name: string; amount: number }> = [];
@@ -364,8 +470,8 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
   const appliedOfferTitle: string | null = null;
   const taxRate = 0;
   const taxAmount = 0;
-  const subtotalBeforeTax = unitTotal * qty;
-  const lineTotal = subtotalBeforeTax;
+  const subtotalBeforeTax = roundMoney(baseDressPrice * qty);
+  const lineTotal = roundMoney(unitTotal * qty);
 
   const clampedAdvPct =
     opts.productType === 'custom_stitching'
@@ -375,10 +481,11 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     opts.productType === 'custom_stitching'
       ? Math.round((lineTotal * clampedAdvPct) / 100)
       : lineTotal;
-  const remainingBalance = Math.max(0, lineTotal - advanceAmount);
+  const remainingBalance = Math.max(0, roundMoney(lineTotal - advanceAmount));
 
   return {
     baseDressPrice,
+    unitDeliveryCharge: effectiveUnitDelivery,
     fabricPrice,
     stitchingFee,
     embroideryFee,
@@ -427,7 +534,19 @@ export function getAdminProductPricing(productId: number): AdminProductPricing |
         : 0;
   const gstMode: 'exclusive' | 'inclusive' = row.gst_mode === 'inclusive' ? 'inclusive' : 'exclusive';
 
+  const hasSimplePricing =
+    row.customer_dress_price !== null &&
+    row.customer_dress_price !== undefined &&
+    Number.isFinite(Number(row.customer_dress_price));
+
   const summary = computeProductCostSummary({
+    customerDressPrice: hasSimplePricing ? Number(row.customer_dress_price) : null,
+    deliveryCharges: hasSimplePricing
+      ? Number(row.delivery_charges ?? row.delivery_expense ?? 0)
+      : null,
+    companyProfit: hasSimplePricing
+      ? Number(row.company_profit ?? row.company_commission ?? 0)
+      : null,
     dressCost: Number(row.dress_cost),
     fabricCost: Number(row.fabric_cost),
     stitchingCost: Number(row.stitching_cost),

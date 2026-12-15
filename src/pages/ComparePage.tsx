@@ -86,11 +86,9 @@ export function ComparePage() {
                 </div>
               </div>
             )}
-            {p.productType === 'custom_stitching' && (
-              <div className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E]">
-                {p.priceBreakdown.advancePercentage}% Advance ({formatINR(p.priceBreakdown.advanceAmount)})
-              </div>
-            )}
+            <div className="text-[11px] font-medium text-[#15803D] dark:text-[#86EFAC]">
+              Cash on Delivery Available
+            </div>
           </div>
         );
       },

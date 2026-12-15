@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bot,
+  CheckCircle2,
   Edit3,
+  Eye,
   Gamepad2,
   Gift,
   Headphones,
@@ -14,9 +15,9 @@ import {
   Scissors,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Star,
   Sun,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -26,7 +27,6 @@ import { useStore } from '../../context/StoreContext';
 import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import type { Category, Product, UserProfile } from '../../shared/types';
-import { AdminAiAssistant } from './AdminAiAssistant';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReferralsRewards } from './AdminReferralsRewards';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
@@ -37,7 +37,6 @@ import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminTasksGames } from './AdminTasksGames';
 
 type AdminNavId =
-  | 'ai_assistant'
   | 'products'
   | 'add_product'
   | 'stitch_requests'
@@ -49,12 +48,12 @@ type AdminNavId =
   | 'support_settings';
 
 const NAV_ITEMS: Array<{
-  id: Exclude<AdminNavId, 'add_product'>;
+  id: AdminNavId;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'ai_assistant', label: 'AI Admin Assistant', icon: Bot },
   { id: 'products', label: 'Products', icon: ShoppingBag },
+  { id: 'add_product', label: 'Add New Product', icon: Plus },
   { id: 'stitch_requests', label: 'Stitch My Dress Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
   { id: 'reviews', label: 'Reviews Moderation', icon: Star },
@@ -76,7 +75,7 @@ interface AdminOverviewData {
 
 export function AdminPanel() {
   const { adminUser, adminToken, setAdminAuth, theme, toggleTheme, refreshStorefront } = useStore();
-  const [activeNav, setActiveNav] = useState<AdminNavId>('ai_assistant');
+  const [activeNav, setActiveNav] = useState<AdminNavId>('products');
   const [productFilter, setProductFilter] = useState<
     'all' | 'ready_to_ship' | 'custom_stitching' | 'real_only' | 'demo_only'
   >('all');
@@ -105,6 +104,10 @@ export function AdminPanel() {
   const [adminProducts, setAdminProducts] = useState<Product[]>([]);
   const [adminCategories, setAdminCategories] = useState<Category[]>([]);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
+  const [deleteTargetProduct, setDeleteTargetProduct] = useState<Product | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
 
@@ -331,6 +334,30 @@ export function AdminPanel() {
     await Promise.all([loadAdminData(), refreshStorefront()]);
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetProduct) return;
+    setDeleteBusy(true);
+    try {
+      const res = await apiRequest<{ deleted?: boolean; unpublished?: boolean; message?: string }>(
+        `/api/admin/products/${deleteTargetProduct.id}`,
+        {
+          method: 'DELETE',
+          token: adminToken,
+        }
+      );
+      await refreshAll();
+      setCatalogNotice(
+        res.message ||
+          (res.deleted
+            ? `Deleted "${deleteTargetProduct.name}" from the catalog.`
+            : `Updated "${deleteTargetProduct.name}".`)
+      );
+      setDeleteTargetProduct(null);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const realProductsCount = adminProducts.filter((p) => !p.isDemo).length;
   const demoProductsCount = adminProducts.filter((p) => p.isDemo).length;
   const publishedDemoCount = adminProducts.filter((p) => p.isDemo && p.isPublished).length;
@@ -355,9 +382,9 @@ export function AdminPanel() {
   const activeTitle =
     activeNav === 'add_product'
       ? editingProduct
-        ? 'Edit Dress'
-        : 'Upload New Dress'
-      : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'AI Admin Assistant';
+        ? `Edit Product: ${editingProduct.name}`
+        : 'Add New Product'
+      : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'Products';
 
   return (
     <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
@@ -368,7 +395,7 @@ export function AdminPanel() {
         />
       )}
 
-      {/* Clean 4-Module Admin Sidebar */}
+      {/* Clean Admin Sidebar */}
       <aside
         aria-label="Admin sidebar navigation"
         className={`fixed inset-y-0 left-0 z-50 h-screen supports-[height:100dvh]:h-dvh w-[min(17rem,85vw)] md:w-64 shrink-0 border-r border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141417] flex flex-col overflow-hidden transform transition-transform md:static md:h-full md:translate-x-0 ${
@@ -378,7 +405,7 @@ export function AdminPanel() {
         <div className="h-16 shrink-0 px-5 border-b border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between">
           <BrandLogo variant="simplified" imgClassName="h-7" />
           <div className="flex items-center gap-2">
-            <span className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium">Smart Admin</span>
+            <span className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] font-medium">Admin</span>
             <button
               type="button"
               onClick={() => setMobileNavOpen(false)}
@@ -393,13 +420,15 @@ export function AdminPanel() {
         <nav className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active =
-              activeNav === item.id || (item.id === 'products' && activeNav === 'add_product');
+            const active = activeNav === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => {
+                  if (item.id === 'add_product') {
+                    setEditingProduct(null);
+                  }
                   setActiveNav(item.id);
                   setMobileNavOpen(false);
                   mainScrollRef.current?.scrollTo({ top: 0 });
@@ -454,7 +483,7 @@ export function AdminPanel() {
               <Menu className="w-4 h-4" />
             </button>
             <span className="truncate">
-              <span className="hidden sm:inline">ZENZE Smart Admin / </span>
+              <span className="hidden sm:inline">ZENZE Admin / </span>
               <strong className="text-[#141413] dark:text-[#F5F3EE]">{activeTitle}</strong>
             </span>
           </div>
@@ -471,17 +500,6 @@ export function AdminPanel() {
             <button
               type="button"
               onClick={() => {
-                setActiveNav('ai_assistant');
-                mainScrollRef.current?.scrollTo({ top: 0 });
-              }}
-              className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer hover:border-[#8C1D2F]"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#8C1D2F]" />
-              <span>AI Upload</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setEditingProduct(null);
                 setActiveNav('add_product');
                 mainScrollRef.current?.scrollTo({ top: 0 });
@@ -489,7 +507,7 @@ export function AdminPanel() {
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="hidden min-[360px]:inline">Manual Upload</span>
+              <span>Add New Product</span>
             </button>
           </div>
         </header>
@@ -519,10 +537,6 @@ export function AdminPanel() {
                   </div>
                 ))}
               </div>
-            )}
-
-            {activeNav === 'ai_assistant' && (
-              <AdminAiAssistant token={adminToken} onProductPublished={refreshAll} />
             )}
 
             {activeNav === 'products' && (
@@ -555,81 +569,98 @@ export function AdminPanel() {
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveNav('ai_assistant')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] rounded-md cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Upload with AI</span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Search by name, code, category..."
+                      className="px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs min-w-[200px]"
+                    />
                     <button
                       type="button"
                       onClick={() => {
                         setEditingProduct(null);
                         setActiveNav('add_product');
+                        mainScrollRef.current?.scrollTo({ top: 0 });
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add Dress Manually</span>
+                      <span>Add New Product</span>
                     </button>
                   </div>
                 </div>
+
+                {catalogNotice && (
+                  <div className="p-3 rounded-lg bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#BBF7D0] text-xs flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{catalogNotice}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogNotice(null)}
+                      className="text-[11px] underline cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {demoProductsCount > 0 && (
                   <div className="p-3.5 rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/70 dark:bg-[#422006]/40 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div className="text-[#92400E] dark:text-[#FCD34D]">
                       <strong>DEMO / TEST CATALOG:</strong> {demoProductsCount} testing products ({publishedDemoCount} visible on storefront, {demoProductsCount - publishedDemoCount} hidden). Real products: {realProductsCount}.
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={productSearch}
-                        onChange={(e) => setProductSearch(e.target.value)}
-                        placeholder="Search by name, code, category..."
-                        className="px-3 py-1.5 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs min-w-[210px]"
-                      />
-                      <button
-                        type="button"
-                        disabled={demoBulkBusy}
-                        onClick={async () => {
-                          setDemoBulkBusy(true);
-                          try {
-                            await apiRequest('/api/admin/demo-products/visibility', {
-                              method: 'POST',
-                              token: adminToken,
-                              body: { isPublished: publishedDemoCount === 0 },
-                            });
-                            await refreshAll();
-                          } finally {
-                            setDemoBulkBusy(false);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-md border border-[#141413]/20 dark:border-white/20 bg-white dark:bg-[#16161A] font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        {publishedDemoCount > 0 ? 'Hide All Demo Products' : 'Publish All Demo Products'}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={demoBulkBusy}
+                      onClick={async () => {
+                        setDemoBulkBusy(true);
+                        try {
+                          await apiRequest('/api/admin/demo-products/visibility', {
+                            method: 'POST',
+                            token: adminToken,
+                            body: { isPublished: publishedDemoCount === 0 },
+                          });
+                          await refreshAll();
+                        } finally {
+                          setDemoBulkBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-md border border-[#141413]/20 dark:border-white/20 bg-white dark:bg-[#16161A] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {publishedDemoCount > 0 ? 'Hide All Demo Products' : 'Publish All Demo Products'}
+                    </button>
                   </div>
                 )}
 
                 <div className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-xs">
+                  <table className="w-full min-w-[820px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
-                        <th className="py-2 pr-4">Dress</th>
+                        <th className="py-2 pr-4">Product</th>
                         <th className="py-2 pr-4">Type</th>
-                        <th className="py-2 pr-4">Normal Price</th>
+                        <th className="py-2 pr-4">Dress Cost</th>
+                        <th className="py-2 pr-4">Delivery</th>
+                        <th className="py-2 pr-4">Total Price</th>
                         <th className="py-2 pr-4">Stock</th>
-                        <th className="py-2 pr-4">Special Price (ZENZE Unlock)</th>
-                        <th className="py-2 pr-4">Status</th>
+                        <th className="py-2 pr-4">ZENZE Unlock</th>
+                        <th className="py-2 pr-4">Availability</th>
                         <th className="py-2 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E8E4DC]/60 dark:divide-[#27272C]/60">
-                      {filteredProducts.map((p) => (
+                      {filteredProducts.map((p) => {
+                        const dressCostDisplay =
+                          p.priceBreakdown?.baseDressPrice ?? p.adminPricing?.dressCostSummary ?? p.adminPricing?.sellingPrice ?? 0;
+                        const deliveryDisplay =
+                          p.priceBreakdown?.unitDeliveryCharge ?? p.adminPricing?.deliveryCharges ?? 0;
+                        const totalPriceDisplay =
+                          p.priceBreakdown?.unitTotal ?? p.adminPricing?.sellingPrice ?? 0;
+                        const namedShades = p.variants.filter((v) => v.colorName.trim() !== '').length;
+                        return (
                         <tr key={p.id}>
                           <td className="py-3 pr-4">
                             <div className="flex items-center gap-3">
@@ -645,12 +676,13 @@ export function AdminPanel() {
                                   <span className="font-semibold">{p.name}</span>
                                   {p.isDemo && (
                                     <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#422006] dark:text-[#FCD34D] text-[10px] font-semibold">
-                                      DEMO / TEST PRODUCT
+                                      DEMO
                                     </span>
                                   )}
                                 </div>
                                 <div className="text-[11px] text-[#6B6862]">
-                                  <span className="font-mono-tabular">{p.productCode}</span> · {p.parentSection} · {p.categoryName} · {p.variants.length} shades
+                                  <span className="font-mono-tabular">{p.productCode}</span> · {p.parentSection} · {p.categoryName}
+                                  {namedShades > 0 ? ` · ${namedShades} colour${namedShades === 1 ? '' : 's'}` : ''}
                                 </div>
                               </div>
                             </div>
@@ -660,13 +692,14 @@ export function AdminPanel() {
                               ? `Custom (${p.advancePercentage}% adv)`
                               : 'Ready-to-Ship'}
                           </td>
+                          <td className="py-3 pr-4 font-mono-tabular">
+                            {formatINR(dressCostDisplay)}
+                          </td>
+                          <td className="py-3 pr-4 font-mono-tabular">
+                            {formatINR(deliveryDisplay)}
+                          </td>
                           <td className="py-3 pr-4 font-mono-tabular font-semibold">
-                            {formatINR(p.priceBreakdown?.unitTotal ?? p.adminPricing?.sellingPrice ?? 0)}
-                            {p.priceBreakdown && p.priceBreakdown.originalUnitPrice > p.priceBreakdown.unitTotal && (
-                              <span className="ml-1.5 text-[11px] text-[#8E8980] line-through font-normal">
-                                {formatINR(p.priceBreakdown.originalUnitPrice)}
-                              </span>
-                            )}
+                            {formatINR(totalPriceDisplay)}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular">
                             {p.totalStockQty ?? 0}
@@ -696,34 +729,39 @@ export function AdminPanel() {
                               {p.isPublished ? 'Published' : 'Hidden'}
                             </button>
                           </td>
-                          <td className="py-3 text-right space-x-2">
+                          <td className="py-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewingProduct(p)}
+                              className="inline-flex items-center gap-1 px-2 py-1 border border-[#E8E4DC] dark:border-[#27272C] rounded cursor-pointer hover:bg-[#FAF9F7] dark:hover:bg-[#1E1E24]"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingProduct(p);
                                 setActiveNav('add_product');
+                                mainScrollRef.current?.scrollTo({ top: 0 });
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8E4DC] dark:border-[#27272C] rounded cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 border border-[#E8E4DC] dark:border-[#27272C] rounded cursor-pointer hover:bg-[#FAF9F7] dark:hover:bg-[#1E1E24]"
                             >
                               <Edit3 className="w-3 h-3" />
                               <span>Edit</span>
                             </button>
                             <button
                               type="button"
-                              onClick={async () => {
-                                await apiRequest(`/api/admin/products/${p.id}`, {
-                                  method: 'DELETE',
-                                  token: adminToken,
-                                });
-                                await refreshAll();
-                              }}
-                              className="px-2.5 py-1 text-[#DC2626] cursor-pointer"
+                              onClick={() => setDeleteTargetProduct(p)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[#DC2626] border border-transparent hover:border-[#FECACA] rounded cursor-pointer"
                             >
-                              Delete
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -736,7 +774,9 @@ export function AdminPanel() {
                 categories={adminCategories}
                 initialProduct={editingProduct}
                 onSaved={async () => {
+                  const wasEditing = Boolean(editingProduct);
                   await refreshAll();
+                  setCatalogNotice(wasEditing ? 'Product changes saved.' : 'New product published to ZENZE.');
                   setEditingProduct(null);
                   setActiveNav('products');
                 }}
@@ -781,6 +821,199 @@ export function AdminPanel() {
           </div>
         </main>
       </div>
+
+      {/* Product Details Inspection Modal */}
+      {viewingProduct && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[88dvh] overflow-y-auto rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 sm:p-6 space-y-5 text-xs">
+            <div className="flex items-start justify-between gap-4 border-b border-[#E8E4DC] dark:border-[#27272C] pb-4">
+              <div>
+                <p className="text-[11px] font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
+                  {viewingProduct.productCode} · {viewingProduct.parentSection} / {viewingProduct.categoryName}
+                </p>
+                <h3 className="font-display text-2xl font-semibold mt-0.5">{viewingProduct.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingProduct(null)}
+                aria-label="Close product details"
+                className="p-1.5 rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] font-mono-tabular">
+              <div>
+                <span className="block text-[10px] text-[#6B6862]">Customer Dress Price</span>
+                <strong>
+                  {formatINR(
+                    viewingProduct.adminPricing?.customerDressPrice ??
+                      viewingProduct.adminPricing?.dressCost ??
+                      0
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span className="block text-[10px] text-[#6B6862]">Company Profit</span>
+                <strong className="text-[#16A34A]">
+                  {formatINR(
+                    viewingProduct.adminPricing?.companyProfitInput ??
+                      viewingProduct.adminPricing?.companyProfit ??
+                      0
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span className="block text-[10px] text-[#6B6862]">Dress Cost</span>
+                <strong>{formatINR(viewingProduct.priceBreakdown.baseDressPrice)}</strong>
+              </div>
+              <div>
+                <span className="block text-[10px] text-[#6B6862]">Delivery Charges</span>
+                <strong>{formatINR(viewingProduct.priceBreakdown.unitDeliveryCharge ?? 0)}</strong>
+              </div>
+              <div>
+                <span className="block text-[10px] text-[#6B6862]">Final Price</span>
+                <strong className="text-[#8C1D2F] dark:text-[#E06D7E]">
+                  {formatINR(viewingProduct.priceBreakdown.unitTotal)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">Description &amp; Fabric</p>
+              <p className="text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                {viewingProduct.description || 'No description added.'}
+              </p>
+              <p className="text-[#6B6862] dark:text-[#A39F97]">
+                Fabric: <strong className="text-[#141413] dark:text-[#F5F3EE]">{viewingProduct.fabricName || viewingProduct.dressMaterial || '—'}</strong>
+                {viewingProduct.fabricComposition ? ` · ${viewingProduct.fabricComposition}` : ''}
+                {viewingProduct.fabricQuality ? ` · ${viewingProduct.fabricQuality}` : ''}
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Photo &amp; Colour Sections ({viewingProduct.variants.length})
+              </p>
+              <div className="space-y-3">
+                {viewingProduct.variants.map((v, idx) => (
+                  <div
+                    key={v.id}
+                    className="p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 font-semibold">
+                        {v.colorName.trim() ? (
+                          <>
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/20"
+                              style={{ backgroundColor: v.colorHex }}
+                            />
+                            <span>{v.colorName}</span>
+                          </>
+                        ) : (
+                          <span>Photo Section #{idx + 1} (No Colour Selected)</span>
+                        )}
+                      </span>
+                      <span className="text-[11px] text-[#6B6862]">
+                        {!v.isEnabled ? 'Hidden' : v.isOutOfStock ? 'Out of Stock' : 'Available'} · Stock: {v.totalStockQty ?? 0}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {v.images.map((imgUrl, i) => (
+                        <div key={`${imgUrl}-${i}`} className="w-14 h-18 rounded overflow-hidden border border-[#E8E4DC] dark:border-[#27272C]">
+                          <SmartImage src={imgUrl} alt={v.colorName || viewingProduct.name} className="w-full h-full object-cover" />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {v.inventory.map((inv) => (
+                        <span
+                          key={inv.sizeCode}
+                          className={`px-2 py-0.5 rounded border font-mono-tabular ${
+                            inv.stockQty > 0
+                              ? 'border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]'
+                              : 'border-[#DC2626]/40 text-[#DC2626]'
+                          }`}
+                        >
+                          {inv.sizeCode}: {inv.stockQty}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => setViewingProduct(null)}
+                className="px-4 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewingProduct;
+                  setViewingProduct(null);
+                  setEditingProduct(target);
+                  setActiveNav('add_product');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#8C1D2F] text-white font-medium cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Edit Product</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Product Confirmation Modal */}
+      {deleteTargetProduct && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Delete Product?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetProduct(null)}
+                aria-label="Cancel delete"
+                className="p-1 rounded hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+              Are you sure you want to delete <strong>{deleteTargetProduct.name}</strong> ({deleteTargetProduct.productCode})? Products with existing customer orders will be safely hidden instead of breaking order history.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTargetProduct(null)}
+                className="px-3.5 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-md bg-[#DC2626] text-white font-medium cursor-pointer disabled:opacity-50"
+              >
+                {deleteBusy ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pwModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -863,4 +1096,3 @@ export function AdminPanel() {
     </div>
   );
 }
-

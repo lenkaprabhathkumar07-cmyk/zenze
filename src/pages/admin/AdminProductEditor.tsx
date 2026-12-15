@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
-import type { Category, Product, ProductCustomCharge, ProductType } from '../../shared/types';
+import type { Category, Product, ProductType } from '../../shared/types';
 
 interface VariantDraft {
   id?: number;
@@ -16,14 +16,40 @@ interface VariantDraft {
   inventory: Array<{ sizeCode: string; stockQty: number; sku: string }>;
 }
 
-const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+const INITIAL_SECTION_PRESETS: Array<{ placeholderColor: string; defaultHex: string }> = [
+  { placeholderColor: 'White', defaultHex: '#FFFFFF' },
+  { placeholderColor: 'Black', defaultHex: '#141413' },
+  { placeholderColor: 'Blue', defaultHex: '#1E3A8A' },
+  { placeholderColor: 'Green', defaultHex: '#166534' },
+  { placeholderColor: 'Beige', defaultHex: '#D6C7B2' },
+];
+
 const SIZE_PRESETS: Array<{ id: string; label: string; sizes: string[] }> = [
   { id: 'mens_shirts', label: "Men's Shirts (S–XXL)", sizes: ['S', 'M', 'L', 'XL', 'XXL'] },
   { id: 'mens_pants', label: "Men's Pants / Jeans (28–38)", sizes: ['28', '30', '32', '34', '36', '38'] },
   { id: 'girls_standard', label: 'Girls Standard (XS–XXL)', sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL'] },
   { id: 'girls_numeric', label: 'Girls Numeric / Jeans (26–36)', sizes: ['26', '28', '30', '32', '34', '36'] },
 ];
-const QUICK_SIZE_SUGGESTIONS = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '26', '28', '30', '32', '34', '36', '38', '40', 'Custom'];
+
+const QUICK_SIZE_SUGGESTIONS = [
+  'XS',
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+  '26',
+  '28',
+  '30',
+  '32',
+  '34',
+  '36',
+  '38',
+  '40',
+  'Custom',
+];
+
 const FASHION_STYLE_TAG_OPTIONS = [
   'Casual Wear',
   'Streetwear',
@@ -43,6 +69,23 @@ const FASHION_STYLE_TAG_OPTIONS = [
   'Tops',
 ];
 
+function createEmptyVariantDraft(defaultHex = '#141413', pType: ProductType = 'ready_to_ship'): VariantDraft {
+  const sizes = pType === 'custom_stitching' ? [...DEFAULT_SIZES, 'Custom'] : DEFAULT_SIZES;
+  return {
+    colorName: '',
+    colorHex: defaultHex,
+    priceAdjustment: 0,
+    isEnabled: true,
+    isOutOfStock: false,
+    images: [],
+    inventory: sizes.map((s) => ({
+      sizeCode: s,
+      stockQty: pType === 'custom_stitching' ? 99 : 5,
+      sku: '',
+    })),
+  };
+}
+
 export function AdminProductEditor({
   adminToken,
   categories,
@@ -61,19 +104,18 @@ export function AdminProductEditor({
   const isEditing = Boolean(initialProduct);
   const canPublishDirect = !staffMode || staffMode.canPublish;
 
+  // Section 1: Product Information
   const [name, setName] = useState(initialProduct?.name || '');
-  const [productType, setProductType] = useState<ProductType>(
-    initialProduct?.productType || 'ready_to_ship'
-  );
+  const [description, setDescription] = useState(initialProduct?.description || '');
   const [categoryId, setCategoryId] = useState<number>(
     initialProduct?.categoryId || categories[0]?.id || 1
   );
-  const [collectionName, setCollectionName] = useState(
-    initialProduct?.collectionName || 'ZENZE'
+  const [productType, setProductType] = useState<ProductType>(
+    initialProduct?.productType || 'ready_to_ship'
   );
-  const [supplierName, setSupplierName] = useState(initialProduct?.supplierName || '');
-  const [supplierContact, setSupplierContact] = useState(initialProduct?.supplierContact || '');
-  const [description, setDescription] = useState(initialProduct?.description || '');
+  const [advancePercentage, setAdvancePercentage] = useState(
+    initialProduct?.advancePercentage || 30
+  );
   const [isPublished, setIsPublished] = useState(
     canPublishDirect ? (initialProduct?.isPublished ?? true) : false
   );
@@ -85,15 +127,15 @@ export function AdminProductEditor({
     initialProduct?.estimatedStitchingDays ??
       (initialProduct?.productType === 'custom_stitching' ? 10 : 5)
   );
-  const [advancePercentage, setAdvancePercentage] = useState(
-    initialProduct?.advancePercentage || 30
-  );
 
-  // Garment Specs
+  // Fabric Details & Additional Specs
   const [fabricName, setFabricName] = useState(initialProduct?.fabricName || '');
   const [fabricComposition, setFabricComposition] = useState(initialProduct?.fabricComposition || '');
   const [fabricQuality, setFabricQuality] = useState(initialProduct?.fabricQuality || '');
   const [dressMaterial, setDressMaterial] = useState(initialProduct?.dressMaterial || '');
+  const [collectionName, setCollectionName] = useState(initialProduct?.collectionName || 'ZENZE');
+  const [supplierName, setSupplierName] = useState(initialProduct?.supplierName || '');
+  const [supplierContact, setSupplierContact] = useState(initialProduct?.supplierContact || '');
   const [dressLength, setDressLength] = useState(initialProduct?.dressLength || '');
   const [neckDesign, setNeckDesign] = useState(initialProduct?.neckDesign || '');
   const [sleeveType, setSleeveType] = useState(initialProduct?.sleeveType || '');
@@ -118,46 +160,43 @@ export function AdminProductEditor({
     initialProduct?.returnPolicy || '7-day exchange policy on unworn garments.'
   );
 
-  // Pricing & Cost Control
+  // Section 2: 3 Simple Pricing Inputs
   const ap = initialProduct?.adminPricing;
-  const [dressCost, setDressCost] = useState(ap?.dressCost ?? 150);
-  const [fabricCost, setFabricCost] = useState(ap?.fabricCost ?? 0);
-  const [stitchingCost, setStitchingCost] = useState(ap?.stitchingCost ?? 0);
-  const [designCost, setDesignCost] = useState(ap?.designCost ?? 0);
-  const [embroideryCost, setEmbroideryCost] = useState(ap?.embroideryCost ?? 0);
-  const [customizationCost, setCustomizationCost] = useState(ap?.customizationCost ?? 0);
-  const [additionalMaterialCost, setAdditionalMaterialCost] = useState(ap?.additionalMaterialCost ?? 0);
-  const [packagingExpense, setPackagingExpense] = useState(ap?.packagingExpense ?? 50);
-  const [deliveryExpense, setDeliveryExpense] = useState(ap?.deliveryExpense ?? 50);
-  const [otherExpenses, setOtherExpenses] = useState(ap?.otherExpenses ?? 0);
-  const [companyCommission, setCompanyCommission] = useState(ap?.companyCommission ?? 50);
-  const [gstRate, setGstRate] = useState(ap?.gstRate ?? 0);
-  const [gstMode, setGstMode] = useState<'exclusive' | 'inclusive'>(ap?.gstMode ?? 'inclusive');
-  const [sellingPrice, setSellingPrice] = useState(ap?.sellingPrice ?? 499);
+  const hasSavedSimplePricing =
+    ap?.customerDressPrice !== null &&
+    ap?.customerDressPrice !== undefined &&
+    Number.isFinite(Number(ap.customerDressPrice));
+
+  const initialDeliveryCharges = isEditing
+    ? hasSavedSimplePricing
+      ? Math.max(0, Number(ap?.deliveryCharges ?? 0))
+      : Math.max(0, Number(ap?.deliveryExpense ?? 0))
+    : 50;
+
+  const initialCompanyProfit = isEditing
+    ? hasSavedSimplePricing
+      ? Math.max(0, Number(ap?.companyProfitInput ?? 0))
+      : Math.max(0, Number(ap?.companyCommission ?? 0))
+    : 30;
+
+  const initialCustomerDressPrice = isEditing
+    ? hasSavedSimplePricing
+      ? Math.max(0, Number(ap?.customerDressPrice ?? 0))
+      : Math.max(0, Number(ap?.sellingPrice ?? 499) - initialDeliveryCharges - initialCompanyProfit)
+    : 150;
+
+  const [customerDressPrice, setCustomerDressPrice] = useState<number>(initialCustomerDressPrice);
+  const [deliveryCharges, setDeliveryCharges] = useState<number>(initialDeliveryCharges);
+  const [companyProfit, setCompanyProfit] = useState<number>(initialCompanyProfit);
+
   const [tasksEnabled, setTasksEnabled] = useState<boolean>(
-    isEditing
-      ? Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false)
-      : false
+    isEditing ? Boolean(initialProduct?.tasksEnabled ?? ap?.tasksEnabled ?? false) : false
   );
   const [taskCompletionPrice, setTaskCompletionPrice] = useState<number>(
-    isEditing
-      ? Number(initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 350)
-      : 350
+    isEditing ? Number(initialProduct?.taskCompletionPrice ?? ap?.taskCompletionPrice ?? 180) : 180
   );
-  const [discountType, setDiscountType] = useState<'none' | 'flat' | 'percent'>(ap?.discountType ?? 'none');
-  const [discountValue, setDiscountValue] = useState(ap?.discountValue ?? 0);
-  const [taxType, setTaxType] = useState<'global' | 'flat' | 'percent'>(ap?.taxType ?? 'global');
-  const [taxValue, setTaxValue] = useState(ap?.taxValue ?? ap?.gstRate ?? 0);
-  const [overridePackaging, setOverridePackaging] = useState<string>(
-    ap?.overridePackagingCharge !== null && ap?.overridePackagingCharge !== undefined
-      ? String(ap.overridePackagingCharge)
-      : ''
-  );
-  const [overrideDelivery, setOverrideDelivery] = useState<string>(
-    ap?.overrideDeliveryCharge !== null && ap?.overrideDeliveryCharge !== undefined
-      ? String(ap.overrideDeliveryCharge)
-      : ''
-  );
+
+  // Optional return policy overrides preserved in collapsed details
   const [returnPickupCharge, setReturnPickupCharge] = useState<number>(ap?.returnPickupCharge ?? 0);
   const [refundAmountOverride, setRefundAmountOverride] = useState<string>(
     ap?.refundAmountOverride !== null && ap?.refundAmountOverride !== undefined
@@ -171,41 +210,59 @@ export function AdminProductEditor({
     ap?.returnDeductionPolicy || ''
   );
 
-  const [customCharges, setCustomCharges] = useState<ProductCustomCharge[]>(
-    initialProduct?.customCharges || []
-  );
+  const [primaryImages, setPrimaryImages] = useState<string[]>(initialProduct?.primaryImages || []);
 
-  const [primaryImages, setPrimaryImages] = useState<string[]>(
-    initialProduct?.primaryImages || []
-  );
-
-  const [variants, setVariants] = useState<VariantDraft[]>(
-    initialProduct?.variants?.map((v) => ({
-      id: v.id,
-      colorName: v.colorName,
-      colorHex: v.colorHex,
-      priceAdjustment: v.priceAdjustment,
-      isEnabled: v.isEnabled,
-      isOutOfStock: Boolean(v.isOutOfStock),
-      images: v.images,
-      inventory: v.inventory,
-    })) || [
-      {
-        colorName: 'Crimson Red',
-        colorHex: '#8C1D2F',
-        priceAdjustment: 0,
-        isEnabled: true,
-        isOutOfStock: false,
-        images: [],
-        inventory: DEFAULT_SIZES.map((s) => ({ sizeCode: s, stockQty: 5, sku: '' })),
-      },
-    ]
-  );
+  // Section 3: Initially 5 Photo & Colour Upload Sections when creating a new product
+  const [variants, setVariants] = useState<VariantDraft[]>(() => {
+    if (initialProduct?.variants && initialProduct.variants.length > 0) {
+      return initialProduct.variants.map((v) => ({
+        id: v.id,
+        colorName: v.colorName,
+        colorHex: v.colorHex || '#141413',
+        priceAdjustment: v.priceAdjustment,
+        isEnabled: v.isEnabled,
+        isOutOfStock: Boolean(v.isOutOfStock),
+        images: v.images,
+        inventory: v.inventory,
+      }));
+    }
+    return INITIAL_SECTION_PRESETS.map((preset) =>
+      createEmptyVariantDraft(preset.defaultHex, initialProduct?.productType || 'ready_to_ship')
+    );
+  });
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
   const [newSizeInputs, setNewSizeInputs] = useState<Record<number, string>>({});
+
+  // Live 3-input Pricing Calculation
+  const pricingSummary = useMemo(() => {
+    const baseDress = Math.max(0, Number(customerDressPrice) || 0);
+    const profit = Math.max(0, Number(companyProfit) || 0);
+    const delivery = Math.max(0, Number(deliveryCharges) || 0);
+    const dressCost = Math.round((baseDress + profit) * 100) / 100;
+    const finalCustomerPrice = Math.round((dressCost + delivery) * 100) / 100;
+    return {
+      customerDressPrice: baseDress,
+      companyProfit: profit,
+      deliveryCharges: delivery,
+      dressCost,
+      finalCustomerPrice,
+    };
+  }, [customerDressPrice, companyProfit, deliveryCharges]);
+
+  const totalStockPreview = useMemo(
+    () =>
+      variants.reduce(
+        (sum, v) =>
+          v.images.length > 0 || v.colorName.trim() !== '' || Boolean(v.id)
+            ? sum + v.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0)
+            : sum,
+        0
+      ),
+    [variants]
+  );
 
   const applySizePresetToAllVariants = (presetSizes: string[]) => {
     const finalSizes =
@@ -261,132 +318,13 @@ export function AdminProductEditor({
     );
   };
 
-  const totalProductCost = useMemo(
-    () =>
-      Number(dressCost) +
-      Number(fabricCost) +
-      Number(stitchingCost) +
-      Number(designCost) +
-      Number(embroideryCost) +
-      Number(customizationCost),
-    [dressCost, fabricCost, stitchingCost, designCost, embroideryCost, customizationCost]
-  );
-
-  const totalAdditionalExpenses = useMemo(() => {
-    const internalExtras = customCharges
-      .filter((c) => c.isEnabled && c.chargeScope === 'internal_cost')
-      .reduce((s, c) => s + Number(c.amount || 0), 0);
-    return (
-      Number(packagingExpense) +
-      Number(deliveryExpense) +
-      Number(otherExpenses) +
-      Number(additionalMaterialCost) +
-      internalExtras
-    );
-  }, [packagingExpense, deliveryExpense, otherExpenses, additionalMaterialCost, customCharges]);
-
-  const internalCostSum = totalProductCost + totalAdditionalExpenses;
-
-  const netSellingPreview = useMemo(() => {
-    const disc =
-      discountType === 'flat'
-        ? Number(discountValue)
-        : discountType === 'percent'
-          ? Math.round((Number(sellingPrice) * Number(discountValue)) / 100)
-          : 0;
-    const customerExtras = customCharges
-      .filter((c) => c.isEnabled && c.chargeScope === 'customer_visible')
-      .reduce((s, c) => s + Number(c.amount || 0), 0);
-    return Math.max(0, Number(sellingPrice) - disc) + customerExtras;
-  }, [sellingPrice, discountType, discountValue, customCharges]);
-
-  const gstPreview = useMemo(() => {
-    const rate = Math.max(0, Number(gstRate) || 0);
-    const taskRaw = Math.max(0, Number(taskCompletionPrice) || 0);
-    const alloc = Math.max(0, Number(companyCommission) || 0);
-    const totalWithAllocation = Math.round((internalCostSum + alloc) * 100) / 100;
-    if (gstMode === 'inclusive') {
-      const finalPrice = netSellingPreview;
-      const netExGst = rate > 0 ? Math.round((finalPrice / (1 + rate / 100)) * 100) / 100 : finalPrice;
-      const gstAmount = Math.round((finalPrice - netExGst) * 100) / 100;
-      const taskNetExGst = rate > 0 ? Math.round((taskRaw / (1 + rate / 100)) * 100) / 100 : taskRaw;
-      return {
-        netExGst,
-        gstAmount,
-        finalCustomerPrice: finalPrice,
-        companyProfit: Math.round((netExGst - internalCostSum) * 100) / 100,
-        taskEstimatedBalance: Math.round((taskNetExGst - internalCostSum) * 100) / 100,
-        companyAllocation: alloc,
-        totalWithAllocation,
-      };
-    }
-    const netExGst = netSellingPreview;
-    const gstAmount = Math.round(((netExGst * rate) / 100) * 100) / 100;
-    return {
-      netExGst,
-      gstAmount,
-      finalCustomerPrice: Math.round((netExGst + gstAmount) * 100) / 100,
-      companyProfit: Math.round((netExGst - internalCostSum) * 100) / 100,
-      taskEstimatedBalance: Math.round((taskRaw - internalCostSum) * 100) / 100,
-      companyAllocation: alloc,
-      totalWithAllocation,
-    };
-  }, [netSellingPreview, taskCompletionPrice, companyCommission, gstRate, gstMode, internalCostSum]);
-
-  const refundPricingPreview = useMemo(() => {
-    const customerPaidAmount = gstPreview.finalCustomerPrice;
-    const pickupCharge = Math.max(0, Number(returnPickupCharge) || 0);
-    const applicableDisclosedDeductions = returnDeductionDisclosed
-      ? Math.min(customerPaidAmount, pickupCharge)
-      : 0;
-    const computedRefund = Math.max(
-      0,
-      Math.round((customerPaidAmount - applicableDisclosedDeductions) * 100) / 100
-    );
-    const parsedOverride =
-      refundAmountOverride.trim() !== '' ? Number(refundAmountOverride) : null;
-    const finalRefundAmount =
-      parsedOverride !== null && Number.isFinite(parsedOverride)
-        ? Math.min(customerPaidAmount, Math.max(0, Math.round(parsedOverride * 100) / 100))
-        : computedRefund;
-    return {
-      customerPaidAmount,
-      pickupCharge,
-      applicableDisclosedDeductions,
-      finalRefundAmount,
-    };
-  }, [
-    gstPreview.finalCustomerPrice,
-    returnPickupCharge,
-    returnDeductionDisclosed,
-    refundAmountOverride,
-  ]);
-
-  const totalStockPreview = useMemo(
-    () =>
-      variants.reduce(
-        (sum, v) => sum + v.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0),
-        0
-      ),
-    [variants]
-  );
-
-  const applyCommissionToSellingPrice = () => {
-    const targetNet = internalCostSum + Math.max(0, Number(companyCommission) || 0);
-    const rate = Math.max(0, Number(gstRate) || 0);
-    const computedSelling =
-      gstMode === 'inclusive' ? Math.round(targetNet * (1 + rate / 100)) : Math.round(targetNet);
-    setSellingPrice(computedSelling);
-    setTaxType('percent');
-    setTaxValue(rate);
-  };
-
   const handleFileUpload = async (
     file: File,
     onUrl: (url: string) => void,
     targetKey: string
   ) => {
     setUploadingTarget(targetKey);
+    setError(null);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -412,6 +350,71 @@ export function AdminProductEditor({
     setSaving(true);
     setError(null);
     try {
+      if (!name.trim()) {
+        setError('Please enter a Product Name.');
+        setSaving(false);
+        return;
+      }
+
+      if (
+        !Number.isFinite(pricingSummary.customerDressPrice) ||
+        pricingSummary.customerDressPrice < 0 ||
+        !Number.isFinite(pricingSummary.deliveryCharges) ||
+        pricingSummary.deliveryCharges < 0 ||
+        !Number.isFinite(pricingSummary.companyProfit) ||
+        pricingSummary.companyProfit < 0
+      ) {
+        setError('Pricing inputs cannot be negative.');
+        setSaving(false);
+        return;
+      }
+
+      if (pricingSummary.finalCustomerPrice <= 0) {
+        setError('Total Price must be greater than ₹0.');
+        setSaving(false);
+        return;
+      }
+
+      // Filter out untouched blank new upload sections (where neither photo nor colour name was added)
+      const activeVariantsToSubmit = variants
+        .filter((v) => Boolean(v.id) || v.images.length > 0 || v.colorName.trim() !== '')
+        .map((v) => ({
+          ...v,
+          colorName: v.colorName.trim(),
+          colorHex: /^#[0-9A-Fa-f]{6}$/.test(v.colorHex.trim()) ? v.colorHex.trim().toUpperCase() : '#141413',
+        }));
+
+      if (activeVariantsToSubmit.length === 0) {
+        setError('Please upload at least one product photo in an upload section before saving.');
+        setSaving(false);
+        return;
+      }
+
+      for (let i = 0; i < activeVariantsToSubmit.length; i++) {
+        const v = activeVariantsToSubmit[i];
+        if (!/^#[0-9A-Fa-f]{6}$/.test(v.colorHex)) {
+          setError(`Please choose a valid hex colour code for Section #${i + 1}.`);
+          setSaving(false);
+          return;
+        }
+        if (v.isEnabled && v.images.length === 0) {
+          setError(
+            v.colorName
+              ? `Please upload at least one product photo for colour "${v.colorName}", or remove this section.`
+              : `Upload Section #${i + 1} needs at least one uploaded photo before saving.`
+          );
+          setSaving(false);
+          return;
+        }
+      }
+
+      const hasAnyUploadedPhoto = activeVariantsToSubmit.some((v) => v.images.length > 0);
+      if (!hasAnyUploadedPhoto) {
+        setError('Please upload at least one product photo before saving.');
+        setSaving(false);
+        return;
+      }
+
       const effectiveTasksEnabled = canPublishDirect ? tasksEnabled : false;
       const numericTaskPrice = Math.max(0, Number(taskCompletionPrice) || 0);
       if (effectiveTasksEnabled) {
@@ -420,21 +423,34 @@ export function AdminProductEditor({
           setSaving(false);
           return;
         }
-        if (numericTaskPrice >= netSellingPreview) {
-          setError('Special Price must be lower than the Normal Price.');
+        if (numericTaskPrice >= pricingSummary.finalCustomerPrice) {
+          setError(
+            `Special Price (${formatINR(numericTaskPrice)}) must be lower than the Final Customer Price (${formatINR(pricingSummary.finalCustomerPrice)}).`
+          );
           setSaving(false);
           return;
         }
       }
 
+      const defaultPrimaryImg =
+        activeVariantsToSubmit.find((v) => v.isEnabled && !v.isOutOfStock && v.images.length > 0)
+          ?.images[0] ||
+        activeVariantsToSubmit.find((v) => v.isEnabled && v.images.length > 0)?.images[0] ||
+        activeVariantsToSubmit.find((v) => v.images.length > 0)?.images[0] ||
+        '';
+
+      const computedPrimaryImages = defaultPrimaryImg
+        ? [defaultPrimaryImg, ...primaryImages.filter((u) => u && u !== defaultPrimaryImg)]
+        : primaryImages;
+
       const payload = {
-        name,
+        name: name.trim(),
         productType,
         categoryId,
-        collectionName,
-        supplierName,
-        supplierContact,
-        description,
+        collectionName: collectionName.trim() || 'ZENZE',
+        supplierName: supplierName.trim(),
+        supplierContact: supplierContact.trim(),
+        description: description.trim(),
         isPublished,
         isTrending,
         isNewArrival,
@@ -442,95 +458,47 @@ export function AdminProductEditor({
         styleTags,
         estimatedStitchingDays: Math.max(1, Math.min(60, Math.round(Number(estimatedStitchingDays) || 5))),
         advancePercentage: Math.min(40, Math.max(20, Number(advancePercentage) || 30)),
-        fabricName,
-        fabricComposition,
-        fabricQuality,
-        dressMaterial,
-        dressLength,
-        neckDesign,
-        sleeveType,
-        sleeveLength,
-        fitType,
-        pattern,
-        shoulderDetails,
-        waistDetails,
-        liningDetails,
-        embroideryDetails,
+        fabricName: fabricName.trim(),
+        fabricComposition: fabricComposition.trim(),
+        fabricQuality: fabricQuality.trim(),
+        dressMaterial: dressMaterial.trim(),
+        dressLength: dressLength.trim(),
+        neckDesign: neckDesign.trim(),
+        sleeveType: sleeveType.trim(),
+        sleeveLength: sleeveLength.trim(),
+        fitType: fitType.trim(),
+        pattern: pattern.trim(),
+        shoulderDetails: shoulderDetails.trim(),
+        waistDetails: waistDetails.trim(),
+        liningDetails: liningDetails.trim(),
+        embroideryDetails: embroideryDetails.trim(),
         customizationOptions: customizationOptionsText
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
-        washingInstructions,
-        countryOfOrigin,
-        preparationOrStitchingTime: preparationTime,
-        returnPolicy,
-        primaryImages: (() => {
-          const defaultVarImg =
-            variants.find((v) => v.isEnabled && !v.isOutOfStock && v.images.length > 0)?.images[0] ||
-            variants.find((v) => v.isEnabled && v.images.length > 0)?.images[0] ||
-            variants.find((v) => v.images.length > 0)?.images[0] ||
-            '';
-          if (!defaultVarImg) return primaryImages;
-          const rest = primaryImages.filter((u) => u && u !== defaultVarImg);
-          return [defaultVarImg, ...rest];
-        })(),
-        customCharges,
+        washingInstructions: washingInstructions.trim(),
+        countryOfOrigin: countryOfOrigin.trim(),
+        preparationOrStitchingTime: preparationTime.trim(),
+        returnPolicy: returnPolicy.trim(),
+        primaryImages: computedPrimaryImages,
+        customCharges: [],
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: effectiveTasksEnabled ? numericTaskPrice : null,
         pricing: {
-          dressCost,
-          fabricCost,
-          stitchingCost,
-          designCost,
-          embroideryCost,
-          customizationCost,
-          additionalMaterialCost,
-          packagingExpense,
-          deliveryExpense,
-          otherExpenses,
-          companyCommission,
-          gstRate,
-          gstMode,
-          sellingPrice,
+          customerDressPrice: pricingSummary.customerDressPrice,
+          deliveryCharges: pricingSummary.deliveryCharges,
+          companyProfit: pricingSummary.companyProfit,
+          sellingPrice: pricingSummary.finalCustomerPrice,
           tasksEnabled: effectiveTasksEnabled,
           taskCompletionPrice: effectiveTasksEnabled ? numericTaskPrice : null,
-          discountType,
-          discountValue,
-          taxType,
-          taxValue: taxType === 'percent' ? gstRate : taxValue,
-          overridePackagingCharge: overridePackaging === '' ? null : Number(overridePackaging),
-          overrideDeliveryCharge: overrideDelivery === '' ? null : Number(overrideDelivery),
           returnPickupCharge: Math.max(0, Number(returnPickupCharge) || 0),
           refundAmountOverride:
             refundAmountOverride.trim() === '' ? null : Math.max(0, Number(refundAmountOverride) || 0),
           returnDeductionDisclosed,
           returnDeductionPolicy: returnDeductionPolicy.trim(),
         },
-        variants,
+        variants: activeVariantsToSubmit,
       };
-
-      if (variants.length === 0) {
-        setError('Please add at least one product colour.');
-        setSaving(false);
-        return;
-      }
-      for (const v of variants) {
-        if (!v.colorName.trim()) {
-          setError('Every product colour must have a Colour Name.');
-          setSaving(false);
-          return;
-        }
-        if (!/^#[0-9A-Fa-f]{6}$/.test(v.colorHex.trim())) {
-          setError(`Please select a valid colour code for ${v.colorName}.`);
-          setSaving(false);
-          return;
-        }
-        if (v.isEnabled && v.images.length === 0) {
-          setError(`Please upload a separate product photo for colour: ${v.colorName}.`);
-          setSaving(false);
-          return;
-        }
-      }
 
       if (isEditing && initialProduct) {
         await apiRequest(`/api/admin/products/${initialProduct.id}`, {
@@ -539,7 +507,9 @@ export function AdminProductEditor({
           body: payload,
         });
         const currentVariantIds = new Set(
-          variants.map((v) => v.id).filter((id): id is number => typeof id === 'number' && id > 0)
+          activeVariantsToSubmit
+            .map((v) => v.id)
+            .filter((id): id is number => typeof id === 'number' && id > 0)
         );
         const removedVariantIds = (initialProduct.variants || [])
           .map((v) => v.id)
@@ -550,8 +520,8 @@ export function AdminProductEditor({
             token: adminToken,
           });
         }
-        for (let idx = 0; idx < variants.length; idx++) {
-          const v = variants[idx];
+        for (let idx = 0; idx < activeVariantsToSubmit.length; idx++) {
+          const v = activeVariantsToSubmit[idx];
           if (v.id) {
             await apiRequest(`/api/admin/variants/${v.id}`, {
               method: 'PUT',
@@ -582,21 +552,21 @@ export function AdminProductEditor({
       }
       await onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save dress.');
+      setError(err instanceof Error ? err.message : 'Failed to save product.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8">
+    <form onSubmit={handleSubmit} className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            {isEditing ? `Edit Dress: ${initialProduct?.name}` : 'Upload New Dress or Bespoke Design'}
+            {isEditing ? `Edit Product: ${initialProduct?.name}` : 'Add New Product'}
           </h2>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Configure garment specifications, procurement costs, selling price, charges, and real colour-variant photography.
+            Enter product details, upload photos (with optional colours), set colour-wise sizes &amp; stock, and configure transparent pricing.
           </p>
         </div>
         {onCancel && (
@@ -610,65 +580,63 @@ export function AdminProductEditor({
         )}
       </div>
 
-      {initialProduct?.isDemo && (
-        <div className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#422006]/60 border border-[#F59E0B]/40 text-[#92400E] dark:text-[#FCD34D] text-xs flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong>DEMO / TEST PRODUCT:</strong> This item is part of the 100-item catalog test dataset. Any edits to price, stock, images, or status will persist cleanly in the database.
-          </span>
-        </div>
-      )}
-
       {error && (
-        <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
+        <div
+          role="alert"
+          className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium"
+        >
           {error}
         </div>
       )}
 
-      {/* Section A: Listing Type & Core Info */}
+      {/* SECTION 1: PRODUCT INFORMATION */}
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">1. Listing Type, Supplier & Core Information</h3>
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs font-mono-tabular">
+          <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            1. Product Information
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
             <span className="px-2.5 py-1 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
-              Product ID: <strong>{initialProduct?.productCode || 'Auto-generated (ZKP-YYYY-XXXX)'}</strong>
+              ID: <strong>{initialProduct?.productCode || 'Auto-generated'}</strong>
             </span>
             <span className="px-2.5 py-1 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
               Total Stock: <strong>{totalStockPreview} units</strong>
             </span>
           </div>
         </div>
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="md:col-span-2">
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Dress / Design Name
+              Product Name *
             </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Banarasi Tissue Silk Anarkali"
+              placeholder="e.g. Classic Linen Relaxed Shirt"
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Product Listing Type
+              Product Type
             </label>
             <select
               value={productType}
               onChange={(e) => setProductType(e.target.value as ProductType)}
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             >
-              <option value="ready_to_ship">Type 1 — Ready-to-Ship Dress</option>
-              <option value="custom_stitching">Type 2 — Custom-Stitching Design</option>
+              <option value="ready_to_ship">Ready-to-Ship</option>
+              <option value="custom_stitching">Custom-Stitching (Made to Order)</option>
             </select>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Category (Men / Women / Kids / Traditional)
+              Category (Men / Girls &amp; Subcategories)
             </label>
             <select
               value={categoryId}
@@ -685,40 +653,35 @@ export function AdminProductEditor({
 
           <div>
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Brand / Collection Name
+              Fabric Details (Primary Fabric)
             </label>
             <input
               type="text"
-              value={collectionName}
-              onChange={(e) => setCollectionName(e.target.value)}
+              value={fabricName}
+              onChange={(e) => setFabricName(e.target.value)}
+              placeholder="e.g. 100% Breathable Pure Linen"
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Supplier / Shop Name (Internal Only)
+              Product Availability
             </label>
-            <input
-              type="text"
-              value={supplierName}
-              onChange={(e) => setSupplierName(e.target.value)}
-              placeholder="e.g. Banaras Weaves & Boutique"
-              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Supplier Contact Details (Internal Only)
-            </label>
-            <input
-              type="text"
-              value={supplierContact}
-              onChange={(e) => setSupplierContact(e.target.value)}
-              placeholder="Phone / contact person / city"
-              className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            />
+            {canPublishDirect ? (
+              <select
+                value={isPublished ? 'published' : 'hidden'}
+                onChange={(e) => setIsPublished(e.target.value === 'published')}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              >
+                <option value="published">Available (Published on Storefront)</option>
+                <option value="hidden">Unavailable (Hidden Draft)</option>
+              </select>
+            ) : (
+              <div className="px-3 py-2 rounded-lg bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03] dark:text-[#FCD34D] text-xs font-medium">
+                Requires Main Admin Approval
+              </div>
+            )}
           </div>
 
           {productType === 'custom_stitching' && (
@@ -739,39 +702,30 @@ export function AdminProductEditor({
 
           <div className="md:col-span-3">
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Design Description & Stitching Overview
+              Product Description
             </label>
             <textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
+              placeholder="Describe the fit, silhouette, weave, and styling..."
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-6 text-xs">
-          {canPublishDirect ? (
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={isPublished} onChange={(e) => setIsPublished(e.target.checked)} className="accent-[#8C1D2F]" />
-              <span>Published on Storefront</span>
-            </label>
-          ) : (
-            <span className="px-2.5 py-1 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03] dark:text-[#FCD34D] text-[11px] font-medium">
-              Requires Main Admin Approval Before Going Live
-            </span>
-          )}
+        <div className="flex flex-wrap items-center gap-5 text-xs">
           <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={isTrending} onChange={(e) => setIsTrending(e.target.checked)} className="accent-[#8C1D2F]" />
-            <span>Mark as Trending</span>
+            <input type="checkbox" checked={isTrending} onChange={(e) => setIsTrending(e.target.checked)} className="accent-[#141413]" />
+            <span>Trending</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={isNewArrival} onChange={(e) => setIsNewArrival(e.target.checked)} className="accent-[#8C1D2F]" />
-            <span>Mark as New Arrival</span>
+            <input type="checkbox" checked={isNewArrival} onChange={(e) => setIsNewArrival(e.target.checked)} className="accent-[#141413]" />
+            <span>New Arrival</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={isBestSeller} onChange={(e) => setIsBestSeller(e.target.checked)} className="accent-[#8C1D2F]" />
-            <span>Mark as Best Seller</span>
+            <input type="checkbox" checked={isBestSeller} onChange={(e) => setIsBestSeller(e.target.checked)} className="accent-[#141413]" />
+            <span>Best Seller</span>
           </label>
           <label className="inline-flex items-center gap-2">
             <span className="text-[#57544F] dark:text-[#B5B0A8]">Est. Prep / Stitching Days:</span>
@@ -786,11 +740,12 @@ export function AdminProductEditor({
           </label>
         </div>
 
-        <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+        {/* Style Tags */}
+        <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
           <p className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]">
-            Fashion Section Tags (Places product into /mens & /womens/instant curated sections)
+            Style &amp; Section Tags
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             {FASHION_STYLE_TAG_OPTIONS.map((tag) => {
               const selected = styleTags.includes(tag);
               return (
@@ -802,10 +757,10 @@ export function AdminProductEditor({
                       prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
                     )
                   }
-                  className={`px-3 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
                     selected
-                      ? 'bg-[#8C1D2F] text-white border-[#8C1D2F]'
-                      : 'bg-[#FAF9F7] dark:bg-[#0E0E10] border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]'
+                      ? 'bg-[#141413] text-white border-[#141413] dark:bg-[#F5F3EE] dark:text-[#141413] dark:border-[#F5F3EE]'
+                      : 'bg-[#FAF9F7] dark:bg-[#0E0E10] border-[#E8E4DC] dark:border-[#27272C] hover:border-[#141413]'
                   }`}
                 >
                   {tag}
@@ -814,125 +769,174 @@ export function AdminProductEditor({
             })}
           </div>
         </div>
+
+        {/* Collapsible Extra Garment & Supplier Fields */}
+        <details className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+          <summary className="inline-flex items-center gap-1.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] cursor-pointer select-none py-1">
+            <ChevronDown className="w-3.5 h-3.5" />
+            <span>Additional Fabric, Tailoring, Care &amp; Supplier Details (Optional)</span>
+          </summary>
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              ['Brand / Collection', collectionName, setCollectionName],
+              ['Supplier / Shop (Internal)', supplierName, setSupplierName],
+              ['Supplier Contact (Internal)', supplierContact, setSupplierContact],
+              ['Fabric Composition', fabricComposition, setFabricComposition],
+              ['Fabric Quality', fabricQuality, setFabricQuality],
+              ['Dress Material', dressMaterial, setDressMaterial],
+              ['Dress Length', dressLength, setDressLength],
+              ['Neck Design', neckDesign, setNeckDesign],
+              ['Sleeve Type', sleeveType, setSleeveType],
+              ['Sleeve Length', sleeveLength, setSleeveLength],
+              ['Fit Type', fitType, setFitType],
+              ['Pattern', pattern, setPattern],
+              ['Shoulder Details', shoulderDetails, setShoulderDetails],
+              ['Waist Details', waistDetails, setWaistDetails],
+              ['Lining Details', liningDetails, setLiningDetails],
+              ['Embroidery / Work Details', embroideryDetails, setEmbroideryDetails],
+              ['Washing Instructions', washingInstructions, setWashingInstructions],
+              ['Country of Origin', countryOfOrigin, setCountryOfOrigin],
+              [
+                productType === 'custom_stitching' ? 'Estimated Stitching Time' : 'Delivery Prep Time',
+                preparationTime,
+                setPreparationTime,
+              ],
+              ['Return & Exchange Policy', returnPolicy, setReturnPolicy],
+            ].map(([label, val, setter]) => (
+              <div key={String(label)}>
+                <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  {String(label)}
+                </label>
+                <input
+                  type="text"
+                  value={String(val)}
+                  onChange={(e) => (setter as (v: string) => void)(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+            ))}
+            {productType === 'custom_stitching' && (
+              <div className="sm:col-span-2 lg:col-span-4">
+                <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  Customization Options (comma separated)
+                </label>
+                <input
+                  type="text"
+                  value={customizationOptionsText}
+                  onChange={(e) => setCustomizationOptionsText(e.target.value)}
+                  placeholder="Neckline depth, Sleeve length, Dress length, Lining preference"
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+            )}
+          </div>
+        </details>
       </div>
 
-      {/* Section B: Garment Specifications */}
-      <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4">
-        <h3 className="text-sm font-semibold">2. Fabric, Tailoring & Care Specifications</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            ['Fabric Name', fabricName, setFabricName],
-            ['Fabric Composition', fabricComposition, setFabricComposition],
-            ['Fabric Quality', fabricQuality, setFabricQuality],
-            ['Dress Material', dressMaterial, setDressMaterial],
-            ['Dress Length', dressLength, setDressLength],
-            ['Neck Design', neckDesign, setNeckDesign],
-            ['Sleeve Type', sleeveType, setSleeveType],
-            ['Sleeve Length', sleeveLength, setSleeveLength],
-            ['Fit Type', fitType, setFitType],
-            ['Pattern', pattern, setPattern],
-            ['Shoulder Details', shoulderDetails, setShoulderDetails],
-            ['Waist Details', waistDetails, setWaistDetails],
-            ['Lining Details', liningDetails, setLiningDetails],
-            ['Embroidery / Work Details', embroideryDetails, setEmbroideryDetails],
-            ['Washing Instructions', washingInstructions, setWashingInstructions],
-            ['Country of Origin', countryOfOrigin, setCountryOfOrigin],
-            [
-              productType === 'custom_stitching' ? 'Estimated Stitching Time' : 'Delivery Prep Time',
-              preparationTime,
-              setPreparationTime,
-            ],
-            ['Return & Cancellation Policy', returnPolicy, setReturnPolicy],
-          ].map(([label, val, setter]) => (
-            <div key={String(label)}>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                {String(label)}
-              </label>
-              <input
-                type="text"
-                value={String(val)}
-                onChange={(e) => (setter as (v: string) => void)(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-          ))}
-          {productType === 'custom_stitching' && (
-            <div className="sm:col-span-2 lg:col-span-4">
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Available Customization Options (comma separated)
-              </label>
-              <input
-                type="text"
-                value={customizationOptionsText}
-                onChange={(e) => setCustomizationOptionsText(e.target.value)}
-                placeholder="Neckline depth, Sleeve length, Dress length, Lining preference"
-                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Section C: Complete Cost, Selling Price, GST & Profit Control */}
+      {/* SECTION 2: 3-INPUT PRODUCT PRICING & ZENZE UNLOCK */}
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-semibold">3. Complete Product Cost Breakdown & Profit Engine</h3>
-            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-              GST is tracked separately and never counted as company profit. Customers only see final selling pricing.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={applyCommissionToSellingPrice}
-            className="px-3.5 py-1.5 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] rounded-md cursor-pointer"
-          >
-            Auto-Calculate Price from Cost + Commission + GST
-          </button>
+        <div>
+          <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            2. Product Pricing (Customer Dress Price, Delivery Charges &amp; Company Profit)
+          </h3>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+            Enter only these 3 amounts. ZENZE automatically calculates Dress Cost and Final Customer Price. Company Profit is strictly private and never shown to customers.
+          </p>
         </div>
 
-        {/* Live Costing Summary Cards */}
-        <div className="p-4 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono-tabular">
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Direct Internal Cost</span>
-              <strong className="text-sm">{formatINR(internalCostSum)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Company Allocation (Separate)</span>
-              <strong className="text-sm">{formatINR(gstPreview.companyAllocation)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Total Cost + Allocation</span>
-              <strong className="text-sm">{formatINR(gstPreview.totalWithAllocation)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Normal Balance (Est.)</span>
-              <strong className={`text-sm ${gstPreview.companyProfit >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                {formatINR(gstPreview.companyProfit)}
-              </strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Task Balance (Est.)</span>
-              {canPublishDirect && tasksEnabled ? (
-                <strong className={`text-sm ${gstPreview.taskEstimatedBalance >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                  {formatINR(gstPreview.taskEstimatedBalance)}
-                </strong>
-              ) : (
-                <strong className="text-sm text-[#6B6862]">Disabled</strong>
-              )}
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Customer Prices</span>
-              <strong className="text-sm text-[#8C1D2F] dark:text-[#E06D7E]">
-                {formatINR(gstPreview.finalCustomerPrice)}
-                {canPublishDirect && tasksEnabled && ` / ${formatINR(Number(taskCompletionPrice) || 0)}`}
-              </strong>
-            </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+            <label className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] mb-1">
+              1. Customer Dress Price (₹) *
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="1"
+              required
+              value={customerDressPrice}
+              onChange={(e) => setCustomerDressPrice(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+            />
+            <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+              Base garment amount before profit &amp; delivery.
+            </span>
           </div>
-          <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-            Estimated balances before other applicable expenses and taxes (not guaranteed net profit).
-          </p>
+
+          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+            <label className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] mb-1">
+              2. Delivery Charges (₹) *
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="1"
+              required
+              value={deliveryCharges}
+              onChange={(e) => setDeliveryCharges(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+            />
+            <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+              Shown transparently to customers as Delivery Charges.
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+            <label className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] mb-1">
+              3. Company Profit (₹) *
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="1"
+              required
+              value={companyProfit}
+              onChange={(e) => setCompanyProfit(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+            />
+            <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+              Added internally to Dress Cost (hidden from customers).
+            </span>
+          </div>
+        </div>
+
+        {/* Live Automatic Price Preview */}
+        <div className="p-4 rounded-xl border border-[#141413]/15 dark:border-[#F5F3EE]/15 bg-[#FAF9F7] dark:bg-[#0E0E10] grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              Customer Sees — Dress Cost
+            </span>
+            <strong className="text-lg font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+              {formatINR(pricingSummary.dressCost)}
+            </strong>
+            <span className="block text-[10px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+              ({formatINR(pricingSummary.customerDressPrice)} + {formatINR(pricingSummary.companyProfit)} profit)
+            </span>
+          </div>
+
+          <div>
+            <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              Customer Sees — Delivery Charges
+            </span>
+            <strong className="text-lg font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+              {formatINR(pricingSummary.deliveryCharges)}
+            </strong>
+            <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">
+              No extra hidden packaging or platform fees
+            </span>
+          </div>
+
+          <div className="sm:border-l sm:border-[#E8E4DC] dark:sm:border-[#27272C] sm:pl-4">
+            <span className="block text-[11px] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+              FINAL CUSTOMER PRICE (TOTAL)
+            </span>
+            <strong className="text-xl font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+              {formatINR(pricingSummary.finalCustomerPrice)}
+            </strong>
+            <span className="block text-[10px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+              {formatINR(pricingSummary.dressCost)} + {formatINR(pricingSummary.deliveryCharges)}
+            </span>
+          </div>
         </div>
 
         {/* Apply ZENZE Unlock Setting */}
@@ -943,15 +947,17 @@ export function AdminProductEditor({
                 Apply ZENZE Unlock?
               </span>
               <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                Controls whether customers can unlock the Special Price by completing 6 verified challenges for this product.
+                Controls whether customers can unlock a Special Total Price by completing 6 verified challenges for this product.
               </span>
             </div>
             {canPublishDirect && (
-              <span className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
-                tasksEnabled
-                  ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
-                  : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
-              }`}>
+              <span
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
+                  tasksEnabled
+                    ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                    : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
+                }`}
+              >
                 {tasksEnabled ? 'YES – ZENZE Unlock Enabled' : 'NO – ZENZE Unlock Disabled'}
               </span>
             )}
@@ -962,375 +968,131 @@ export function AdminProductEditor({
               ZENZE Unlock eligibility and Special Price are controlled exclusively by Main Admin during product approval.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setTasksEnabled(false)}
-                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                  !tasksEnabled
-                    ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A]'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
-                  <span>NO – Disable ZENZE Unlock</span>
-                </div>
-                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
-                  Show only Normal Price. Customers order directly without any challenge UI.
-                </p>
-              </button>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTasksEnabled(false)}
+                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                    !tasksEnabled
+                      ? 'border-[#141413] bg-white dark:border-[#F5F3EE] dark:bg-[#16161A]'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <input type="radio" readOnly checked={!tasksEnabled} className="accent-[#141413]" />
+                    <span>NO – Disable ZENZE Unlock</span>
+                  </div>
+                  <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
+                    Show only normal Dress Cost + Delivery = Total Price.
+                  </p>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setTasksEnabled(true)}
-                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                  tasksEnabled
-                    ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                  <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
-                  <span>YES – Enable ZENZE Unlock</span>
+                <button
+                  type="button"
+                  onClick={() => setTasksEnabled(true)}
+                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                    tasksEnabled
+                      ? 'border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                    <input type="radio" readOnly checked={tasksEnabled} className="accent-[#8C1D2F]" />
+                    <span>YES – Enable ZENZE Unlock</span>
+                  </div>
+                  <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
+                    Customers unlock the Special Price after completing 6 verified challenges.
+                  </p>
+                </button>
+              </div>
+
+              {tasksEnabled && (
+                <div className="max-w-xs">
+                  <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
+                    ZENZE UNLOCK Special Total Price (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={Number(taskCompletionPrice)}
+                    onChange={(e) => setTaskCompletionPrice(Number(e.target.value))}
+                    placeholder="Must be below Final Customer Price"
+                    className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#8C1D2F] bg-white dark:bg-[#16161A]"
+                  />
                 </div>
-                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1 pl-5">
-                  Customers unlock the configured Special Price after backend verification of 6 challenges.
-                </p>
-              </button>
+              )}
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-4">
-          {[
-            ['1. Wholesale / Dress Cost (₹)', dressCost, setDressCost],
-            ['Fabric Cost (₹)', fabricCost, setFabricCost],
-            ['Tailor / Stitching Charges (₹)', stitchingCost, setStitchingCost],
-            ['Design / Pattern Cost (₹)', designCost, setDesignCost],
-            ['Embroidery Cost (₹)', embroideryCost, setEmbroideryCost],
-            ['Customization Cost (₹)', customizationCost, setCustomizationCost],
-            ['2. Packaging Cost (₹)', packagingExpense, setPackagingExpense],
-            ['3. Delivery Cost (₹)', deliveryExpense, setDeliveryExpense],
-            ['Other Expenses (₹)', otherExpenses, setOtherExpenses],
-            ['Additional Material Cost (₹)', additionalMaterialCost, setAdditionalMaterialCost],
-            ['4. Company Allocation (₹)', companyCommission, setCompanyCommission],
-            ['5. Normal Price (₹)', sellingPrice, setSellingPrice],
-          ].map(([label, val, setter]) => (
-            <div key={String(label)}>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                {String(label)}
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={Number(val)}
-                onChange={(e) => (setter as (v: number) => void)(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-          ))}
-
-          {canPublishDirect && tasksEnabled && (
+        {/* Collapsed Optional Return Policy Settings */}
+        <details className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+          <summary className="inline-flex items-center gap-1.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] cursor-pointer select-none py-1">
+            <ChevronDown className="w-3.5 h-3.5" />
+            <span>Optional Return Pickup Deduction Settings</span>
+          </summary>
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] mb-1">
-                6. Special Price (₹) *
-              </label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={Number(taskCompletionPrice)}
-                onChange={(e) => setTaskCompletionPrice(Number(e.target.value))}
-                placeholder="e.g. 350"
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#8C1D2F] bg-[#FFF8F8] dark:bg-[#231518]"
-              />
-            </div>
-          )}
-
-          <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2">
-              <span className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Optional Tax / GST Configuration (For GST-registered businesses only)
-              </span>
-              <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                Defaults to 0% / disabled for ZENZE. Storewide GST calculation must also be enabled in Tax Settings before customer tax lines appear.
-              </span>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Product GST Rate (%)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={40}
-                step="0.5"
-                value={gstRate}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setGstRate(v);
-                  setTaxType('percent');
-                  setTaxValue(v);
-                }}
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                GST Calculation Method
-              </label>
-              <select
-                value={gstMode}
-                onChange={(e) => setGstMode(e.target.value as 'exclusive' | 'inclusive')}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-              >
-                <option value="inclusive">Inclusive (GST included in price)</option>
-                <option value="exclusive">Exclusive (GST added on price)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">Discount Type</label>
-            <select
-              value={discountType}
-              onChange={(e) => setDiscountType(e.target.value as 'none' | 'flat' | 'percent')}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            >
-              <option value="none">No Discount</option>
-              <option value="flat">Flat ₹ Off</option>
-              <option value="percent">% Off</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">Discount Value</label>
-            <input
-              type="number"
-              min={0}
-              value={discountValue}
-              onChange={(e) => setDiscountValue(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Override Customer Packaging Fee (₹)
-            </label>
-            <input
-              type="number"
-              value={overridePackaging}
-              onChange={(e) => setOverridePackaging(e.target.value)}
-              placeholder="Global default"
-              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Override Customer Delivery Fee (₹)
-            </label>
-            <input
-              type="number"
-              value={overrideDelivery}
-              onChange={(e) => setOverrideDelivery(e.target.value)}
-              placeholder="Global default"
-              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-            />
-          </div>
-        </div>
-
-        {/* Custom Product-Specific Charges */}
-        <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold">Custom Product Charges</span>
-            <button
-              type="button"
-              onClick={() =>
-                setCustomCharges((prev) => [
-                  ...prev,
-                  { chargeName: '', amount: 0, isEnabled: true, chargeScope: 'customer_visible' },
-                ])
-              }
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Custom Charge</span>
-            </button>
-          </div>
-          {customCharges.map((cc, idx) => (
-            <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-              <input
-                type="text"
-                placeholder="Charge name (e.g. Zari Tassel Finishing)"
-                value={cc.chargeName}
-                onChange={(e) =>
-                  setCustomCharges((prev) =>
-                    prev.map((item, i) => (i === idx ? { ...item, chargeName: e.target.value } : item))
-                  )
-                }
-                className="sm:col-span-5 px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-              <input
-                type="number"
-                placeholder="₹ Amount"
-                value={cc.amount}
-                onChange={(e) =>
-                  setCustomCharges((prev) =>
-                    prev.map((item, i) => (i === idx ? { ...item, amount: Number(e.target.value) } : item))
-                  )
-                }
-                className="sm:col-span-3 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-              <select
-                value={cc.chargeScope}
-                onChange={(e) =>
-                  setCustomCharges((prev) =>
-                    prev.map((item, i) =>
-                      i === idx
-                        ? { ...item, chargeScope: e.target.value as 'customer_visible' | 'internal_cost' }
-                        : item
-                    )
-                  )
-                }
-                className="sm:col-span-3 px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              >
-                <option value="customer_visible">Customer Visible Charge</option>
-                <option value="internal_cost">Internal Procurement Cost</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => setCustomCharges((prev) => prev.filter((_, i) => i !== idx))}
-                className="sm:col-span-1 p-2 text-[#DC2626] cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          ))}
-        </div>
-
-        {/* Return & Refund Pricing Subsection */}
-        <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-4">
-          <div>
-            <h4 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-              Return &amp; Refund Pricing
-            </h4>
-            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-              Configure transparent customer refund terms. Company commission and GST are never silently deducted; any return pickup fee applies only when explicitly disclosed and never on damaged, wrong, or defective items.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-mono-tabular">
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Original Dress Purchase</span>
-              <strong>{formatINR(Number(dressCost) || 0)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Tailor / Stitching</span>
-              <strong>{formatINR(Number(stitchingCost) || 0)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Delivery Expense</span>
-              <strong>{formatINR(Number(deliveryExpense) || 0)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Company Commission</span>
-              <strong>{formatINR(Number(companyCommission) || 0)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">GST ({gstRate}%)</span>
-              <strong>{formatINR(gstPreview.gstAmount)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862]">Customer Selling Price</span>
-              <strong>{formatINR(gstPreview.finalCustomerPrice)}</strong>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Return Pickup Charge (₹, if applicable)
+              <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Return Pickup Charge (₹)
               </label>
               <input
                 type="number"
                 min={0}
                 value={returnPickupCharge}
                 onChange={(e) => setReturnPickupCharge(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                className="w-full px-3 py-1.5 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Custom Refund Amount (₹, optional override)
+              <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Custom Refund Override (₹, optional)
               </label>
               <input
                 type="number"
                 min={0}
-                max={refundPricingPreview.customerPaidAmount}
                 value={refundAmountOverride}
                 onChange={(e) => setRefundAmountOverride(e.target.value)}
-                placeholder={`Auto (${refundPricingPreview.customerPaidAmount - refundPricingPreview.applicableDisclosedDeductions})`}
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                placeholder="Auto"
+                className="w-full px-3 py-1.5 text-xs font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Disclosed Return Deduction Policy Text
+              <label className="block text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                Disclosed Return Deduction Policy
               </label>
               <input
                 type="text"
                 value={returnDeductionPolicy}
                 onChange={(e) => setReturnDeductionPolicy(e.target.value)}
-                placeholder="e.g. Reverse pickup charge deducted only on change-of-mind returns"
-                className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                placeholder="e.g. Reverse pickup charge for change-of-mind"
+                className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
+            <label className="sm:col-span-3 inline-flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={returnDeductionDisclosed}
+                onChange={(e) => setReturnDeductionDisclosed(e.target.checked)}
+                className="accent-[#141413]"
+              />
+              <span>Disclose return pickup deduction on non-defect voluntary returns</span>
+            </label>
           </div>
-
-          <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={returnDeductionDisclosed}
-              onChange={(e) => setReturnDeductionDisclosed(e.target.checked)}
-              className="accent-[#8C1D2F]"
-            />
-            <span>
-              Disclose return pickup deduction before checkout &amp; return submission (applies only to non-defect voluntary returns)
-            </span>
-          </label>
-
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-lg bg-[#8C1D2F]/6 dark:bg-[#8C1D2F]/15 border border-[#8C1D2F]/25 text-xs font-mono-tabular">
-            <div>
-              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Customer Paid Amount</span>
-              <strong className="text-sm">{formatINR(refundPricingPreview.customerPaidAmount)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Return Pickup Charge</span>
-              <strong className="text-sm">{formatINR(refundPricingPreview.pickupCharge)}</strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Applicable Disclosed Deductions</span>
-              <strong className="text-sm text-[#D97706]">
-                -{formatINR(refundPricingPreview.applicableDisclosedDeductions)}
-              </strong>
-            </div>
-            <div>
-              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Final Customer Refund Amount</span>
-              <strong className="text-sm text-[#16A34A]">
-                {formatINR(refundPricingPreview.finalRefundAmount)}
-              </strong>
-            </div>
-          </div>
-        </div>
+        </details>
       </div>
 
-      {/* Section D: Product Colours, Colour Images, Availability & Per-Colour Stock */}
+      {/* SECTION 3: MULTIPLE PHOTO & OPTIONAL COLOUR UPLOAD (INITIALLY 5 SECTIONS) */}
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold">4. Product Colours</h3>
-            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-              Add multiple colours to this product. Upload a dedicated product image for each colour, set independent availability, mark individual colours Out of Stock, and manage sizes &amp; stock per colour.
+            <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              3. Product Photos, Optional Colours &amp; Colour-Wise Sizes ({variants.length} Upload Section{variants.length === 1 ? '' : 's'})
+            </h3>
+            <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+              Upload one or more photos per section (JPG, JPEG, PNG, WEBP). Colour name is optional — leave empty to upload photos without colour variations, or add colours so customers can click between them. Empty unused sections are ignored automatically on save.
             </p>
           </div>
           <button
@@ -1344,7 +1106,7 @@ export function AdminProductEditor({
                   ...prev,
                   {
                     colorName: '',
-                    colorHex: '#1E3A8A',
+                    colorHex: '#141413',
                     priceAdjustment: 0,
                     isEnabled: true,
                     isOutOfStock: false,
@@ -1361,21 +1123,19 @@ export function AdminProductEditor({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add Colour</span>
+            <span>Add Another Colour / Photo Section</span>
           </button>
         </div>
 
-        {/* Category Size Presets (Men Shirts / Men Pants / Girls Standard / Girls Numeric) */}
-        <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Available Sizes Preset (Applies to All Product Colours)
-              </h4>
-              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                Choose a size set for Men&apos;s Shirts, Men&apos;s Pants/Jeans, or Girlswear — or customize individual sizes &amp; stock per colour below. Set stock to 0 to mark a size unavailable.
-              </p>
-            </div>
+        {/* Size Presets Bar */}
+        <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2">
+          <div>
+            <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Available Sizes Preset (Applies to All Upload Sections)
+            </h4>
+            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              Quickly apply Men&apos;s Shirt, Men&apos;s Pants/Jeans, or Girlswear sizes — or edit stock qty per size inside each section below.
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {SIZE_PRESETS.map((preset) => (
@@ -1383,7 +1143,7 @@ export function AdminProductEditor({
                 key={preset.id}
                 type="button"
                 onClick={() => applySizePresetToAllVariants(preset.sizes)}
-                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] hover:text-[#8C1D2F] dark:hover:text-[#E06D7E] transition-colors cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#141413] transition-colors cursor-pointer"
               >
                 {preset.label}
               </button>
@@ -1391,51 +1151,68 @@ export function AdminProductEditor({
           </div>
         </div>
 
-        <div className="space-y-6">
+        {/* Upload Sections List */}
+        <div className="space-y-5">
           {variants.map((variant, vIdx) => {
-            const colorTotalStock = variant.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0);
+            const colorTotalStock = variant.inventory.reduce(
+              (s, inv) => s + Math.max(0, Number(inv.stockQty) || 0),
+              0
+            );
             const effectiveOutOfStock =
               variant.isOutOfStock || (productType === 'ready_to_ship' && colorTotalStock <= 0);
+            const suggestion = INITIAL_SECTION_PRESETS[vIdx]?.placeholderColor || 'Navy';
+
             return (
-            <div
-              key={variant.id ?? `draft-${vIdx}`}
-              className={`p-4 rounded-lg border space-y-4 ${
-                !variant.isEnabled
-                  ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/60 opacity-85'
-                  : effectiveOutOfStock
-                    ? 'border-[#DC2626]/40 bg-[#FEF2F2]/30 dark:bg-[#2A1518]/30'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8E4DC]/80 dark:border-[#27272C]/80">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span
-                    className="w-4 h-4 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                    style={{ backgroundColor: variant.colorHex }}
-                  />
-                  <strong className="text-[#141413] dark:text-[#F5F3EE]">
-                    {variant.colorName.trim() || `Colour #${vIdx + 1}`}
-                  </strong>
-                  <span className="font-mono-tabular text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                    {variant.colorHex.toUpperCase()}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      !variant.isEnabled
-                        ? 'bg-[#E5E7EB] text-[#374151] dark:bg-[#27272C] dark:text-[#9CA3AF]'
+              <div
+                key={variant.id ?? `section-${vIdx}`}
+                className={`p-4 rounded-xl border space-y-4 ${
+                  !variant.isEnabled
+                    ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/60 opacity-85'
+                    : variant.images.length > 0 && effectiveOutOfStock
+                      ? 'border-[#DC2626]/40 bg-[#FEF2F2]/30 dark:bg-[#2A1518]/30'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                }`}
+              >
+                {/* Section Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8E4DC]/80 dark:border-[#27272C]/80">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="px-2 py-0.5 rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-[10px] font-semibold uppercase tracking-wider">
+                      Upload Section {vIdx + 1}
+                    </span>
+                    {variant.colorName.trim() ? (
+                      <>
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                          style={{ backgroundColor: variant.colorHex }}
+                        />
+                        <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                          {variant.colorName}
+                        </strong>
+                      </>
+                    ) : (
+                      <span className="text-[#6B6862] dark:text-[#A39F97]">
+                        Optional Colour (Default / Unnamed)
+                      </span>
+                    )}
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                        variant.images.length === 0
+                          ? 'bg-[#E5E7EB] text-[#4B5563] dark:bg-[#27272C] dark:text-[#9CA3AF]'
+                          : effectiveOutOfStock
+                            ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                            : 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                      }`}
+                    >
+                      {variant.images.length === 0
+                        ? 'No Photos Yet (Optional if unused)'
                         : effectiveOutOfStock
-                          ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
-                          : 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
-                    }`}
-                  >
-                    {!variant.isEnabled
-                      ? 'Disabled / Hidden'
-                      : effectiveOutOfStock
-                        ? 'Out of Stock'
-                        : `Available (${productType === 'custom_stitching' ? 'Made to Order' : `${colorTotalStock} units`})`}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
+                          ? 'Out of Stock'
+                          : `${variant.images.length} Photo${variant.images.length === 1 ? '' : 's'} · ${
+                              productType === 'custom_stitching' ? 'Made to Order' : `${colorTotalStock} units`
+                            }`}
+                    </span>
+                  </div>
+
                   {variants.length > 1 && (
                     <button
                       type="button"
@@ -1443,322 +1220,391 @@ export function AdminProductEditor({
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#DC2626] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#451A1A]/60 rounded cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove Colour</span>
+                      <span>Remove Section</span>
                     </button>
                   )}
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium mb-1">Colour Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Black, White, Olive Green, Beige"
-                    value={variant.colorName}
-                    onChange={(e) =>
-                      setVariants((prev) =>
-                        prev.map((item, i) => (i === vIdx ? { ...item, colorName: e.target.value } : item))
-                      )
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium mb-1">Colour Picker &amp; Hex</label>
-                  <div className="flex items-center gap-2">
+                {/* Optional Colour Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-medium text-[#141413] dark:text-[#F5F3EE] mb-1">
+                      Colour Name <span className="text-[#6B6862] font-normal">(Optional)</span>
+                    </label>
                     <input
-                      type="color"
-                      aria-label={`Pick colour for ${variant.colorName || `colour ${vIdx + 1}`}`}
-                      value={/^#[0-9A-Fa-f]{6}$/.test(variant.colorHex) ? variant.colorHex : '#141413'}
+                      type="text"
+                      placeholder={`Optional (e.g. ${suggestion})`}
+                      value={variant.colorName}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) => (i === vIdx ? { ...item, colorName: e.target.value } : item))
+                        )
+                      }
+                      className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-[#141413] dark:text-[#F5F3EE] mb-1">
+                      Swatch &amp; Hex <span className="text-[#6B6862] font-normal">(Optional)</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        aria-label={`Pick colour for section ${vIdx + 1}`}
+                        value={/^#[0-9A-Fa-f]{6}$/.test(variant.colorHex) ? variant.colorHex : '#141413'}
+                        onChange={(e) =>
+                          setVariants((prev) =>
+                            prev.map((item, i) =>
+                              i === vIdx ? { ...item, colorHex: e.target.value.toUpperCase() } : item
+                            )
+                          )
+                        }
+                        className="w-10 h-9 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer shrink-0"
+                      />
+                      <input
+                        type="text"
+                        value={variant.colorHex}
+                        onChange={(e) =>
+                          setVariants((prev) =>
+                            prev.map((item, i) => (i === vIdx ? { ...item, colorHex: e.target.value } : item))
+                          )
+                        }
+                        placeholder="#141413"
+                        className="w-full px-2.5 py-2 text-xs font-mono-tabular uppercase rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-[#141413] dark:text-[#F5F3EE] mb-1">
+                      Price Adj. (₹)
+                    </label>
+                    <input
+                      type="number"
+                      value={variant.priceAdjustment}
                       onChange={(e) =>
                         setVariants((prev) =>
                           prev.map((item, i) =>
-                            i === vIdx ? { ...item, colorHex: e.target.value.toUpperCase() } : item
+                            i === vIdx ? { ...item, priceAdjustment: Number(e.target.value) || 0 } : item
                           )
                         )
                       }
-                      className="w-11 h-9 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer shrink-0"
-                    />
-                    <input
-                      type="text"
-                      value={variant.colorHex}
-                      onChange={(e) =>
-                        setVariants((prev) =>
-                          prev.map((item, i) => (i === vIdx ? { ...item, colorHex: e.target.value } : item))
-                        )
-                      }
-                      placeholder="#141413"
-                      className="w-full px-2.5 py-2 text-xs font-mono-tabular uppercase rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                      className="w-full px-3 py-2 text-xs font-mono-tabular rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                     />
                   </div>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium mb-1">Price Adj. (₹)</label>
-                  <input
-                    type="number"
-                    value={variant.priceAdjustment}
-                    onChange={(e) =>
-                      setVariants((prev) =>
-                        prev.map((item, i) =>
-                          i === vIdx ? { ...item, priceAdjustment: Number(e.target.value) } : item
-                        )
-                      )
-                    }
-                    className="w-full px-3 py-2 text-xs font-mono-tabular rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                  />
-                </div>
-                <div className="sm:col-span-3 flex flex-col gap-1.5 pb-0.5">
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={variant.isEnabled}
-                      onChange={(e) =>
-                        setVariants((prev) =>
-                          prev.map((item, i) => (i === vIdx ? { ...item, isEnabled: e.target.checked } : item))
-                        )
-                      }
-                    />
-                    <span>Show Colour on Storefront</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-xs cursor-pointer text-[#991B1B] dark:text-[#FCA5A5] font-medium">
-                    <input
-                      type="checkbox"
-                      checked={variant.isOutOfStock}
-                      onChange={(e) =>
-                        setVariants((prev) =>
-                          prev.map((item, i) => (i === vIdx ? { ...item, isOutOfStock: e.target.checked } : item))
-                        )
-                      }
-                    />
-                    <span>Mark Out of Stock</span>
-                  </label>
-                </div>
-              </div>
 
-              {/* Variant Image Gallery Upload */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-[#141413] dark:text-[#F5F3EE]">
-                    Colour Product Image{variant.images.length > 1 ? 's' : ''} ({variant.images.length})
-                  </span>
-                  {variant.images.length === 0 && (
-                    <span className="text-[11px] text-[#B45309] dark:text-[#FCD34D]">
-                      Upload a separate image for {variant.colorName.trim() || 'this colour'} so customers see it immediately on click
-                    </span>
-                  )}
+                  <div className="sm:col-span-3 flex flex-col gap-1.5 pb-0.5">
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={variant.isEnabled}
+                        onChange={(e) =>
+                          setVariants((prev) =>
+                            prev.map((item, i) => (i === vIdx ? { ...item, isEnabled: e.target.checked } : item))
+                          )
+                        }
+                      />
+                      <span>Show on Storefront</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs cursor-pointer text-[#991B1B] dark:text-[#FCA5A5] font-medium">
+                      <input
+                        type="checkbox"
+                        checked={variant.isOutOfStock}
+                        onChange={(e) =>
+                          setVariants((prev) =>
+                            prev.map((item, i) => (i === vIdx ? { ...item, isOutOfStock: e.target.checked } : item))
+                          )
+                        }
+                      />
+                      <span>Mark Out of Stock</span>
+                    </label>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  {variant.images.map((imgUrl, imgIdx) => (
-                    <div key={`${imgUrl}-${imgIdx}`} className="relative w-16 h-20 rounded-md overflow-hidden border border-[#E8E4DC] dark:border-[#27272C]">
-                      <SmartImage src={imgUrl} alt={variant.colorName} className="w-full h-full object-cover" />
-                      {imgIdx === 0 ? (
-                        <span className="absolute bottom-0 inset-x-0 bg-black/70 text-white text-[9px] text-center py-0.5">
-                          Primary
-                        </span>
-                      ) : (
+
+                {/* Multi-Photo Upload, Preview, Replace & Remove */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#141413] dark:text-[#F5F3EE]">
+                      Uploaded Photos ({variant.images.length})
+                    </span>
+                    <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                      Supports JPG, JPEG, PNG, WEBP
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {variant.images.map((imgUrl, imgIdx) => (
+                      <div
+                        key={`${imgUrl}-${imgIdx}`}
+                        className="group relative w-20 h-24 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]"
+                      >
+                        <SmartImage
+                          src={imgUrl}
+                          alt={variant.colorName || `Section ${vIdx + 1} Photo ${imgIdx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+
+                        {/* Primary / Set Primary badge */}
+                        {imgIdx === 0 ? (
+                          <span className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[9px] text-center py-0.5 font-medium">
+                            Primary
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVariants((prev) =>
+                                prev.map((item, i) =>
+                                  i === vIdx
+                                    ? {
+                                        ...item,
+                                        images: [imgUrl, ...item.images.filter((_, j) => j !== imgIdx)],
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="absolute bottom-0 inset-x-0 bg-black/60 hover:bg-black/85 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                          >
+                            Set Primary
+                          </button>
+                        )}
+
+                        {/* Replace Photo button */}
+                        <label
+                          title="Replace photo"
+                          className="absolute top-1 left-1 bg-black/70 hover:bg-black text-white rounded p-1 cursor-pointer inline-flex items-center justify-center"
+                        >
+                          <RefreshCw className="w-2.5 h-2.5" />
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              await handleFileUpload(
+                                file,
+                                (newUrl) => {
+                                  setVariants((prev) =>
+                                    prev.map((item, i) =>
+                                      i === vIdx
+                                        ? {
+                                            ...item,
+                                            images: item.images.map((u, j) => (j === imgIdx ? newUrl : u)),
+                                          }
+                                        : item
+                                    )
+                                  );
+                                },
+                                `v-${vIdx}-replace-${imgIdx}`
+                              );
+                            }}
+                          />
+                        </label>
+
+                        {/* Remove Photo button */}
                         <button
                           type="button"
+                          title="Remove photo"
+                          aria-label="Remove photo"
                           onClick={() =>
                             setVariants((prev) =>
                               prev.map((item, i) =>
                                 i === vIdx
-                                  ? {
-                                      ...item,
-                                      images: [
-                                        imgUrl,
-                                        ...item.images.filter((_, j) => j !== imgIdx),
-                                      ],
-                                    }
+                                  ? { ...item, images: item.images.filter((_, j) => j !== imgIdx) }
                                   : item
                               )
                             )
                           }
-                          className="absolute bottom-0 inset-x-0 bg-black/55 hover:bg-black/80 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                          className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
                         >
-                          Set Primary
+                          ✕
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setVariants((prev) =>
-                            prev.map((item, i) =>
-                              i === vIdx
-                                ? { ...item, images: item.images.filter((_, j) => j !== imgIdx) }
-                                : item
-                            )
-                          )
-                        }
-                        className="absolute top-0.5 right-0.5 bg-black/70 text-white rounded-full p-0.5 text-[10px] cursor-pointer"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                  <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-dashed border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] rounded-md cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{uploadingTarget === `v-${vIdx}` ? 'Uploading...' : 'Upload Colour Photo'}</span>
-                    <input
-                      type="file"
-                      multiple
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const files = Array.from(e.target.files || []);
-                        e.target.value = '';
-                        for (const file of files) {
-                          await handleFileUpload(
-                            file,
-                            (url) => {
-                              setVariants((prev) =>
-                                prev.map((item, i) =>
-                                  i === vIdx ? { ...item, images: [...item.images, url] } : item
-                                )
-                              );
-                              if (primaryImages.length === 0) setPrimaryImages([url]);
-                            },
-                            `v-${vIdx}`
-                          );
-                        }
-                      }}
-                    />
-                  </label>
-                </div>
-              </div>
+                      </div>
+                    ))}
 
-              {/* Available Sizes & Stock per Size */}
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#141413] dark:text-[#F5F3EE]">
-                    Available Sizes &amp; Stock ({variant.inventory.length} sizes)
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <select
-                      value=""
-                      aria-label="Quick add size"
-                      onChange={(e) => {
-                        if (e.target.value) handleAddSizeToVariant(vIdx, e.target.value);
-                      }}
-                      className="px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                    >
-                      <option value="">+ Quick Size</option>
-                      {QUICK_SIZE_SUGGESTIONS.filter(
-                        (code) => !variant.inventory.some((inv) => inv.sizeCode === code)
-                      ).map((code) => (
-                        <option key={code} value={code}>
-                          {code}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={newSizeInputs[vIdx] || ''}
-                      onChange={(e) =>
-                        setNewSizeInputs((prev) => ({ ...prev, [vIdx]: e.target.value }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '');
-                        }
-                      }}
-                      placeholder="Custom e.g. 42"
-                      className="w-24 px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '')}
-                      className="px-2.5 py-1 text-xs font-medium rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] cursor-pointer"
-                    >
-                      Add
-                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 text-[#141413] dark:text-[#F5F3EE] hover:border-[#141413] dark:hover:border-[#F5F3EE] rounded-lg cursor-pointer bg-[#FFFFFF] dark:bg-[#16161A]">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingTarget?.startsWith(`v-${vIdx}`)
+                          ? 'Uploading...'
+                          : variant.images.length > 0
+                            ? 'Add More Photos'
+                            : 'Upload Photos'}
+                      </span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const files = Array.from(e.target.files || []);
+                          e.target.value = '';
+                          for (const file of files) {
+                            await handleFileUpload(
+                              file,
+                              (url) => {
+                                setVariants((prev) =>
+                                  prev.map((item, i) =>
+                                    i === vIdx ? { ...item, images: [...item.images, url] } : item
+                                  )
+                                );
+                                if (primaryImages.length === 0) setPrimaryImages([url]);
+                              },
+                              `v-${vIdx}`
+                            );
+                          }
+                        }}
+                      />
+                    </label>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-6 gap-2">
-                  {variant.inventory.map((inv, sIdx) => {
-                    const isZero = (Number(inv.stockQty) || 0) <= 0;
-                    return (
-                      <div
-                        key={inv.sizeCode}
-                        className={`p-2 rounded border ${
-                          isZero
-                            ? 'border-[#DC2626]/40 bg-[#FEF2F2]/60 dark:bg-[#2A1518]/50'
-                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]'
-                        }`}
+                {/* Sizes & Stock per Colour/Section */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#141413] dark:text-[#F5F3EE]">
+                      Sizes &amp; Stock Quantity ({variant.inventory.length} sizes)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value=""
+                        aria-label="Quick add size"
+                        onChange={(e) => {
+                          if (e.target.value) handleAddSizeToVariant(vIdx, e.target.value);
+                        }}
+                        className="px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                       >
-                        <div className="flex items-center justify-between gap-1 mb-1">
-                          <label className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                            {inv.sizeCode}
-                          </label>
-                          {variant.inventory.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSizeFromVariant(vIdx, sIdx)}
-                              title={`Remove size ${inv.sizeCode}`}
-                              aria-label={`Remove size ${inv.sizeCode}`}
-                              className="text-[11px] px-1 text-[#8E8980] hover:text-[#DC2626] cursor-pointer"
-                            >
-                              ✕
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="number"
-                          min={0}
-                          value={inv.stockQty}
-                          onChange={(e) =>
-                            setVariants((prev) =>
-                              prev.map((item, i) =>
-                                i === vIdx
-                                  ? {
-                                      ...item,
-                                      inventory: item.inventory.map((sItem, j) =>
-                                        j === sIdx ? { ...sItem, stockQty: Math.max(0, Number(e.target.value) || 0) } : sItem
-                                      ),
-                                    }
-                                  : item
-                              )
-                            )
+                        <option value="">+ Quick Size</option>
+                        {QUICK_SIZE_SUGGESTIONS.filter(
+                          (code) => !variant.inventory.some((inv) => inv.sizeCode === code)
+                        ).map((code) => (
+                          <option key={code} value={code}>
+                            {code}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={newSizeInputs[vIdx] || ''}
+                        onChange={(e) =>
+                          setNewSizeInputs((prev) => ({ ...prev, [vIdx]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '');
                           }
-                          className="w-full px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                        />
-                        <span
-                          className={`block text-[10px] mt-1 ${
-                            isZero ? 'text-[#DC2626]' : 'text-[#6B6862] dark:text-[#A39F97]'
+                        }}
+                        placeholder="Custom e.g. 42"
+                        className="w-24 px-2 py-1 text-xs rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddSizeToVariant(vIdx, newSizeInputs[vIdx] || '')}
+                        className="px-2.5 py-1 text-xs font-medium rounded bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] cursor-pointer"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">
+                    {variant.inventory.map((inv, sIdx) => {
+                      const isZero = (Number(inv.stockQty) || 0) <= 0;
+                      return (
+                        <div
+                          key={inv.sizeCode}
+                          className={`p-2 rounded border ${
+                            isZero
+                              ? 'border-[#DC2626]/40 bg-[#FEF2F2]/60 dark:bg-[#2A1518]/50'
+                              : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]'
                           }`}
                         >
-                          {isZero ? 'Out of stock' : 'Available'}
-                        </span>
-                      </div>
-                    );
-                  })}
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <label className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                              {inv.sizeCode}
+                            </label>
+                            {variant.inventory.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSizeFromVariant(vIdx, sIdx)}
+                                title={`Remove size ${inv.sizeCode}`}
+                                aria-label={`Remove size ${inv.sizeCode}`}
+                                className="text-[11px] px-1 text-[#8E8980] hover:text-[#DC2626] cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            value={inv.stockQty}
+                            onChange={(e) =>
+                              setVariants((prev) =>
+                                prev.map((item, i) =>
+                                  i === vIdx
+                                    ? {
+                                        ...item,
+                                        inventory: item.inventory.map((sItem, j) =>
+                                          j === sIdx
+                                            ? { ...sItem, stockQty: Math.max(0, Number(e.target.value) || 0) }
+                                            : sItem
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          />
+                          <span
+                            className={`block text-[10px] mt-1 ${
+                              isZero ? 'text-[#DC2626]' : 'text-[#6B6862] dark:text-[#A39F97]'
+                            }`}
+                          >
+                            {isZero ? 'Out of stock' : 'In stock'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
             );
           })}
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="submit"
-          disabled={saving}
-          className="px-6 py-3 text-sm font-medium bg-[#8C1D2F] text-white hover:bg-[#701625] rounded-lg cursor-pointer disabled:opacity-50"
+          disabled={saving || Boolean(uploadingTarget)}
+          className="px-6 py-3 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:opacity-90 rounded-lg cursor-pointer disabled:opacity-50"
         >
           {saving
-            ? 'Saving Dress...'
+            ? 'Saving Product...'
             : !canPublishDirect
               ? isEditing
                 ? 'Save & Submit for Admin Approval'
-                : 'Submit Dress for Admin Approval'
+                : 'Submit Product for Admin Approval'
               : isEditing
-                ? 'Save Dress Changes'
-                : 'Publish Dress to ZENZE'}
+                ? 'Save Product Changes'
+                : 'Save & Publish Product'}
         </button>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-3 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg cursor-pointer"
+          >
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );

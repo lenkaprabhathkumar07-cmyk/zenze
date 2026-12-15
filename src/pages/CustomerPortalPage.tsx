@@ -1,49 +1,51 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
-  ArrowRight,
-  Eye,
-  EyeOff,
+  ArrowLeft,
   Headphones,
   Heart,
-  KeyRound,
-  Lock,
   LogOut,
   Package,
   Send,
   ShoppingBag,
   User,
 } from 'lucide-react';
-import { BrandLogo } from '../components/BrandLogo';
+import { CustomerAuthForm } from '../components/CustomerAuthForm';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate } from '../lib/format';
 import type {
   SupportTicketCategory,
   SupportTicketRecord,
-  UserProfile,
 } from '../shared/types';
 import { CustomerAccountOrdersPage } from './CustomerAccountOrdersPage';
 
 type CustomerPortalTab = 'overview' | 'orders' | 'account' | 'wishlist' | 'support';
 
-export function CustomerPortalPage() {
-  const { customerUser, customerToken, setCustomerAuth, navigate, showToast, wishlistIds } = useStore();
-  const prefersReducedMotion = useReducedMotion();
+function resolveSafeRedirect(routeStr: string): string {
+  try {
+    const search = routeStr.includes('?') ? routeStr.split('?')[1] : window.location.search;
+    const raw = new URLSearchParams(search || '').get('redirect') || '';
+    if (
+      raw.startsWith('/') &&
+      !raw.startsWith('//') &&
+      !raw.startsWith('/admin') &&
+      !raw.startsWith('/staff') &&
+      !raw.startsWith('/driver') &&
+      !raw.startsWith('/login') &&
+      !raw.startsWith('/register')
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore malformed query
+  }
+  return '/style-select';
+}
 
-  // Standalone customer sign in / registration / forgot-password state when signed out
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [resetToken, setResetToken] = useState<string | null>(null);
-  const [resetAccountName, setResetAccountName] = useState('');
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthMode?: 'login' | 'register' }) {
+  const { route, customerUser, customerToken, setCustomerAuth, navigate, showToast, wishlistIds } = useStore();
+  const prefersReducedMotion = useReducedMotion();
 
   // Dashboard state
   const [tab, setTab] = useState<CustomerPortalTab>('overview');
@@ -84,113 +86,6 @@ export function CustomerPortalPage() {
     }
   }, [customerToken, loadCustomerSummary]);
 
-  const switchAuthMode = (nextMode: 'login' | 'register' | 'forgot') => {
-    setAuthMode(nextMode);
-    setAuthError(null);
-    setAuthNotice(null);
-    setResetToken(null);
-    setResetAccountName('');
-    setPassword('');
-    setConfirmPassword('');
-  };
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthNotice(null);
-
-    if (authMode === 'register' && password.length < 6) {
-      setAuthError('Password must be at least 6 characters.');
-      return;
-    }
-
-    if (authMode === 'forgot') {
-      setAuthBusy(true);
-      try {
-        if (!resetToken) {
-          const res = await apiRequest<{
-            verified: boolean;
-            resetToken: string;
-            accountName: string;
-            email: string;
-          }>('/api/auth/forgot-password', {
-            method: 'POST',
-            body: { email: email.trim(), phone: phone.trim() },
-          });
-          setResetToken(res.resetToken);
-          setResetAccountName(res.accountName);
-          setPassword('');
-          setConfirmPassword('');
-          setAuthNotice(`Verified account for ${res.accountName}. Set your new password below.`);
-        } else {
-          if (password.length < 6) {
-            setAuthError('New password must be at least 6 characters.');
-            setAuthBusy(false);
-            return;
-          }
-          if (password !== confirmPassword) {
-            setAuthError('Passwords do not match.');
-            setAuthBusy(false);
-            return;
-          }
-          const res = await apiRequest<{ reset: boolean; email: string }>('/api/auth/reset-password', {
-            method: 'POST',
-            body: { resetToken, newPassword: password },
-          });
-          setResetToken(null);
-          setPassword('');
-          setConfirmPassword('');
-          setEmail(res.email);
-          setAuthMode('login');
-          setAuthNotice('Your password has been updated. Sign in with your new password.');
-          showToast('Password updated. Sign in to continue.');
-        }
-      } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Unable to recover account password.');
-      } finally {
-        setAuthBusy(false);
-      }
-      return;
-    }
-
-    setAuthBusy(true);
-    try {
-      let visitorKey = '';
-      try {
-        visitorKey = (
-          window.localStorage.getItem('zenze_task_session_id') ||
-          window.sessionStorage.getItem('zenze_task_session_id') ||
-          ''
-        ).trim();
-      } catch {
-        // ignore
-      }
-      if (authMode === 'login') {
-        const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
-          method: 'POST',
-          body: { email: email.trim(), password, visitorKey: visitorKey || undefined },
-        });
-        setCustomerAuth(res.user, res.token);
-        setPassword('');
-        showToast(`Welcome back, ${res.user.name}.`);
-        navigate('/style-select');
-      } else {
-        const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
-          method: 'POST',
-          body: { name: name.trim(), email: email.trim(), phone: phone.trim(), password, visitorKey: visitorKey || undefined },
-        });
-        setCustomerAuth(res.user, res.token);
-        setPassword('');
-        showToast(`Welcome to ZENZE, ${res.user.name}.`);
-        navigate('/style-select');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to authenticate customer account.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
@@ -219,239 +114,43 @@ export function CustomerPortalPage() {
   };
 
   if (!customerUser || !customerToken) {
+    const targetAfterAuth = resolveSafeRedirect(route);
     return (
-      <motion.div
-        initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: prefersReducedMotion ? 0.15 : 0.45, ease: [0.22, 1, 0.36, 1] }}
-        className="min-h-[calc(100dvh-4rem)] flex flex-col items-center justify-center px-4 py-8 sm:py-14"
-      >
-        <div className="w-full max-w-md rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 sm:p-8 shadow-sm space-y-5">
-          <div className="space-y-1.5 text-center">
-            <div className="flex justify-center pb-1">
-              <BrandLogo variant="simplified" imgClassName="h-7" />
-            </div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
-              ZENZE Customer Portal
-            </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-semibold">
-              {authMode === 'login'
-                ? 'Sign In to Your Wardrobe'
-                : authMode === 'register'
-                  ? 'Create Customer Account'
-                  : 'Reset Your Password'}
-            </h1>
-            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-              {authMode === 'forgot'
-                ? 'Verify your registered email and mobile number to set a new password.'
-                : 'Track orders, manage returns, submit custom measurements, and unlock tailored recommendations.'}
-            </p>
+      <div className="min-h-[100dvh] bg-[#0B0B0D] text-[#FAF9F7] flex flex-col overflow-x-clip">
+        <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4 border-b border-[#FAF9F7]/10">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-2 min-h-[40px] px-2 py-1 text-xs font-medium text-[#C9C2B6] hover:text-[#FFFFFF] cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Welcome</span>
+          </button>
+          <span className="text-[10px] font-semibold uppercase tracking-[0.26em] text-[#9A958C]">
+            YOUR STYLE. YOUR IDENTITY.
+          </span>
+        </header>
+
+        <motion.div
+          initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: prefersReducedMotion ? 0.12 : 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-12"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7] p-5 sm:p-8 shadow-2xl">
+            <CustomerAuthForm
+              variant="page"
+              initialMode={initialAuthMode}
+              onSuccess={() => navigate(targetAfterAuth)}
+            />
           </div>
+        </motion.div>
 
-          <div className="flex gap-1 p-1 bg-[#F2EFE9] dark:bg-[#1E1E24] rounded-lg">
-            <button
-              type="button"
-              onClick={() => switchAuthMode('login')}
-              className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                authMode === 'login'
-                  ? 'bg-[#FFFFFF] dark:bg-[#141413] text-[#141413] dark:text-[#F5F3EE] shadow-xs'
-                  : 'text-[#6B6862] dark:text-[#A39F97]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchAuthMode('register')}
-              className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                authMode === 'register'
-                  ? 'bg-[#FFFFFF] dark:bg-[#141413] text-[#141413] dark:text-[#F5F3EE] shadow-xs'
-                  : 'text-[#6B6862] dark:text-[#A39F97]'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-
-          {authNotice && (
-            <div className="p-3 rounded-lg bg-[#ECFDF5] dark:bg-[#122B20] text-[#065F46] dark:text-[#6EE7B7] text-xs">
-              {authNotice}
-            </div>
-          )}
-
-          {authError && (
-            <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-xs">
-            {authMode === 'register' && (
-              <>
-                <div>
-                  <label className="block font-medium mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Aarav Mehta"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Mobile / WhatsApp Number</label>
-                  <input
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 98200 11223"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-              </>
-            )}
-
-            {!(authMode === 'forgot' && resetToken) && (
-              <div>
-                <label className="block font-medium mb-1">Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="customer@example.com"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                />
-              </div>
-            )}
-
-            {authMode === 'forgot' && !resetToken && (
-              <div>
-                <label className="block font-medium mb-1">Registered Mobile Number</label>
-                <input
-                  type="tel"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 98200 11223"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                />
-              </div>
-            )}
-
-            {(authMode !== 'forgot' || Boolean(resetToken)) && (
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-medium">
-                    {authMode === 'forgot' ? `New Password${resetAccountName ? ` (${resetAccountName})` : ''}` : 'Password'}
-                  </label>
-                  {authMode === 'login' && (
-                    <button
-                      type="button"
-                      onClick={() => switchAuthMode('forgot')}
-                      className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <Lock className="w-3.5 h-3.5 text-[#8E8980] absolute left-3.5 top-3" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full pl-9 pr-10 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-2.5 text-[#8E8980] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {(authMode === 'register' || (authMode === 'forgot' && Boolean(resetToken))) && (
-                  <p
-                    className={`mt-1 text-[11px] ${
-                      password.length === 0
-                        ? 'text-[#6B6862] dark:text-[#A39F97]'
-                        : password.length >= 6
-                          ? 'text-[#15803D] dark:text-[#4ADE80]'
-                          : 'text-[#B45309] dark:text-[#FBBF24]'
-                    }`}
-                  >
-                    {password.length >= 6
-                      ? 'Password length meets minimum security requirement.'
-                      : 'Password must contain at least 6 characters.'}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {authMode === 'forgot' && Boolean(resetToken) && (
-              <div>
-                <label className="block font-medium mb-1">Confirm New Password</label>
-                <div className="relative">
-                  <KeyRound className="w-3.5 h-3.5 text-[#8E8980] absolute left-3.5 top-3" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={authBusy}
-              className="w-full py-2.5 px-4 text-sm font-semibold bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-lg cursor-pointer disabled:opacity-50 transition-colors"
-            >
-              {authBusy
-                ? 'Please wait...'
-                : authMode === 'login'
-                  ? 'Sign In'
-                  : authMode === 'register'
-                    ? 'Create Account'
-                    : resetToken
-                      ? 'Update Password'
-                      : 'Verify Account'}
-            </button>
-
-            {authMode === 'forgot' && (
-              <button
-                type="button"
-                onClick={() => switchAuthMode('login')}
-                className="w-full py-2 text-xs font-medium text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
-              >
-                Back to Sign In
-              </button>
-            )}
-          </form>
-
-          <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
-            <button
-              type="button"
-              onClick={() => navigate('/style-select')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
-            >
-              <span>Explore Men&apos;s &amp; Women&apos;s Style Selection as Guest</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      </motion.div>
+        <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 border-t border-[#FAF9F7]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8E8980]">
+          <span>ZENZE · Fashion Shopping Platform</span>
+          <span>Secure Customer Access</span>
+        </footer>
+      </div>
     );
   }
 

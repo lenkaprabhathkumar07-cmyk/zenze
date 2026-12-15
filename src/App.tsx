@@ -1,5 +1,4 @@
-import React, { useCallback } from 'react';
-import { CinematicSplashIntro } from './components/CinematicSplashIntro';
+import React, { useEffect } from 'react';
 import { CompareTray } from './components/CompareTray';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { CustomerFooter } from './components/CustomerFooter';
@@ -16,6 +15,7 @@ import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
 import { CustomerPortalPage } from './pages/CustomerPortalPage';
 import { DriverPickupDashboard } from './pages/DriverPickupDashboard';
 import { GamesTasksPage } from './pages/GamesTasksPage';
+import { IntroLandingPage } from './pages/IntroLandingPage';
 import { MeasurementFormPage } from './pages/MeasurementFormPage';
 import { MensFashionPage } from './pages/MensFashionPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -35,22 +35,59 @@ function ToastBanner({ toast }: { toast: string | null }) {
   );
 }
 
-function RouterView() {
-  const { route, toast, introCompleted, completeIntro, customerUser, customerToken, navigate } = useStore();
-  const path = route.split('?')[0] || '/';
+function isProtectedCustomerRoute(path: string): boolean {
+  return path === '/account' || path === '/orders' || path === '/wishlist' || path === '/checkout';
+}
 
-  const handleIntroComplete = useCallback(() => {
-    completeIntro();
-    if (path === '/' || path === '/customer' || path === '/style-select') {
-      if (customerUser && customerToken) {
-        navigate('/style-select');
-      } else {
-        navigate('/customer');
-      }
+function sanitizePostLoginTarget(searchQuery: string): string {
+  try {
+    const raw = new URLSearchParams(searchQuery).get('redirect') || '';
+    if (
+      raw.startsWith('/') &&
+      !raw.startsWith('//') &&
+      !raw.startsWith('/admin') &&
+      !raw.startsWith('/staff') &&
+      !raw.startsWith('/driver') &&
+      !raw.startsWith('/login') &&
+      !raw.startsWith('/register')
+    ) {
+      return raw;
     }
-  }, [completeIntro, customerToken, customerUser, navigate, path]);
+  } catch {
+    // ignore malformed query
+  }
+  return '/style-select';
+}
 
-  // Separate Admin Portal (/admin) — never linked from customer navigation
+function RouterView() {
+  const { route, toast, customerUser, customerToken, authSessionChecked, navigate } = useStore();
+  const [pathOnly = '/', searchQuery = ''] = (route || '/').split('?');
+  const path = pathOnly || '/';
+
+  const isPortalOrUtility =
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    path === '/staff' ||
+    path.startsWith('/staff/') ||
+    path === '/driver' ||
+    path.startsWith('/driver/') ||
+    path.startsWith('/measurements/');
+
+  const isCustomerAuthenticated = Boolean(customerUser && customerToken);
+  const needsLoginRedirect =
+    !isPortalOrUtility && authSessionChecked && !isCustomerAuthenticated && isProtectedCustomerRoute(path);
+  const needsPostAuthRedirect =
+    !isPortalOrUtility && authSessionChecked && isCustomerAuthenticated && (path === '/login' || path === '/register');
+
+  useEffect(() => {
+    if (needsLoginRedirect) {
+      navigate(`/login?redirect=${encodeURIComponent(route)}`);
+    } else if (needsPostAuthRedirect) {
+      navigate(sanitizePostLoginTarget(searchQuery));
+    }
+  }, [needsLoginRedirect, needsPostAuthRedirect, navigate, route, searchQuery]);
+
+  // Separate Admin Portal (/admin) — never modified or intercepted by customer flow
   if (path === '/admin' || path.startsWith('/admin/')) {
     return (
       <>
@@ -60,7 +97,7 @@ function RouterView() {
     );
   }
 
-  // Separate Employee / Staff Portal (/staff) — never linked from customer navigation
+  // Separate Employee / Tailor Portal (/staff) — never modified or intercepted by customer flow
   if (path === '/staff' || path.startsWith('/staff/')) {
     return (
       <>
@@ -70,7 +107,7 @@ function RouterView() {
     );
   }
 
-  // Separate Delivery Person Portal (/driver) — never linked from customer navigation
+  // Separate Delivery Person Portal (/driver) — never modified or intercepted by customer flow
   if (path === '/driver' || path.startsWith('/driver/')) {
     return (
       <>
@@ -80,13 +117,53 @@ function RouterView() {
     );
   }
 
-  // Dedicated measurement intake links bypass intro overlay
-  if (!introCompleted && !path.startsWith('/measurements/')) {
-    return <CinematicSplashIntro onComplete={handleIntroComplete} />;
+  // Dedicated measurement intake links bypass customer entry flow
+  if (path.startsWith('/measurements/')) {
+    const orderNumber = decodeURIComponent(path.slice('/measurements/'.length));
+    return (
+      <div className="min-h-screen flex flex-col bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] overflow-x-clip">
+        <CustomerHeader />
+        <main className="flex-1 min-w-0">
+          <MeasurementFormPage orderNumber={orderNumber} />
+        </main>
+        <CustomerFooter />
+        <ToastBanner toast={toast} />
+      </div>
+    );
   }
 
+  // Wait for initial cookie session hydration so logged-in refreshes never flash intro or login redirects
+  if (!authSessionChecked || needsLoginRedirect || needsPostAuthRedirect) {
+    return (
+      <div className="min-h-[100dvh] bg-[#0B0B0D] text-[#FAF9F7] flex items-center justify-center">
+        <div className="text-xs font-medium tracking-[0.26em] uppercase text-[#C9C2B6]">ZENZE</div>
+      </div>
+    );
+  }
+
+  // Step 1: New / unauthenticated visitor opening root URL sees ZENZE Introduction Page first
+  if (path === '/' && !isCustomerAuthenticated) {
+    return (
+      <>
+        <IntroLandingPage />
+        <ToastBanner toast={toast} />
+      </>
+    );
+  }
+
+  // Step 2: Dedicated Registration / Login Page (/login, /register, or signed-out /customer)
+  if (path === '/login' || path === '/register' || ((path === '/customer' || path.startsWith('/customer/')) && !isCustomerAuthenticated)) {
+    return (
+      <>
+        <CustomerPortalPage initialAuthMode={path === '/register' ? 'register' : 'login'} />
+        <ToastBanner toast={toast} />
+      </>
+    );
+  }
+
+  // Step 3: Existing ZENZE Website
   let content: React.ReactNode = <StyleSelectionPage />;
-  if (path === '/style-select') {
+  if (path === '/' || path === '/style-select') {
     content = <StyleSelectionPage />;
   } else if (path === '/mens') {
     content = <MensFashionPage />;
@@ -123,9 +200,6 @@ function RouterView() {
     content = <CustomerAccountOrdersPage view="account" />;
   } else if (path === '/customer' || path.startsWith('/customer/')) {
     content = <CustomerPortalPage />;
-  } else if (path.startsWith('/measurements/')) {
-    const orderNumber = decodeURIComponent(path.slice('/measurements/'.length));
-    content = <MeasurementFormPage orderNumber={orderNumber} />;
   }
 
   return (

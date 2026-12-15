@@ -3861,7 +3861,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
       return {
         ...o,
-        paymentMethod: payRow ? String(payRow.method) : 'upi',
+        paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
         orderPricingType: String(o.order_pricing_type || 'normal'),
         deliveryAddress: (() => {
           try {
@@ -3922,9 +3922,23 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
     } else {
+      const syncPaid = nextPaymentStatus === 'paid' ? 1 : 0;
+      const syncPending = nextPaymentStatus === 'pending' ? 1 : 0;
       db.prepare(
-        `UPDATE orders SET payment_status = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(nextPaymentStatus, orderId);
+        `UPDATE orders
+         SET payment_status = ?,
+             amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
+             remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextPaymentStatus, syncPaid, syncPending, syncPaid, syncPending, orderId);
+      if (syncPaid) {
+        db.prepare(
+          `UPDATE payments SET status = 'verified', verified_at = COALESCE(verified_at, datetime('now')) WHERE order_id = ?`
+        ).run(orderId);
+      } else if (syncPending) {
+        db.prepare(`UPDATE payments SET status = 'created', verified_at = NULL WHERE order_id = ?`).run(orderId);
+      }
       evaluateOrderReferralReward(orderId);
     }
 
