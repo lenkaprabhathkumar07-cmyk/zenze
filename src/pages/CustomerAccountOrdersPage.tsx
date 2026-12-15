@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   Award,
   Bell,
   Camera,
@@ -34,29 +33,30 @@ import {
   Timer,
   Trash2,
   Truck,
+  User,
   X,
-  XCircle,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
-import { CustomerReturnModal } from '../components/CustomerReturnModal';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
-import type {
-  Address,
-  CustomerAccountOverview,
-  LanguageCode,
-  OrderStatusHistoryItem,
-  PreferredPaymentMethod,
-  Product,
-  ReturnEligibilityInfo,
-  ReturnRequestDetail,
-  SupportTicketCategory,
-  SupportTicketRecord,
-  UserProfile,
+import {
+  CUSTOMER_RETURN_POLICY_PARAGRAPHS,
+  POLICY_RETURN_STATUSES,
+  type Address,
+  type CustomerAccountOverview,
+  type LanguageCode,
+  type OrderStatusHistoryItem,
+  type PreferredPaymentMethod,
+  type Product,
+  type ReturnEligibilityInfo,
+  type ReturnRequestDetail,
+  type SupportTicketCategory,
+  type SupportTicketRecord,
+  type UserProfile,
 } from '../shared/types';
 
 interface CustomerOrderItem {
@@ -66,6 +66,7 @@ interface CustomerOrderItem {
   product_name: string;
   product_type: 'ready_to_ship' | 'custom_stitching';
   color_name: string;
+  color_hex?: string;
   color_image_url: string;
   size_code: string;
   quantity: number;
@@ -90,6 +91,14 @@ interface CustomerOrder {
   notifications: Array<{ measurement_link: string; manualWhatsAppUrl: string; api_status: string }>;
   returnEligibilityByItemId?: Record<number, ReturnEligibilityInfo>;
   returnRequests?: ReturnRequestDetail[];
+  refundSummary?: {
+    returnNumber: string;
+    returnStatus: string;
+    refundAmount: number | null;
+    applicableDeduction: number | null;
+    refundStatus: string | null;
+    itemCondition: string;
+  } | null;
 }
 
 function formatRemainingWindow(remainingMs: number): string {
@@ -108,15 +117,19 @@ function getReturnStatusPillClass(status: string): string {
     return 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]';
   }
   if (
+    status === 'Refunded' ||
     status === 'Refund Completed' ||
     status === 'Exchange Delivered' ||
     status === 'Approved' ||
-    status === 'Return Approved'
+    status === 'Return Approved' ||
+    status === 'Verified'
   ) {
     return 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]';
   }
   if (
     status === 'Refund Processing' ||
+    status === 'Return In Transit' ||
+    status === 'Received' ||
     status === 'Exchange Processing' ||
     status === 'Exchange Shipped' ||
     status === 'Quality Inspection' ||
@@ -147,6 +160,23 @@ function formatCustomerSla(deadlineIso: string | null | undefined, nowMs: number
 }
 
 const CANONICAL_RETURN_STEP_MAP: Record<string, string> = {
+  'Request Submitted': 'Return Requested',
+  'Under Review': 'Return Requested',
+  'Admin Review': 'Return Requested',
+  'Return Approved': 'Approved',
+  'Pickup Assigned': 'Approved',
+  'Pickup Scheduled': 'Approved',
+  'Driver On The Way': 'Return In Transit',
+  'Dress Collected': 'Return In Transit',
+  'Product Picked Up': 'Return In Transit',
+  'Product Received': 'Received',
+  'Received at Inspection Location': 'Received',
+  'Quality Check': 'Verified',
+  'Quality Inspection': 'Verified',
+  'Refund Completed': 'Refunded',
+};
+
+const EXCHANGE_STEP_MAP: Record<string, string> = {
   'Request Submitted': 'Return Requested',
   'Under Review': 'Admin Review',
   Approved: 'Return Approved',
@@ -224,17 +254,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   // Orders state
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
-  const [cancelConfirmOrder, setCancelConfirmOrder] = useState<string | null>(null);
-  const [cancelReason, setCancelReason] = useState('');
-  const [refundConfirmOrder, setRefundConfirmOrder] = useState<string | null>(null);
-  const [refundReason, setRefundReason] = useState('');
-  const [activeReturnModal, setActiveReturnModal] = useState<{
-    orderNumber: string;
-    orderCreatedAt: string;
-    item: CustomerOrderItem;
-    eligibility: ReturnEligibilityInfo;
-    forceStatutoryMode: boolean;
-  } | null>(null);
   const [expandedReturnIds, setExpandedReturnIds] = useState<Record<number, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
@@ -459,39 +478,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to process balance payment.');
-    }
-  };
-
-  const handleCancelOrder = async (orderNumber: string) => {
-    if (!customerToken) return;
-    try {
-      await apiRequest(`/api/orders/${encodeURIComponent(orderNumber)}/cancel`, {
-        method: 'POST',
-        token: customerToken,
-        body: { reason: cancelReason.trim() || 'Cancelled by customer from My Orders.' },
-      });
-      setCancelConfirmOrder(null);
-      setCancelReason('');
-      showToast(`Order ${orderNumber} has been cancelled.`);
-      loadOrders();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to cancel order.');
-    }
-  };
-
-  const handleRefundRequest = async (orderNumber: string) => {
-    if (!customerToken) return;
-    try {
-      await apiRequest(`/api/orders/${encodeURIComponent(orderNumber)}/refund-request`, {
-        method: 'POST',
-        token: customerToken,
-        body: { reason: refundReason.trim() || 'Customer requested return/refund via My Orders.' },
-      });
-      setRefundConfirmOrder(null);
-      setRefundReason('');
-      showToast('Return / refund request submitted for Admin review.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to submit refund request.');
     }
   };
 
@@ -894,16 +880,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-5 shadow-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC]/80 dark:border-[#27272C] pb-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              {activeSection !== 'menu' && (
-                <button
-                  type="button"
-                  onClick={() => setAccountSection('menu')}
-                  aria-label={t.backToAccount}
-                  className="p-1.5 -ml-1 rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#222228] text-[#141413] dark:text-[#F5F3EE] cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-              )}
               <BrandLogo variant="simplified" imgClassName="h-6" />
               <span className="text-[#D4CEC4] dark:text-[#33333A]">·</span>
               <h1 className="text-base sm:text-lg font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
@@ -1139,15 +1115,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
           </>
         ) : (
           <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-6 space-y-5 shadow-xs">
-            <button
-              type="button"
-              onClick={() => setAccountSection('menu')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{t.backToAccount}</span>
-            </button>
-
             {loadingOverview && !overview ? (
               <p className="text-sm text-[#6B6862]">Loading your account details...</p>
             ) : (
@@ -1666,7 +1633,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       <div>
                         <div className="text-sm font-semibold">Need help with an existing order?</div>
                         <div className="text-xs text-[#6B6862]">
-                          Submit custom measurements, request a cancellation, or initiate a return directly from My Orders.
+                          View your order timeline, submit bespoke measurements, or contact ZENZE Customer Care for cancellations and return requests.
                         </div>
                       </div>
                       <button
@@ -1683,7 +1650,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       onSubmit={handleSubmitSupportTicket}
                       className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3 text-xs"
                     >
-                      <div className="text-sm font-semibold">Submit Support Ticket or Cancellation Request</div>
+                      <div className="text-sm font-semibold">Submit Support Desk Inquiry (Order &amp; Return Assistance)</div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block font-medium mb-1">Category</label>
@@ -1693,7 +1660,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                           >
                             <option value="query">Order / Sizing Query</option>
-                            <option value="cancellation">Cancel Undelivered Order</option>
+                            <option value="cancellation">Order Cancellation Assistance</option>
                             <option value="return_help">Return / Exchange Help</option>
                             <option value="complaint">Complaint / Escalation</option>
                           </select>
@@ -1998,7 +1965,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       <strong>2. Remaining Balance:</strong> {settings.remainingBalancePolicy}
                     </p>
                     <p>
-                      <strong>3. Cancellations & Returns:</strong> Orders may be cancelled directly from My Orders prior to dispatch. Ready-to-Ship pieces qualify for exchange/refund requests as noted on each product page.
+                      <strong>3. Cancellations &amp; Returns:</strong> {CUSTOMER_RETURN_POLICY_PARAGRAPHS[0]} {CUSTOMER_RETURN_POLICY_PARAGRAPHS[1]} {CUSTOMER_RETURN_POLICY_PARAGRAPHS[2]}
                     </p>
                   </div>
                 )}
@@ -2019,7 +1986,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
             {t.menuMyOrders}
           </h1>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-1">
-            Track order status, submit custom measurements, cancel pre-dispatch orders, or request returns.
+            Track order status, submit custom measurements, and view return &amp; refund updates or contact ZENZE Customer Care.
           </p>
         </div>
         <button
@@ -2027,7 +1994,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
           onClick={() => navigate('/account')}
           className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
+          <User className="w-3.5 h-3.5" />
           <span>{t.myAccount}</span>
         </button>
       </div>
@@ -2048,9 +2015,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       ) : (
         <div className="space-y-6">
           {orders.map((order) => {
-            const canCancel = !['Cancelled', 'Shipped', 'Out for Delivery', 'Delivered'].includes(
-              order.order_status
-            );
             return (
               <div
                 key={order.id}
@@ -2168,11 +2132,22 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                 {item.product_type === 'custom_stitching' ? 'Custom Stitching' : 'Ready-to-Ship'}
                               </span>
                             </div>
-                            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                              Colour: <strong>{item.color_name}</strong> · Size:{' '}
-                              <strong>{item.size_code}</strong> · Qty:{' '}
-                              <strong className="font-mono-tabular">{item.quantity}</strong>
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                              <span className="inline-flex items-center gap-1.5">
+                                {item.color_hex && (
+                                  <span
+                                    className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                    style={{ backgroundColor: item.color_hex }}
+                                  />
+                                )}
+                                <span>
+                                  Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
+                                  {item.color_hex ? ` (${item.color_hex})` : ''}
+                                </span>
+                              </span>
+                              <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
+                              <span>· Qty: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{item.quantity}</strong></span>
+                            </div>
                             {order.order_status === 'Delivered' && elig?.deliveredAt && (
                               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                                 <span
@@ -2204,67 +2179,21 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               {formatINR(item.unit_price * item.quantity)}
                             </div>
 
-                            {order.order_status === 'Delivered' && elig && (
+                            {order.order_status === 'Delivered' && elig?.hasActiveRequest && itemReturnReq && (
                               <div className="flex flex-col items-end gap-1.5">
-                                {elig.hasActiveRequest && itemReturnReq ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedReturnIds((prev) => ({
-                                        ...prev,
-                                        [itemReturnReq.id]: !prev[itemReturnReq.id],
-                                      }))
-                                    }
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>Track {itemReturnReq.returnNumber}</span>
-                                  </button>
-                                ) : elig.canSubmitStandardReturn ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setActiveReturnModal({
-                                        orderNumber: order.order_number,
-                                        orderCreatedAt: order.created_at,
-                                        item,
-                                        eligibility: elig,
-                                        forceStatutoryMode: false,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-md cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                    <span>Return / Exchange</span>
-                                  </button>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled
-                                      className="px-3 py-1.5 text-[11px] font-medium rounded-md border border-[#E8E4DC] dark:border-[#27272C] text-[#9A958D] cursor-not-allowed"
-                                    >
-                                      Return Window Closed
-                                    </button>
-                                    {elig.canSubmitStatutoryComplaint && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setActiveReturnModal({
-                                            orderNumber: order.order_number,
-                                            orderCreatedAt: order.created_at,
-                                            item,
-                                            eligibility: elig,
-                                            forceStatutoryMode: true,
-                                          })
-                                        }
-                                        className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-                                      >
-                                        Report Damaged / Wrong / Defective Item
-                                      </button>
-                                    )}
-                                  </>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedReturnIds((prev) => ({
+                                      ...prev,
+                                      [itemReturnReq.id]: !prev[itemReturnReq.id],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Track {itemReturnReq.returnNumber}</span>
+                                </button>
                               </div>
                             )}
                           </div>
@@ -2274,12 +2203,75 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                   })}
                 </div>
 
+                {/* Refund Amount & Refund Status Summary in Order Details */}
+                {(order.refundSummary ||
+                  order.payment_status === 'refunded' ||
+                  order.payment_status === 'partially_refunded') && (
+                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Return &amp; Refund Summary
+                        {order.refundSummary?.returnNumber
+                          ? ` (${order.refundSummary.returnNumber})`
+                          : ''}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold ${getReturnStatusPillClass(
+                          order.refundSummary?.refundStatus ||
+                            order.refundSummary?.returnStatus ||
+                            order.payment_status
+                        )}`}
+                      >
+                        Refund Status:{' '}
+                        {order.refundSummary?.refundStatus ||
+                          (order.payment_status === 'refunded'
+                            ? 'Refunded'
+                            : 'Partially Refunded')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <span className="text-[#6B6862] dark:text-[#A39F97]">Return Status: </span>
+                        <strong>{order.refundSummary?.returnStatus || 'Updated'}</strong>
+                      </div>
+                      {order.refundSummary?.applicableDeduction !== null &&
+                        order.refundSummary?.applicableDeduction !== undefined && (
+                          <div>
+                            <span className="text-[#6B6862] dark:text-[#A39F97]">Handling Deduction: </span>
+                            <strong className="font-mono-tabular">
+                              {formatINR(order.refundSummary.applicableDeduction)}
+                            </strong>{' '}
+                            <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                              {order.refundSummary.applicableDeduction > 0
+                                ? '(Voluntary Return)'
+                                : '(Full Refund / ₹0 Deduction)'}
+                            </span>
+                          </div>
+                        )}
+                      {order.refundSummary?.refundAmount !== null &&
+                        order.refundSummary?.refundAmount !== undefined && (
+                          <div>
+                            <span className="text-[#6B6862] dark:text-[#A39F97]">Refund Amount: </span>
+                            <strong className="font-mono-tabular text-[#15803D] dark:text-[#86EFAC]">
+                              {formatINR(order.refundSummary.refundAmount)}
+                            </strong>
+                          </div>
+                        )}
+                    </div>
+                    {order.refundSummary?.itemCondition && (
+                      <div className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                        <strong>Recorded Item Condition:</strong> {order.refundSummary.itemCondition}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Live Return & Exchange Tracking Cards */}
                 {order.returnRequests && order.returnRequests.length > 0 && (
                   <div className="space-y-3 pt-1">
                     {order.returnRequests.map((rr) => {
                       const isExpanded = expandedReturnIds[rr.id] ?? true;
-                      const steps =
+                      const steps: readonly string[] =
                         rr.requestType === 'exchange'
                           ? [
                               'Return Requested',
@@ -2294,25 +2286,14 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               'Exchange Shipped',
                               'Exchange Delivered',
                             ]
-                          : [
-                              'Return Requested',
-                              'Admin Review',
-                              'Return Approved',
-                              'Pickup Assigned',
-                              'Pickup Scheduled',
-                              'Driver On The Way',
-                              'Dress Collected',
-                              'Received at Inspection Location',
-                              'Quality Inspection',
-                              'Refund Processing',
-                              'Refund Completed',
-                            ];
-                      const normalizedStatus = CANONICAL_RETURN_STEP_MAP[rr.status] || rr.status;
+                          : POLICY_RETURN_STATUSES.slice(0, 7);
+                      const stepMap = rr.requestType === 'exchange' ? EXCHANGE_STEP_MAP : CANONICAL_RETURN_STEP_MAP;
+                      const normalizedStatus = stepMap[rr.status] || rr.status;
                       const currentStepIdx = steps.indexOf(normalizedStatus);
                       const isRejectedStatus =
                         rr.status === 'Rejected' || rr.status === 'Return Rejected';
                       const slaBanner =
-                        !isRejectedStatus && rr.status !== 'Refund Completed'
+                        !isRejectedStatus && rr.status !== 'Refund Completed' && rr.status !== 'Refunded'
                           ? formatCustomerSla(rr.refundDeadlineAt, nowMs)
                           : null;
 
@@ -2338,7 +2319,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               </span>
                               {rr.isStatutoryException && (
                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E]">
-                                  Statutory Consumer Review
+                                  Full Refund Protection (₹0 Deduction)
                                 </span>
                               )}
                               {slaBanner && (
@@ -2366,13 +2347,20 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           </div>
 
                           <div className="text-xs text-[#57544F] dark:text-[#B5B0A8]">
-                            <strong>Reason:</strong> {rr.reasonLabel} · Submitted {formatDate(rr.createdAt)}
+                            <strong>Reason:</strong> {rr.reasonLabel} · Logged {formatDate(rr.createdAt)}
                             {rr.pickupDeadlineAt && !isRejectedStatus && (
                               <span className="ml-2 text-[#8C1D2F] dark:text-[#E06D7E]">
                                 · 2-Day Pickup Due: {formatDate(rr.pickupDeadlineAt)}
                               </span>
                             )}
                           </div>
+
+                          {rr.itemCondition && (
+                            <div className="p-2.5 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] text-xs">
+                              <strong>Returned Item Condition:</strong> {rr.itemCondition}
+                              {rr.conditionNotes ? ` — ${rr.conditionNotes}` : ''}
+                            </div>
+                          )}
 
                           {(rr.rejectionReason || rr.refundRejectionReason) && isRejectedStatus && (
                             <div className="p-2.5 rounded-lg bg-[#FEE2E2]/80 dark:bg-[#451A1A] text-xs text-[#991B1B] dark:text-[#FCA5A5]">
@@ -2624,122 +2612,61 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         Pay Remaining Balance ({formatINR(order.remaining_balance)})
                       </button>
                     )}
-
-                  {canCancel && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRefundConfirmOrder(null);
-                        setCancelConfirmOrder(
-                          cancelConfirmOrder === order.order_number ? null : order.order_number
-                        );
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] border border-[#DC2626]/30 rounded-md hover:bg-[#DC2626]/10 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Cancel Order</span>
-                    </button>
-                  )}
-
-                  {order.amount_paid > 0 &&
-                    order.order_status !== 'Cancelled' &&
-                    order.order_status !== 'Delivered' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCancelConfirmOrder(null);
-                          setRefundConfirmOrder(
-                            refundConfirmOrder === order.order_number ? null : order.order_number
-                          );
-                        }}
-                        className="px-3 py-2 text-xs text-[#6B6862] hover:text-[#DC2626] cursor-pointer"
-                      >
-                        Request Pre-Delivery Refund
-                      </button>
-                    )}
                 </div>
 
-                {cancelConfirmOrder === order.order_number && (
-                  <div className="p-3.5 rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 space-y-2.5">
-                    <div className="text-xs font-semibold text-[#DC2626]">
-                      Confirm Order Cancellation ({order.order_number})
+                {/* Cancellation, Return & Customer Care Assistance Policy inside Order Details */}
+                <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      <Headphones className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                      <span>Order Cancellation, Return &amp; Refund Policy</span>
                     </div>
-                    <input
-                      type="text"
-                      placeholder="Optional reason for cancellation..."
-                      value={cancelReason}
-                      onChange={(e) => setCancelReason(e.target.value)}
-                      className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCancelOrder(order.order_number)}
-                        className="px-3.5 py-1.5 text-xs font-semibold bg-[#DC2626] text-white rounded-md cursor-pointer"
+                    {supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone && (
+                      <a
+                        href={`tel:${supportSettings.dialablePhone}`}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#701625] text-white rounded-md transition-colors"
                       >
-                        Confirm Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCancelConfirmOrder(null)}
-                        className="px-3 py-1.5 text-xs border border-[#E8E4DC] rounded-md cursor-pointer"
-                      >
-                        Keep Order
-                      </button>
-                    </div>
+                        <PhoneCall className="w-3.5 h-3.5" />
+                        <span>Call Customer Care</span>
+                      </a>
+                    )}
                   </div>
-                )}
 
-                {refundConfirmOrder === order.order_number && (
-                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
-                    <div className="text-xs font-semibold">
-                      Submit Pre-Delivery Refund Request ({order.order_number})
-                    </div>
-                    <input
-                      type="text"
-                      placeholder="Reason for refund..."
-                      value={refundReason}
-                      onChange={(e) => setRefundReason(e.target.value)}
-                      className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleRefundRequest(order.order_number)}
-                        className="px-3.5 py-1.5 text-xs font-semibold bg-[#8C1D2F] text-white rounded-md cursor-pointer"
-                      >
-                        Submit Request
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRefundConfirmOrder(null)}
-                        className="px-3 py-1.5 text-xs border border-[#E8E4DC] rounded-md cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                  <div className="space-y-1.5 text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                    {CUSTOMER_RETURN_POLICY_PARAGRAPHS.map((para, idx) => (
+                      <p key={idx}>{para}</p>
+                    ))}
                   </div>
-                )}
+
+                  <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    {supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone ? (
+                      <div className="text-[#141413] dark:text-[#F5F3EE]">
+                        <span className="text-[#6B6862] dark:text-[#A39F97]">Customer Care Number: </span>
+                        <strong className="font-mono-tabular">{supportSettings.supportPhone}</strong>
+                        {supportSettings.supportHours && (
+                          <span className="text-[#6B6862] dark:text-[#A39F97] ml-2">
+                            ({supportSettings.supportHours})
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[#6B6862] dark:text-[#A39F97]">
+                        Contact ZENZE Customer Care via our Support Desk for cancellation or return assistance.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigate('/account?tab=care')}
+                      className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                    >
+                      Open Support Desk
+                    </button>
+                  </div>
+                </div>
               </div>
             );
           })}
         </div>
-      )}
-
-      {activeReturnModal && customerToken && (
-        <CustomerReturnModal
-          orderNumber={activeReturnModal.orderNumber}
-          orderCreatedAt={activeReturnModal.orderCreatedAt}
-          item={activeReturnModal.item}
-          eligibility={activeReturnModal.eligibility}
-          customerToken={customerToken}
-          forceStatutoryMode={activeReturnModal.forceStatutoryMode}
-          onClose={() => setActiveReturnModal(null)}
-          onSubmitted={() => {
-            setActiveReturnModal(null);
-            loadOrders();
-          }}
-        />
       )}
     </div>
   );

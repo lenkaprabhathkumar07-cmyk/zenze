@@ -4,6 +4,7 @@ import { CompareTray } from './components/CompareTray';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { CustomerFooter } from './components/CustomerFooter';
 import { CustomerHeader } from './components/CustomerHeader';
+import { InnerPageBackBar } from './components/InnerPageBackBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { AdminPanel } from './pages/admin/AdminPanel';
@@ -130,7 +131,10 @@ function RouterView() {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0 overflow-x-clip">
       <CustomerHeader />
-      <main className="flex-1 min-w-0">{content}</main>
+      <main className="flex-1 min-w-0">
+        <InnerPageBackBar />
+        {content}
+      </main>
       <CustomerFooter />
       <CompareTray />
       <MobileBottomNav />

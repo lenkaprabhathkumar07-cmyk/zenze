@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -6,9 +6,23 @@ import { formatINR } from '../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../shared/gender';
 
 export function GamesTasksPage() {
-  const { products, loadingStore, navigate } = useStore();
-  const [audienceFilter, setAudienceFilter] = useState<'all' | 'men' | 'girls'>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const { products, loadingStore, navigate, route, getPageState, setPageState } = useStore();
+  const [audienceFilter, setAudienceFilter] = useState<'all' | 'men' | 'girls'>(() =>
+    getPageState<'all' | 'men' | 'girls'>('unlock_audience', 'all')
+  );
+  const [searchQuery, setSearchQuery] = useState(() => getPageState('unlock_search', ''));
+  const activeRouteRef = useRef(route);
+
+  useEffect(() => {
+    if (activeRouteRef.current !== route) {
+      activeRouteRef.current = route;
+      setAudienceFilter(getPageState<'all' | 'men' | 'girls'>('unlock_audience', 'all'));
+      setSearchQuery(getPageState('unlock_search', ''));
+      return;
+    }
+    setPageState('unlock_audience', audienceFilter);
+    setPageState('unlock_search', searchQuery);
+  }, [route, audienceFilter, searchQuery, getPageState, setPageState]);
 
   const eligibleProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

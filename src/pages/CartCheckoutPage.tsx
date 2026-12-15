@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, ExternalLink, Lock, Minus, Plus, Ruler, ShieldAlert, Trash2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ExternalLink, Lock, Minus, Plus, Phone, Ruler, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { CUSTOMER_RETURN_POLICY_PARAGRAPHS } from '../shared/types';
 
 interface PricingPreviewResponse {
   items?: Array<{
@@ -35,6 +36,20 @@ interface PricingPreviewResponse {
   remainingBalance: number;
 }
 
+interface ConfirmedOrderItemSummary {
+  id?: number;
+  product_id?: number;
+  variant_id?: number;
+  product_name: string;
+  product_type?: string;
+  color_name: string;
+  color_hex?: string;
+  color_image_url: string;
+  size_code: string;
+  quantity: number;
+  unit_price: number;
+}
+
 interface OrderConfirmationState {
   orderNumber: string;
   paymentMethod?: string;
@@ -42,6 +57,7 @@ interface OrderConfirmationState {
   paymentStatus: string;
   amountPaid: number;
   remainingBalance: number;
+  items?: ConfirmedOrderItemSummary[];
   whatsapp: {
     apiStatus: string;
     measurementLink: string;
@@ -60,6 +76,7 @@ export function CartCheckoutPage() {
     customerToken,
     setAuthModalOpen,
     paymentGateway,
+    supportSettings,
     navigate,
     showToast,
   } = useStore();
@@ -155,6 +172,7 @@ export function CartCheckoutPage() {
         paymentMethod?: string;
         paymentStatus?: string;
         codConfirmed?: boolean;
+        items?: ConfirmedOrderItemSummary[];
         whatsapp?: OrderConfirmationState['whatsapp'];
         gatewayOrder: {
           gateway: 'razorpay' | 'demo_verified' | 'cod';
@@ -208,6 +226,7 @@ export function CartCheckoutPage() {
           paymentStatus: checkoutRes.paymentStatus || 'pending',
           amountPaid: 0,
           remainingBalance: Number(checkoutRes.remainingBalance ?? checkoutRes.totalAmount ?? 0),
+          items: checkoutRes.items,
           whatsapp: checkoutRes.whatsapp ?? null,
         });
         return;
@@ -321,6 +340,54 @@ export function CartCheckoutPage() {
             </div>
           </div>
 
+          {confirmation.items && confirmation.items.length > 0 && (
+            <div className="p-4 sm:p-5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                Ordered Items &amp; Selected Colours
+              </h2>
+              <div className="space-y-3">
+                {confirmation.items.map((item, idx) => (
+                  <div
+                    key={item.id ?? `${item.product_name}-${idx}`}
+                    className="flex items-center gap-3.5 p-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC]/80 dark:border-[#27272C]/80"
+                  >
+                    <div className="w-14 h-18 rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
+                      <SmartImage
+                        src={item.color_image_url}
+                        alt={`${item.product_name} in ${item.color_name}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
+                        {item.product_name}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        <span className="inline-flex items-center gap-1.5">
+                          {item.color_hex && (
+                            <span
+                              className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                              style={{ backgroundColor: item.color_hex }}
+                            />
+                          )}
+                          <span>
+                            Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.color_name}</strong>
+                            {item.color_hex ? ` (${item.color_hex})` : ''}
+                          </span>
+                        </span>
+                        <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.size_code}</strong></span>
+                        <span>· Qty: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{item.quantity}</strong></span>
+                      </div>
+                    </div>
+                    <div className="text-sm font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE] shrink-0">
+                      {formatINR(item.unit_price * item.quantity)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {confirmation.whatsapp && (
             <div className="p-5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
@@ -356,6 +423,50 @@ export function CartCheckoutPage() {
               </div>
             </div>
           )}
+
+          <div className="p-5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              <ShieldCheck className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+              <span>Order Cancellation, Return &amp; Refund Policy</span>
+            </div>
+            <div className="space-y-2 text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+              {CUSTOMER_RETURN_POLICY_PARAGRAPHS.map((para, idx) => (
+                <p key={idx}>{para}</p>
+              ))}
+            </div>
+            {supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone ? (
+              <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-[#141413] dark:text-[#F5F3EE]">
+                  <span className="text-[#6B6862] dark:text-[#A39F97]">ZENZE Customer Care: </span>
+                  <strong className="font-mono-tabular">{supportSettings.supportPhone}</strong>
+                  {supportSettings.supportHours && (
+                    <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                      Hours: {supportSettings.supportHours}
+                    </span>
+                  )}
+                </div>
+                <a
+                  href={`tel:${supportSettings.dialablePhone}`}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#701625] text-white rounded-md transition-colors"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Call Customer Care</span>
+                </a>
+              </div>
+            ) : (
+              <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                <span>Need assistance with this order? Reach our Customer Care team via the Support Desk.</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/account?tab=care')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE] rounded-md cursor-pointer"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Contact Customer Care</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap gap-3 pt-2">
             <button
@@ -479,9 +590,27 @@ export function CartCheckoutPage() {
                     </button>
                   </div>
 
-                  <p className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
-                    Colour: {item.colorName} · Size: {item.sizeCode}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
+                    <span className="inline-flex items-center gap-1.5">
+                      {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex) && (
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                          style={{
+                            backgroundColor:
+                              item.colorHex ||
+                              item.product.variants.find((v) => v.id === item.variantId)?.colorHex,
+                          }}
+                        />
+                      )}
+                      <span>
+                        Colour: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.colorName}</strong>
+                        {(item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex)
+                          ? ` (${item.colorHex || item.product.variants.find((v) => v.id === item.variantId)?.colorHex})`
+                          : ''}
+                      </span>
+                    </span>
+                    <span>· Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.sizeCode}</strong></span>
+                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <div className="inline-flex items-center border border-[#E8E4DC] dark:border-[#27272C] rounded-md">
@@ -702,6 +831,18 @@ export function CartCheckoutPage() {
           ) : (
             <div className="text-xs text-[#6B6862]">Calculating exact total...</div>
           )}
+
+          <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#8C1D2F] dark:text-[#E06D7E]" />
+              <span>Order Cancellation &amp; Return Policy</span>
+            </div>
+            <div className="space-y-1.5 text-[11px] text-[#57544F] dark:text-[#A39F97] leading-relaxed">
+              {CUSTOMER_RETURN_POLICY_PARAGRAPHS.map((para, idx) => (
+                <p key={idx}>{para}</p>
+              ))}
+            </div>
+          </div>
 
           {!customerUser ? (
             <button

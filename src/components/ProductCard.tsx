@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { GitCompareArrows, Heart, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
@@ -7,16 +7,34 @@ import { SmartImage } from './SmartImage';
 
 export function ProductCard({ product }: { product: Product }) {
   const { navigate, wishlistIds, toggleWishlist, compareIds, toggleCompare } = useStore();
-  const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
+  const isVariantAvailable = (v: Product['variants'][number] | undefined) =>
+    Boolean(
+      v &&
+        v.isEnabled &&
+        !v.isOutOfStock &&
+        (product.productType === 'custom_stitching' || v.inventory.some((inv) => inv.stockQty > 0))
+    );
+
+  const firstAvailableIdx = product.variants.findIndex((v) => isVariantAvailable(v));
+  const [selectedVariantIdx, setSelectedVariantIdx] = useState(() =>
+    firstAvailableIdx >= 0 ? firstAvailableIdx : 0
+  );
+
+  useEffect(() => {
+    const idx = product.variants.findIndex((v) => isVariantAvailable(v));
+    setSelectedVariantIdx(idx >= 0 ? idx : 0);
+  }, [product.id]);
 
   const activeVariant = product.variants[selectedVariantIdx] || product.variants[0];
   const displayImage =
     activeVariant?.images?.[0] || product.primaryImages?.[0] || '';
 
-  const variantDelta =
-    selectedVariantIdx > 0 && activeVariant
-      ? activeVariant.priceAdjustment - (product.variants[0]?.priceAdjustment ?? 0)
-      : 0;
+  const baseComparisonVariant =
+    (firstAvailableIdx >= 0 ? product.variants[firstAvailableIdx] : product.variants[0]) ||
+    product.variants[0];
+  const variantDelta = activeVariant
+    ? activeVariant.priceAdjustment - (baseComparisonVariant?.priceAdjustment ?? 0)
+    : 0;
 
   const baseDisplayPrice = Math.max(0, product.priceBreakdown.unitTotal + variantDelta);
   const originalDisplayPrice = Math.max(
@@ -43,13 +61,12 @@ export function ProductCard({ product }: { product: Product }) {
       specialDisplayPrice < normalDisplayPrice
   );
 
-  const availableSizes = Array.from(
-    new Set(
-      product.variants.flatMap((v) =>
-        v.inventory.filter((inv) => inv.stockQty > 0).map((inv) => inv.sizeCode)
-      )
-    )
-  );
+  const activeVariantAvailable = isVariantAvailable(activeVariant);
+  const availableSizes = activeVariant && activeVariantAvailable
+    ? activeVariant.inventory
+        .filter((inv) => product.productType === 'custom_stitching' || inv.stockQty > 0)
+        .map((inv) => inv.sizeCode)
+    : [];
 
   const isWishlisted = wishlistIds.includes(product.id);
   const isCompared = compareIds.includes(product.id);
@@ -122,26 +139,35 @@ export function ProductCard({ product }: { product: Product }) {
             </div>
           )}
 
-          {/* Interactive real-photo colour swatches */}
+          {/* Interactive colour swatches (only configured colours, out-of-stock swatches disabled) */}
           {product.variants.length > 0 && (
             <div className="flex items-center flex-wrap gap-2.5 pt-0.5">
-              {product.variants.map((variant, idx) => (
+              {product.variants.map((variant, idx) => {
+                const avail = isVariantAvailable(variant);
+                return (
                 <button
                   key={variant.id}
                   type="button"
-                  onClick={() => setSelectedVariantIdx(idx)}
-                  title={variant.colorName}
-                  aria-label={`Select ${variant.colorName}`}
-                  className={`relative w-4 h-4 rounded-full transition-transform cursor-pointer border before:content-[''] before:absolute before:-inset-1 ${
-                    idx === selectedVariantIdx
-                      ? 'scale-110 ring-2 ring-[#141413] dark:ring-[#F5F3EE] ring-offset-2 ring-offset-[#FAF9F7] dark:ring-offset-[#0E0E10] border-transparent'
-                      : 'border-black/20 dark:border-white/20 hover:scale-110'
+                  disabled={!avail}
+                  onClick={() => {
+                    if (avail) setSelectedVariantIdx(idx);
+                  }}
+                  title={avail ? variant.colorName : `${variant.colorName} (Out of Stock)`}
+                  aria-label={avail ? `Select ${variant.colorName}` : `${variant.colorName} Out of Stock`}
+                  className={`relative w-4 h-4 rounded-full transition-transform border before:content-[''] before:absolute before:-inset-1 ${
+                    !avail
+                      ? 'opacity-35 cursor-not-allowed border-[#DC2626]/60'
+                        : idx === selectedVariantIdx
+                          ? 'scale-110 ring-2 ring-[#141413] dark:ring-[#F5F3EE] ring-offset-2 ring-offset-[#FAF9F7] dark:ring-offset-[#0E0E10] border-black/25 dark:border-white/25 cursor-pointer'
+                          : 'border-black/25 dark:border-white/25 hover:scale-110 cursor-pointer'
                   }`}
                   style={{ backgroundColor: variant.colorHex }}
                 />
-              ))}
+                );
+              })}
               <span className="text-xs text-[#6B6862] dark:text-[#A39F97] ml-0.5 truncate max-w-full">
                 {activeVariant?.colorName}
+                {!activeVariantAvailable && ' · Out of Stock'}
               </span>
             </div>
           )}
@@ -162,7 +188,7 @@ export function ProductCard({ product }: { product: Product }) {
             </div>
           ) : (
             <p className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
-              Currently Out of Stock
+              Out of Stock
             </p>
           )}
         </div>

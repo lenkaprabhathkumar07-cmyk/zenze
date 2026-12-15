@@ -277,11 +277,12 @@ export function AdminOperations({
             <p className="text-xs text-[#6B6862]">No orders in this view yet.</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left text-xs">
+              <table className="w-full min-w-[880px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
                   <th className="py-2 pr-4">Order ID</th>
                   <th className="py-2 pr-4">Customer</th>
+                  <th className="py-2 pr-4">Items &amp; Selected Colour</th>
                   <th className="py-2 pr-4">Type</th>
                   <th className="py-2 pr-4">Total</th>
                   <th className="py-2 pr-4">Paid</th>
@@ -294,12 +295,44 @@ export function AdminOperations({
                 {filtered.map((o) => {
                   const isCustom = o.product_type_summary !== 'ready_to_ship';
                   const opts = isCustom ? CUSTOM_STATUSES : READY_STATUSES;
+                  const items = Array.isArray(o.items) ? (o.items as Array<Record<string, unknown>>) : [];
                   return (
                     <tr key={String(o.id)}>
                       <td className="py-3 pr-4 font-mono-tabular font-semibold">{String(o.order_number)}</td>
                       <td className="py-3 pr-4">
                         <div className="font-medium">{String(o.customer_name)}</div>
                         <div className="text-[11px] text-[#6B6862]">{String(o.customer_phone)}</div>
+                      </td>
+                      <td className="py-3 pr-4">
+                        <div className="space-y-1.5">
+                          {items.map((it, idx) => (
+                            <div key={String(it.id ?? idx)} className="flex items-center gap-2">
+                              {Boolean(it.color_image_url) && (
+                                <img
+                                  src={String(it.color_image_url)}
+                                  alt={String(it.product_name || 'Garment')}
+                                  className="w-7 h-9 rounded object-cover shrink-0 border border-[#E8E4DC] dark:border-[#27272C]"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-medium text-[#141413] dark:text-[#F5F3EE] truncate max-w-[180px]">
+                                  {String(it.product_name || '')}
+                                </div>
+                                <div className="flex items-center gap-1 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                                  {Boolean(it.color_hex) && (
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                                      style={{ backgroundColor: String(it.color_hex) }}
+                                    />
+                                  )}
+                                  <span>{String(it.color_name || '')}</span>
+                                  <span>· {String(it.size_code || '')}</span>
+                                  <span>× {Number(it.quantity || 1)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </td>
                       <td className="py-3 pr-4">{isCustom ? 'Custom-Stitching' : 'Ready-to-Ship'}</td>
                       <td className="py-3 pr-4 font-mono-tabular">{formatINR(Number(o.total_amount))}</td>

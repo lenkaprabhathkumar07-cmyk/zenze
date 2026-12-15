@@ -26,6 +26,7 @@ export interface CartItem {
   product: Product;
   variantId: number;
   colorName: string;
+  colorHex?: string;
   colorImage: string;
   sizeCode: string;
   quantity: number;
@@ -47,6 +48,9 @@ interface SizeGuideRow {
 interface StoreContextValue {
   route: string;
   navigate: (to: string) => void;
+  goBack: (fallback?: string) => void;
+  getPageState: <T>(key: string, defaultValue: T) => T;
+  setPageState: <T>(key: string, value: T) => void;
   navigateBannerDestination: (banner: Pick<HomepageBanner, 'destinationType' | 'destinationValue'>) => void;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -127,6 +131,55 @@ function isNonIntroUtilityRoute(pathname: string): boolean {
   );
 }
 
+export function getParentRoute(fullRoute: string): string {
+  const [rawPath, rawSearch = ''] = (fullRoute || '/').split('?');
+  const path = rawPath || '/';
+  if (path.startsWith('/product/')) return '/shop';
+  if (
+    path === '/womens/instant' ||
+    path === '/girls/instant' ||
+    path === '/womens/stitch' ||
+    path === '/girls/stitch'
+  ) {
+    return '/womens';
+  }
+  if (path === '/checkout') return '/cart';
+  if (path === '/cart' || path === '/compare') return '/shop';
+  if (path === '/orders' || path === '/wishlist') return '/account';
+  if (path === '/account' && new URLSearchParams(rawSearch).get('tab')) return '/account';
+  if (path.startsWith('/measurements/')) return '/orders';
+  return '/style-select';
+}
+
+function getInitialHistoryMeta(): { zenzeIdx: number; zenzeKey: string } {
+  try {
+    const existing = window.history.state as { zenzeIdx?: unknown; zenzeKey?: unknown } | null;
+    if (
+      existing &&
+      typeof existing === 'object' &&
+      typeof existing.zenzeIdx === 'number' &&
+      typeof existing.zenzeKey === 'string' &&
+      existing.zenzeKey
+    ) {
+      return { zenzeIdx: existing.zenzeIdx, zenzeKey: existing.zenzeKey };
+    }
+    const created = {
+      zenzeIdx: 0,
+      zenzeKey: `zk_h_0_${Math.random().toString(36).slice(2, 8)}`,
+    };
+    const merged =
+      existing && typeof existing === 'object' ? { ...existing, ...created } : created;
+    window.history.replaceState(
+      merged,
+      '',
+      window.location.pathname + window.location.search + window.location.hash
+    );
+    return created;
+  } catch {
+    return { zenzeIdx: 0, zenzeKey: 'zk_h_0_fallback' };
+  }
+}
+
 const DEFAULT_SETTINGS: WebsiteSettings = {
   brandName: 'ZENZE',
   tagline: 'Your Vision, Our Creation.',
@@ -194,7 +247,17 @@ const DEFAULT_FASHION_CONFIG: FashionExperienceConfig = {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
+  const initialHistoryRef = useRef<{ zenzeIdx: number; zenzeKey: string } | null>(null);
+  if (!initialHistoryRef.current) {
+    initialHistoryRef.current = getInitialHistoryMeta();
+  }
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
+  const routeRef = useRef<string>(route);
+  routeRef.current = route;
+  const historyIdxRef = useRef<number>(initialHistoryRef.current.zenzeIdx);
+  const historyKeyRef = useRef<string>(initialHistoryRef.current.zenzeKey);
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const pageStateCacheRef = useRef<Map<string, Record<string, unknown>>>(new Map());
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [settings, setSettings] = useState<WebsiteSettings>(DEFAULT_SETTINGS);
   const [supportSettings, setSupportSettings] = useState<SupportCenterSettings>(DEFAULT_SUPPORT_SETTINGS);
@@ -334,9 +397,50 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const navigate = useCallback((to: string) => {
-    window.history.pushState({}, '', to);
-    setRoute(to);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const normalizedTo = to || '/';
+    if (normalizedTo === routeRef.current) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
+    const nextIdx = historyIdxRef.current + 1;
+    const nextKey = `zk_h_${nextIdx}_${Math.random().toString(36).slice(2, 8)}`;
+    historyIdxRef.current = nextIdx;
+    historyKeyRef.current = nextKey;
+    window.history.pushState({ zenzeIdx: nextIdx, zenzeKey: nextKey }, '', normalizedTo);
+    routeRef.current = normalizedTo;
+    setRoute(normalizedTo);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const goBack = useCallback(
+    (fallback?: string) => {
+      const stateIdx =
+        window.history.state && typeof window.history.state.zenzeIdx === 'number'
+          ? window.history.state.zenzeIdx
+          : historyIdxRef.current;
+      if (stateIdx > 0 && window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+      navigate(fallback || getParentRoute(routeRef.current));
+    },
+    [navigate]
+  );
+
+  const getPageState = useCallback(<T,>(key: string, defaultValue: T): T => {
+    const entry = pageStateCacheRef.current.get(historyKeyRef.current);
+    if (entry && Object.prototype.hasOwnProperty.call(entry, key)) {
+      return entry[key] as T;
+    }
+    return defaultValue;
+  }, []);
+
+  const setPageState = useCallback(<T,>(key: string, value: T) => {
+    const hKey = historyKeyRef.current;
+    const existing = pageStateCacheRef.current.get(hKey) || {};
+    existing[key] = value;
+    pageStateCacheRef.current.set(hKey, existing);
   }, []);
 
   const navigateBannerDestination = useCallback(
@@ -463,11 +567,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onPop = () => {
-      setRoute(window.location.pathname + window.location.search);
+    const onScroll = () => {
+      scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
     };
+    const onPop = (event: PopStateEvent) => {
+      const nextRoute = window.location.pathname + window.location.search;
+      const state =
+        event.state && typeof event.state === 'object'
+          ? (event.state as { zenzeIdx?: unknown; zenzeKey?: unknown })
+          : null;
+      const idx = typeof state?.zenzeIdx === 'number' ? state.zenzeIdx : 0;
+      const key =
+        typeof state?.zenzeKey === 'string' && state.zenzeKey
+          ? state.zenzeKey
+          : `zk_h_${idx}_restored`;
+      if (!state || typeof state.zenzeIdx !== 'number' || typeof state.zenzeKey !== 'string') {
+        try {
+          window.history.replaceState(
+            { zenzeIdx: idx, zenzeKey: key },
+            '',
+            nextRoute + (window.location.hash || '')
+          );
+        } catch {
+          // ignore
+        }
+      }
+      historyIdxRef.current = idx;
+      historyKeyRef.current = key;
+      routeRef.current = nextRoute;
+      setRoute(nextRoute);
+      const savedY = scrollPositionsRef.current.get(key);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: typeof savedY === 'number' ? savedY : 0, behavior: 'auto' });
+        });
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('popstate', onPop);
+    };
   }, []);
 
   useEffect(() => {
@@ -543,7 +684,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const byId = new Map(data.products.map((p) => [p.id, p]));
         return prev.map((item) => {
           const updatedProduct = byId.get(item.product.id);
-          return updatedProduct ? { ...item, product: updatedProduct } : item;
+          if (!updatedProduct) return item;
+          const updatedVariant = updatedProduct.variants.find((v) => v.id === item.variantId);
+          return {
+            ...item,
+            product: updatedProduct,
+            colorName: updatedVariant?.colorName ?? item.colorName,
+            colorHex: updatedVariant?.colorHex ?? item.colorHex,
+            colorImage: updatedVariant?.images?.[0] || item.colorImage,
+          };
         });
       });
       setOfferSections(data.offerSections || []);
@@ -677,28 +826,70 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addToCart = useCallback(
     (item: Omit<CartItem, 'key'>) => {
+      const matchedVariant = item.product.variants.find((v) => v.id === item.variantId);
+      const isReady = item.product.productType === 'ready_to_ship';
+      if (matchedVariant && (matchedVariant.isOutOfStock || matchedVariant.isAvailable === false)) {
+        showToast(`${matchedVariant.colorName} is currently Out of Stock.`);
+        return;
+      }
+      const matchedInv = matchedVariant?.inventory.find((i) => i.sizeCode === item.sizeCode);
+      if (isReady && (!matchedInv || matchedInv.stockQty <= 0)) {
+        showToast(`Size ${item.sizeCode} in ${item.colorName} is currently out of stock.`);
+        return;
+      }
+      const maxStock = isReady && matchedInv ? matchedInv.stockQty : 99;
       const key = `${item.product.id}-${item.variantId}-${item.sizeCode}-${item.urgentStitching ? 1 : 0}-${item.premiumPackaging ? 1 : 0}-${item.taskSessionKey ? 1 : 0}`;
       setCart((prev) => {
         const idx = prev.findIndex((c) => c.key === key);
         if (idx >= 0) {
           const updated = [...prev];
-          updated[idx] = { ...updated[idx], quantity: updated[idx].quantity + item.quantity };
+          const nextQty = Math.min(maxStock, updated[idx].quantity + item.quantity);
+          updated[idx] = {
+            ...updated[idx],
+            colorHex: item.colorHex ?? matchedVariant?.colorHex ?? updated[idx].colorHex,
+            quantity: nextQty,
+          };
           return updated;
         }
-        return [...prev, { ...item, key }];
+        return [
+          ...prev,
+          {
+            ...item,
+            colorHex: item.colorHex ?? matchedVariant?.colorHex ?? '#141413',
+            quantity: Math.min(maxStock, Math.max(1, item.quantity)),
+            key,
+          },
+        ];
       });
       showToast(`Added ${item.product.name} (${item.colorName}) to your Cart.`);
     },
     [showToast]
   );
 
-  const updateCartQty = useCallback((key: string, qty: number) => {
-    if (qty <= 0) {
-      setCart((prev) => prev.filter((c) => c.key !== key));
-      return;
-    }
-    setCart((prev) => prev.map((c) => (c.key === key ? { ...c, quantity: qty } : c)));
-  }, []);
+  const updateCartQty = useCallback(
+    (key: string, qty: number) => {
+      if (qty <= 0) {
+        setCart((prev) => prev.filter((c) => c.key !== key));
+        return;
+      }
+      setCart((prev) =>
+        prev.map((c) => {
+          if (c.key !== key) return c;
+          if (c.product.productType === 'ready_to_ship') {
+            const v = c.product.variants.find((vr) => vr.id === c.variantId);
+            const inv = v?.inventory.find((i) => i.sizeCode === c.sizeCode);
+            const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
+            if (maxStock > 0 && qty > maxStock) {
+              showToast(`Only ${maxStock} left in stock for ${c.product.name} (${c.colorName}, Size ${c.sizeCode}).`);
+              return { ...c, quantity: maxStock };
+            }
+          }
+          return { ...c, quantity: qty };
+        })
+      );
+    },
+    [showToast]
+  );
 
   const removeFromCart = useCallback((key: string) => {
     setCart((prev) => prev.filter((c) => c.key !== key));
@@ -740,6 +931,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       value={{
         route,
         navigate,
+        goBack,
+        getPageState,
+        setPageState,
         navigateBannerDestination,
         theme,
         toggleTheme,

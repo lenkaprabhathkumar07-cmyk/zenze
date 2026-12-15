@@ -80,6 +80,9 @@ export interface ProductVariant {
   colorHex: string;
   priceAdjustment: number;
   isEnabled: boolean;
+  isOutOfStock: boolean;
+  totalStockQty?: number;
+  isAvailable?: boolean;
   sortOrder: number;
   images: string[];
   inventory: VariantInventory[];
@@ -578,10 +581,14 @@ export type ReturnLifecycleStatus =
   | 'Pickup Assigned'
   | 'Pickup Scheduled'
   | 'Driver On The Way'
+  | 'Return In Transit'
   | 'Dress Collected'
+  | 'Received'
   | 'Received at Inspection Location'
+  | 'Verified'
   | 'Quality Inspection'
   | 'Refund Processing'
+  | 'Refunded'
   | 'Refund Completed'
   | 'Return Rejected'
   // Legacy / exchange compatibility statuses
@@ -595,6 +602,23 @@ export type ReturnLifecycleStatus =
   | 'Exchange Processing'
   | 'Exchange Shipped'
   | 'Exchange Delivered';
+
+export const POLICY_RETURN_STATUSES = [
+  'Return Requested',
+  'Approved',
+  'Return In Transit',
+  'Received',
+  'Verified',
+  'Refund Processing',
+  'Refunded',
+  'Rejected',
+] as const;
+
+export const CUSTOMER_RETURN_POLICY_PARAGRAPHS = [
+  'Once your order is placed, direct cancellation is not available through your account. For cancellation or return assistance, please contact ZENZE Customer Care.',
+  'Eligible returns are handled through our Customer Care team. After approval and receipt of the returned product, the refund will be processed according to our return policy.',
+  'A ₹50 handling deduction may apply only to eligible voluntary returns, where legally permitted. No such deduction will apply where a full refund is legally required.',
+] as const;
 
 export type ReturnRequestType = 'return' | 'exchange';
 
@@ -787,6 +811,17 @@ export interface ReturnRequestDetail {
   rejectionReason: string;
   inspectionStatus: 'pending' | 'passed' | 'failed';
   inspectionNotes: string;
+  itemCondition?: string;
+  conditionNotes?: string;
+  conditionRecordedAt?: string | null;
+  createdByRole?: string;
+  createdByEmail?: string;
+  approvedAt?: string | null;
+  inTransitAt?: string | null;
+  receivedAt?: string | null;
+  verifiedAt?: string | null;
+  refundedAt?: string | null;
+  rejectedAt?: string | null;
   refundApproved: boolean;
   escalatedToAdmin?: boolean;
   escalationNote?: string;

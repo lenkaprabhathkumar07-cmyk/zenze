@@ -7,6 +7,8 @@ import {
   Clock,
   FileText,
   IndianRupee,
+  PhoneCall,
+  PlusCircle,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -19,12 +21,63 @@ import {
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
-import type {
-  AdminReturnsSummary,
-  ExchangeStockOption,
-  ReturnRequestDetail,
-  StaffMember,
+import {
+  POLICY_RETURN_STATUSES,
+  type AdminReturnsSummary,
+  type ExchangeStockOption,
+  type ReturnReasonCode,
+  type ReturnRequestDetail,
+  type StaffMember,
 } from '../../shared/types';
+
+interface LookupOrderItem {
+  id: number;
+  productId: number;
+  productName: string;
+  productType: string;
+  colorName: string;
+  colorImageUrl: string;
+  sizeCode: string;
+  quantity: number;
+  unitPrice: number;
+  activeReturnNumber: string | null;
+  activeReturnStatus: string | null;
+}
+
+interface LookupOrderRecord {
+  id: number;
+  orderNumber: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  totalAmount: number;
+  amountPaid: number;
+  paymentStatus: string;
+  orderStatus: string;
+  createdAt: string;
+  deliveredAt: string | null;
+  items: LookupOrderItem[];
+}
+
+const CUSTOMER_CARE_REASONS: Array<{ code: ReturnReasonCode; label: string; isStatutory: boolean }> = [
+  { code: 'changed_mind', label: 'Customer changed mind (Voluntary)', isStatutory: false },
+  { code: 'size_fit', label: 'Size / Fit issue (Voluntary)', isStatutory: false },
+  { code: 'damaged_product', label: 'Damaged product received (Full refund)', isStatutory: true },
+  { code: 'wrong_product', label: 'Wrong product delivered (Full refund)', isStatutory: true },
+  { code: 'not_as_described', label: 'Different from product description (Full refund)', isStatutory: true },
+  { code: 'quality_issue', label: 'Quality issue (Full refund)', isStatutory: true },
+  { code: 'defective_stitching', label: 'Defective stitching (Full refund)', isStatutory: true },
+  { code: 'incorrect_measurements', label: 'Incorrect measurements (Full refund)', isStatutory: true },
+  { code: 'other', label: 'Other', isStatutory: false },
+];
+
+const ITEM_CONDITION_PRESETS = [
+  'Unworn / Original Tags Intact',
+  'Minor Packaging Wear / Resalable',
+  'Defective / Damaged Upon Receipt (Confirmed)',
+  'Worn / Washed / Missing Tags',
+  'Damaged by Customer',
+];
 
 type ReturnFilterKey =
   | 'all'
@@ -54,15 +107,19 @@ function getStatusBadgeClass(status: string): string {
     return 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]';
   }
   if (
+    status === 'Refunded' ||
     status === 'Refund Completed' ||
     status === 'Exchange Delivered' ||
     status === 'Approved' ||
-    status === 'Return Approved'
+    status === 'Return Approved' ||
+    status === 'Verified'
   ) {
     return 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]';
   }
   if (
     status === 'Refund Processing' ||
+    status === 'Return In Transit' ||
+    status === 'Received' ||
     status === 'Exchange Processing' ||
     status === 'Exchange Shipped' ||
     status === 'Quality Inspection' ||
@@ -199,6 +256,31 @@ export function AdminReturnManagement({
   const [newNote, setNewNote] = useState('');
   const [noteInternalOnly, setNoteInternalOnly] = useState(true);
 
+  // Customer Care Order Lookup & Create Return Request state
+  const [showCreatePanel, setShowCreatePanel] = useState(false);
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupOrders, setLookupOrders] = useState<LookupOrderRecord[]>([]);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [selectedOrderId, setSelectedOrderId] = useState<number>(0);
+  const [selectedOrderItemId, setSelectedOrderItemId] = useState<number>(0);
+  const [careReasonCode, setCareReasonCode] = useState<ReturnReasonCode>('changed_mind');
+  const [careCategory, setCareCategory] = useState<'voluntary' | 'statutory'>('voluntary');
+  const [careExplanation, setCareExplanation] = useState('');
+  const [carePhoneNote, setCarePhoneNote] = useState('');
+
+  // Streamlined 8-state Workflow, Item Condition & Voluntary/Statutory Deduction state
+  const [wfNextStatus, setWfNextStatus] = useState<string>('Return Requested');
+  const [wfItemCondition, setWfItemCondition] = useState<string>('');
+  const [wfConditionNotes, setWfConditionNotes] = useState<string>('');
+  const [wfClassification, setWfClassification] = useState<'voluntary' | 'statutory'>('voluntary');
+  const [wfDeduction, setWfDeduction] = useState<string>('50');
+  const [wfRejectionReason, setWfRejectionReason] = useState<string>('');
+  const [wfRefundMode, setWfRefundMode] = useState<
+    'original_payment_method' | 'manual_confirmation' | 'razorpay_manual' | 'bank_transfer' | 'upi_refund'
+  >('original_payment_method');
+  const [wfTxRef, setWfTxRef] = useState<string>('');
+  const [wfNotes, setWfNotes] = useState<string>('');
+
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
     return () => window.clearInterval(timer);
@@ -304,6 +386,20 @@ export function AdminReturnManagement({
     setExTracking(selected.exchange?.trackingNumber || '');
     setExNotes('');
 
+    setWfNextStatus(selected.status);
+    setWfItemCondition(selected.itemCondition || '');
+    setWfConditionNotes(selected.conditionNotes || '');
+    setWfClassification(selected.isStatutoryException ? 'statutory' : 'voluntary');
+    setWfDeduction(
+      selected.isStatutoryException
+        ? '0'
+        : String(selected.refundCalculation?.applicableDeductions ?? 50)
+    );
+    setWfRejectionReason(selected.rejectionReason || '');
+    setWfRefundMode(selected.refund?.refundMode || 'original_payment_method');
+    setWfTxRef(selected.refund?.transactionReference || '');
+    setWfNotes('');
+
     if (selected.requestType === 'exchange') {
       setRepVariantId(selected.exchange?.replacementVariantId || 0);
       setRepSizeCode(selected.exchange?.replacementSizeCode || '');
@@ -317,6 +413,79 @@ export function AdminReturnManagement({
       setExchangeOptions([]);
     }
   }, [selected, adminToken]);
+
+  const loadOrderLookup = useCallback(
+    async (queryText = '') => {
+      setLookupLoading(true);
+      try {
+        const res = await apiRequest<{ orders: LookupOrderRecord[] }>(
+          `/api/admin/returns/order-lookup?q=${encodeURIComponent(queryText.trim())}`,
+          { token: adminToken }
+        );
+        setLookupOrders(res.orders || []);
+        if ((res.orders || []).length > 0 && !res.orders.some((o) => o.id === selectedOrderId)) {
+          const firstOrd = res.orders[0];
+          setSelectedOrderId(firstOrd.id);
+          setSelectedOrderItemId(firstOrd.items[0]?.id || 0);
+          setCarePhoneNote(firstOrd.customerPhone || '');
+        }
+      } catch (err) {
+        setFeedback({
+          type: 'err',
+          msg: err instanceof Error ? err.message : 'Unable to search orders.',
+        });
+      } finally {
+        setLookupLoading(false);
+      }
+    },
+    [adminToken, selectedOrderId]
+  );
+
+  const selectedLookupOrder = useMemo(
+    () => lookupOrders.find((o) => o.id === selectedOrderId) || null,
+    [lookupOrders, selectedOrderId]
+  );
+
+  const handleCreateCustomerCareReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLookupOrder || !selectedOrderItemId) {
+      setFeedback({ type: 'err', msg: 'Please select an order and item first.' });
+      return;
+    }
+    setFeedback(null);
+    setBusyAction(true);
+    try {
+      const res = await apiRequest<{ request: ReturnRequestDetail }>('/api/admin/returns', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          orderId: selectedLookupOrder.id,
+          orderNumber: selectedLookupOrder.orderNumber,
+          orderItemId: selectedOrderItemId,
+          reasonCode: careReasonCode,
+          returnCategory: careCategory,
+          customerExplanation: careExplanation,
+          registeredPhoneNote: carePhoneNote,
+        },
+      });
+      setCareExplanation('');
+      setShowCreatePanel(false);
+      setFeedback({
+        type: 'ok',
+        msg: `Return request ${res.request.returnNumber} recorded for Order ${selectedLookupOrder.orderNumber}.`,
+      });
+      await loadReturns();
+      setSelectedId(res.request.id);
+      onDataUpdated();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Unable to record return request.',
+      });
+    } finally {
+      setBusyAction(false);
+    }
+  };
 
   const runAction = async (
     endpoint: string,
@@ -350,6 +519,9 @@ export function AdminReturnManagement({
       selected.pickupConfirmedAt ||
         selected.pickup?.pickupConfirmedAt ||
         [
+          'Return In Transit',
+          'Received',
+          'Verified',
           'Dress Collected',
           'Received at Inspection Location',
           'Quality Inspection',
@@ -357,6 +529,7 @@ export function AdminReturnManagement({
           'Product Received',
           'Quality Check',
           'Refund Processing',
+          'Refunded',
           'Refund Completed',
         ].includes(selected.status)
     );
@@ -364,7 +537,12 @@ export function AdminReturnManagement({
 
   const selectedSla = useMemo(() => {
     if (!selected || !selected.refundDeadlineAt) return null;
-    if (selected.status === 'Refund Completed' || selected.status === 'Return Rejected' || selected.status === 'Rejected') {
+    if (
+      selected.status === 'Refunded' ||
+      selected.status === 'Refund Completed' ||
+      selected.status === 'Return Rejected' ||
+      selected.status === 'Rejected'
+    ) {
       return null;
     }
     return formatSlaCountdown(selected.refundDeadlineAt, nowMs);
@@ -373,7 +551,14 @@ export function AdminReturnManagement({
   const isClosedRejected =
     selected?.status === 'Rejected' || selected?.status === 'Return Rejected';
   const isRefundDone =
-    selected?.status === 'Refund Completed' || selected?.refund?.status === 'completed';
+    selected?.status === 'Refunded' ||
+    selected?.status === 'Refund Completed' ||
+    selected?.refund?.status === 'completed';
+
+  const wfPaidAmount = selected?.refundCalculation?.customerPaidAmount ?? selected?.orderSummary?.amountPaid ?? 0;
+  const wfEffectiveDeduction =
+    wfClassification === 'statutory' ? 0 : Math.max(0, Math.min(wfPaidAmount, Number(wfDeduction) || 0));
+  const wfPreviewFinalRefund = Math.max(0, Number((wfPaidAmount - wfEffectiveDeduction).toFixed(2)));
 
   return (
     <div className="space-y-6">
@@ -384,16 +569,213 @@ export function AdminReturnManagement({
             Approve 3-day return &amp; exchange requests, assign reverse pickup drivers, verify pickup confirmation photos, inspect garments, and complete 12-hour refunds.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadReturns}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] rounded-lg hover:bg-[#FAF9F7] cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Queue</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canReview && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextOpen = !showCreatePanel;
+                setShowCreatePanel(nextOpen);
+                if (nextOpen && lookupOrders.length === 0) {
+                  loadOrderLookup('');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#8C1D2F] text-white rounded-lg hover:bg-[#701625] cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>{showCreatePanel ? 'Close Return Recorder' : 'Record Return Request (Customer Care)'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={loadReturns}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] rounded-lg hover:bg-[#FAF9F7] cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh Queue</span>
+          </button>
+        </div>
       </div>
+
+      {/* Customer Care Return Recording Form */}
+      {canReview && showCreatePanel && (
+        <form
+          onSubmit={handleCreateCustomerCareReturn}
+          className="p-4 sm:p-5 rounded-xl border border-[#8C1D2F]/35 bg-[#FFFFFF] dark:bg-[#16161A] space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <PhoneCall className="w-4 h-4 text-[#8C1D2F]" />
+              <span>Record Customer Care Return Request Against Actual Order</span>
+            </div>
+            <span className="text-[11px] text-[#6B6862]">
+              Verify registered customer phone &amp; order details before logging
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-3.5 h-3.5 text-[#9A958D] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={lookupQuery}
+                onChange={(e) => setLookupQuery(e.target.value)}
+                placeholder="Search by Order # (e.g. ZK-...), Customer Name, Phone, or Email..."
+                className="w-full pl-8 pr-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={lookupLoading}
+              onClick={() => loadOrderLookup(lookupQuery)}
+              className="px-4 py-2 font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
+            >
+              {lookupLoading ? 'Searching...' : 'Search Orders'}
+            </button>
+          </div>
+
+          {lookupOrders.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto">
+              {lookupOrders.map((ord) => {
+                const isSel = ord.id === selectedOrderId;
+                return (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderId(ord.id);
+                      setSelectedOrderItemId(ord.items[0]?.id || 0);
+                      setCarePhoneNote(ord.customerPhone || '');
+                    }}
+                    className={`p-3 rounded-lg border text-left space-y-1 cursor-pointer transition-colors ${
+                      isSel
+                        ? 'border-[#8C1D2F] bg-[#8C1D2F]/8 dark:bg-[#8C1D2F]/20'
+                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular font-bold">{ord.orderNumber}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]">
+                        {ord.orderStatus}
+                      </span>
+                    </div>
+                    <div className="font-medium truncate">{ord.customerName}</div>
+                    <div className="text-[11px] font-mono-tabular text-[#6B6862]">
+                      Phone: {ord.customerPhone || 'Not provided'}
+                    </div>
+                    <div className="text-[11px] text-[#6B6862]">
+                      Paid: <strong className="font-mono-tabular">{formatINR(ord.amountPaid)}</strong> · Total:{' '}
+                      <strong className="font-mono-tabular">{formatINR(ord.totalAmount)}</strong>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {selectedLookupOrder && (
+            <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  Selected Order: <strong className="font-mono-tabular">{selectedLookupOrder.orderNumber}</strong> ·{' '}
+                  <strong>{selectedLookupOrder.customerName}</strong> ({selectedLookupOrder.customerPhone})
+                </div>
+                <span className="text-[11px] text-[#6B6862]">
+                  Paid: {formatINR(selectedLookupOrder.amountPaid)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-[#6B6862] mb-1">Order Item</label>
+                  <select
+                    value={selectedOrderItemId}
+                    onChange={(e) => setSelectedOrderItemId(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                  >
+                    {selectedLookupOrder.items.map((it) => (
+                      <option key={it.id} value={it.id} disabled={Boolean(it.activeReturnNumber)}>
+                        {it.productName} ({it.sizeCode} · {formatINR(it.unitPrice * it.quantity)})
+                        {it.activeReturnNumber ? ` — Active: ${it.activeReturnNumber}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-[#6B6862] mb-1">Return Reason</label>
+                  <select
+                    value={careReasonCode}
+                    onChange={(e) => {
+                      const nextCode = e.target.value as ReturnReasonCode;
+                      setCareReasonCode(nextCode);
+                      const matched = CUSTOMER_CARE_REASONS.find((r) => r.code === nextCode);
+                      setCareCategory(matched?.isStatutory ? 'statutory' : 'voluntary');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                  >
+                    {CUSTOMER_CARE_REASONS.map((r) => (
+                      <option key={r.code} value={r.code}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-[#6B6862] mb-1">Policy Classification</label>
+                  <select
+                    value={careCategory}
+                    onChange={(e) => setCareCategory(e.target.value as 'voluntary' | 'statutory')}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                  >
+                    <option value="voluntary">Voluntary Return (Up to ₹50 handling deduction)</option>
+                    <option value="statutory">Defective / Wrong / Statutory Protection (₹0 deduction)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-[#6B6862] mb-1">Verified Registered Phone</label>
+                  <input
+                    type="text"
+                    value={carePhoneNote}
+                    onChange={(e) => setCarePhoneNote(e.target.value)}
+                    placeholder="Customer registered phone..."
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-[#6B6862] mb-1">
+                    Return Reason / Customer Care Notes *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={5}
+                    value={careExplanation}
+                    onChange={(e) => setCareExplanation(e.target.value)}
+                    placeholder="Summarize customer call details and reason for return..."
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="px-4 py-2 font-semibold bg-[#8C1D2F] text-white rounded-lg hover:bg-[#701625] cursor-pointer disabled:opacity-45"
+                >
+                  {busyAction ? 'Recording...' : 'Record Return Request'}
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+      )}
 
       {/* 10+ KPI Cards */}
       <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
@@ -507,7 +889,7 @@ export function AdminReturnManagement({
               const active = selected?.id === req.id;
               const sla =
                 req.refundDeadlineAt &&
-                !['Refund Completed', 'Return Rejected', 'Rejected'].includes(req.status)
+                !['Refunded', 'Refund Completed', 'Return Rejected', 'Rejected'].includes(req.status)
                   ? formatSlaCountdown(req.refundDeadlineAt, nowMs)
                   : null;
               return (
@@ -723,9 +1105,35 @@ export function AdminReturnManagement({
                       </span>
                     )}
                   </div>
-                  <p className="text-[#57544F] dark:text-[#C5C0B8] leading-relaxed">
+                    <p className="text-[#57544F] dark:text-[#C5C0B8] leading-relaxed">
                     “{selected.customerExplanation}”
                   </p>
+                  {selected.createdByRole && selected.createdByRole !== 'customer' && (
+                    <div className="text-[11px] text-[#6B6862]">
+                      Recorded by Customer Care ({selected.createdByEmail || selected.createdByRole})
+                    </div>
+                  )}
+                  {selected.itemCondition && (
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]">
+                      <strong>Returned Item Condition:</strong> {selected.itemCondition}
+                      {selected.conditionNotes ? ` — ${selected.conditionNotes}` : ''}
+                    </div>
+                  )}
+                  {(selected.approvedAt ||
+                    selected.inTransitAt ||
+                    selected.receivedAt ||
+                    selected.verifiedAt ||
+                    selected.refundedAt ||
+                    selected.rejectedAt) && (
+                    <div className="flex flex-wrap gap-2 text-[10px] text-[#6B6862] pt-1">
+                      {selected.approvedAt && <span>Approved: {formatDate(selected.approvedAt)}</span>}
+                      {selected.inTransitAt && <span>In Transit: {formatDate(selected.inTransitAt)}</span>}
+                      {selected.receivedAt && <span>Received: {formatDate(selected.receivedAt)}</span>}
+                      {selected.verifiedAt && <span>Verified: {formatDate(selected.verifiedAt)}</span>}
+                      {selected.refundedAt && <span>Refunded: {formatDate(selected.refundedAt)}</span>}
+                      {selected.rejectedAt && <span>Rejected: {formatDate(selected.rejectedAt)}</span>}
+                    </div>
+                  )}
                   {selected.images.length > 0 && (
                     <div className="pt-1">
                       <div className="text-[11px] font-medium text-[#6B6862] mb-1.5">
@@ -751,6 +1159,182 @@ export function AdminReturnManagement({
                   )}
                 </div>
               </div>
+
+              {/* Streamlined Return Lifecycle, Condition Verification & ₹50 Voluntary / ₹0 Statutory Refund Panel */}
+              {(canReview || canInspect || canAuthorizeRefund) && (
+                <div className="p-4 sm:p-5 rounded-xl border border-[#8C1D2F]/30 bg-[#FFFFFF] dark:bg-[#16161A] space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold flex items-center gap-2">
+                      <ClipboardCheck className="w-4 h-4 text-[#8C1D2F]" />
+                      <span>Return Lifecycle, Item Condition &amp; Refund Approval</span>
+                    </h3>
+                    <span className="text-[11px] font-mono-tabular text-[#6B6862]">
+                      Paid {formatINR(wfPaidAmount)} − Deduction {formatINR(wfEffectiveDeduction)} ={' '}
+                      <strong className="text-[#15803D]">Refund {formatINR(wfPreviewFinalRefund)}</strong>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-[#6B6862] mb-1">Target Return Status</label>
+                      <select
+                        value={wfNextStatus}
+                        onChange={(e) => setWfNextStatus(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      >
+                        {POLICY_RETURN_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[#6B6862] mb-1">Return Classification</label>
+                      <select
+                        value={wfClassification}
+                        onChange={(e) => {
+                          const nextClass = e.target.value as 'voluntary' | 'statutory';
+                          setWfClassification(nextClass);
+                          if (nextClass === 'statutory') {
+                            setWfDeduction('0');
+                          } else if (Number(wfDeduction) === 0) {
+                            setWfDeduction('50');
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      >
+                        <option value="voluntary">Voluntary Return (Up to ₹50 handling deduction)</option>
+                        <option value="statutory">Statutory / Legal Full Refund (₹0 deduction)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[#6B6862] mb-1">
+                        Applicable Handling Deduction (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={wfPaidAmount || undefined}
+                        disabled={wfClassification === 'statutory'}
+                        value={wfClassification === 'statutory' ? '0' : wfDeduction}
+                        onChange={(e) => setWfDeduction(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] font-mono-tabular disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-[#6B6862] mb-1">
+                        Returned Item Condition {['Verified', 'Refunded'].includes(wfNextStatus) ? '(Required)' : ''}
+                      </label>
+                      <select
+                        value={wfItemCondition}
+                        onChange={(e) => setWfItemCondition(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      >
+                        <option value="">Select condition upon receipt...</option>
+                        {ITEM_CONDITION_PRESETS.map((cond) => (
+                          <option key={cond} value={cond}>
+                            {cond}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[#6B6862] mb-1">Condition Notes</label>
+                      <input
+                        type="text"
+                        value={wfConditionNotes}
+                        onChange={(e) => setWfConditionNotes(e.target.value)}
+                        placeholder="Packaging integrity, tags, fabric & stitching details..."
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      />
+                    </div>
+                  </div>
+
+                  {wfNextStatus === 'Rejected' && (
+                    <div>
+                      <label className="block text-[11px] text-[#991B1B] mb-1">
+                        Rejection Reason (Mandatory, min 5 characters)
+                      </label>
+                      <input
+                        type="text"
+                        value={wfRejectionReason}
+                        onChange={(e) => setWfRejectionReason(e.target.value)}
+                        placeholder="Clear policy reason for rejecting return request..."
+                        className="w-full px-3 py-2 rounded-lg border border-[#DC2626]/40 bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      />
+                    </div>
+                  )}
+
+                  {['Refund Processing', 'Refunded'].includes(wfNextStatus) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-[#6B6862] mb-1">Refund Mode</label>
+                        <select
+                          value={wfRefundMode}
+                          onChange={(e) => setWfRefundMode(e.target.value as typeof wfRefundMode)}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        >
+                          <option value="original_payment_method">Original Payment Method</option>
+                          <option value="upi_refund">UPI Refund</option>
+                          <option value="bank_transfer">Bank Transfer (NEFT/IMPS)</option>
+                          <option value="razorpay_manual">Razorpay Dashboard Refund</option>
+                          <option value="manual_confirmation">Manual Admin Confirmation</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#6B6862] mb-1">
+                          Refund / UTR Reference ID {wfNextStatus === 'Refunded' ? '(Required, min 4 chars)' : '(Optional)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={wfTxRef}
+                          onChange={(e) => setWfTxRef(e.target.value)}
+                          placeholder="rfnd_... / UTR..."
+                          className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      type="text"
+                      value={wfNotes}
+                      onChange={(e) => setWfNotes(e.target.value)}
+                      placeholder="Optional customer-visible workflow note..."
+                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() =>
+                        runAction(
+                          `/api/admin/returns/${selected.id}/workflow`,
+                          {
+                            nextStatus: wfNextStatus,
+                            itemCondition: wfItemCondition,
+                            conditionNotes: wfConditionNotes,
+                            returnClassification: wfClassification,
+                            applicableDeduction: wfEffectiveDeduction,
+                            rejectionReason: wfRejectionReason,
+                            refundMode: wfRefundMode,
+                            transactionReference: wfTxRef,
+                            notes: wfNotes,
+                          },
+                          `Updated return ${selected.returnNumber} to ${wfNextStatus}.`
+                        )
+                      }
+                      className="px-4 py-2 font-semibold bg-[#8C1D2F] text-white rounded-lg hover:bg-[#701625] cursor-pointer disabled:opacity-45"
+                    >
+                      Save Return &amp; Refund Status
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* 1. Review & Approval / Rejection */}
               {canReview && (

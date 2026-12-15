@@ -85,16 +85,22 @@ export const RETURN_REASON_CATALOG: Record<
 
 export const CANONICAL_RETURN_STATUSES: ReturnLifecycleStatus[] = [
   'Return Requested',
+  'Approved',
   'Admin Review',
   'Return Approved',
   'Pickup Assigned',
   'Pickup Scheduled',
   'Driver On The Way',
+  'Return In Transit',
   'Dress Collected',
+  'Received',
   'Received at Inspection Location',
+  'Verified',
   'Quality Inspection',
   'Refund Processing',
+  'Refunded',
   'Refund Completed',
+  'Rejected',
   'Return Rejected',
 ];
 
@@ -102,8 +108,6 @@ export const VALID_RETURN_STATUSES: ReturnLifecycleStatus[] = [
   ...CANONICAL_RETURN_STATUSES,
   'Request Submitted',
   'Under Review',
-  'Approved',
-  'Rejected',
   'Product Picked Up',
   'Product Received',
   'Quality Check',
@@ -462,6 +466,17 @@ export function hydrateReturnRequest(
     rejectionReason: String(row.rejection_reason || ''),
     inspectionStatus: row.inspection_status as 'pending' | 'passed' | 'failed',
     inspectionNotes: String(row.inspection_notes || ''),
+    itemCondition: String(row.item_condition || ''),
+    conditionNotes: String(row.condition_notes || ''),
+    conditionRecordedAt: row.condition_recorded_at ? String(row.condition_recorded_at) : null,
+    createdByRole: String(row.created_by_role || 'customer'),
+    createdByEmail: includeAdminFields ? String(row.created_by_email || '') : undefined,
+    approvedAt: row.approved_at ? String(row.approved_at) : null,
+    inTransitAt: row.in_transit_at ? String(row.in_transit_at) : null,
+    receivedAt: row.received_at ? String(row.received_at) : null,
+    verifiedAt: row.verified_at ? String(row.verified_at) : null,
+    refundedAt: row.refunded_at ? String(row.refunded_at) : null,
+    rejectedAt: row.rejected_at ? String(row.rejected_at) : null,
     refundApproved: Boolean(row.refund_approved),
     escalatedToAdmin: includeAdminFields ? Boolean(row.escalated_to_admin) : undefined,
     escalationNote: includeAdminFields ? String(row.escalation_note || '') : undefined,
@@ -530,21 +545,26 @@ export function getAdminReturnsDashboard(
     'Driver On The Way',
   ]);
   const collectedStatuses = new Set([
+    'Return In Transit',
     'Dress Collected',
     'Product Picked Up',
+    'Received',
     'Received at Inspection Location',
     'Product Received',
+    'Verified',
     'Quality Inspection',
     'Quality Check',
   ]);
   const inspectionPendingStatuses = new Set([
+    'Return In Transit',
     'Dress Collected',
     'Product Picked Up',
+    'Received',
     'Received at Inspection Location',
     'Product Received',
   ]);
   const approvedStatuses = new Set([...pickupPendingStatuses, ...collectedStatuses]);
-  const completedStatuses = new Set(['Refund Completed', 'Exchange Delivered']);
+  const completedStatuses = new Set(['Refunded', 'Refund Completed', 'Exchange Delivered']);
   const rejectedStatuses = new Set(['Return Rejected', 'Rejected']);
 
   const summary: AdminReturnsSummary = {
@@ -559,6 +579,7 @@ export function getAdminReturnsDashboard(
     refundsPending: allHydrated.filter(
       (r) =>
         r.status === 'Refund Processing' ||
+        r.status === 'Verified' ||
         (r.status === 'Quality Inspection' && r.inspectionStatus === 'passed' && r.requestType === 'return') ||
         (r.refund && r.refund.status === 'processing')
     ).length,

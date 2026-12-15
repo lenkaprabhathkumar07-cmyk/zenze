@@ -149,6 +149,7 @@ import {
   isSafeReturnImageUrl,
   recordCustomerReturnNotification,
   RETURN_REASON_CATALOG,
+  THREE_DAYS_MS,
 } from './returns.ts';
 import {
   generateCustomDesignRequestNumber,
@@ -217,6 +218,109 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
       : {};
   } catch {
     return {};
+  }
+}
+
+function normalizeVariantColorHex(raw: unknown): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  if (/^#[0-9A-Fa-f]{3}$/.test(trimmed)) {
+    const chars = trimmed.slice(1).split('');
+    return `#${chars.map((c) => `${c}${c}`).join('')}`.toUpperCase();
+  }
+  return null;
+}
+
+function isSafeVariantImageUrl(url: string): boolean {
+  const clean = url.trim();
+  if (!clean) return false;
+  if (!clean.includes('..') && clean.startsWith('/brand/')) return true;
+  return isSafeBannerUrl(clean);
+}
+
+function sanitizeVariantPayload(raw: Record<string, unknown>, isCreate: boolean): {
+  error?: string;
+  colorName?: string;
+  colorHex?: string;
+  priceAdjustment?: number;
+  isEnabled?: number;
+  isOutOfStock?: number;
+  sortOrder?: number;
+  images?: string[];
+  inventory?: Array<{ sizeCode: string; stockQty: number; sku: string }>;
+} {
+  const colorName = raw.colorName !== undefined ? String(raw.colorName).trim() : undefined;
+  if (isCreate && !colorName) {
+    return { error: 'Each product colour must have a colour name.' };
+  }
+  if (colorName !== undefined && !colorName) {
+    return { error: 'Colour name cannot be empty.' };
+  }
+
+  let colorHex: string | undefined;
+  if (raw.colorHex !== undefined || isCreate) {
+    const parsedHex = normalizeVariantColorHex(raw.colorHex ?? (isCreate ? '#141413' : ''));
+    if (!parsedHex) {
+      return { error: 'Please select a valid colour hex value (e.g. #141413).' };
+    }
+    colorHex = parsedHex;
+  }
+
+  let images: string[] | undefined;
+  if (Array.isArray(raw.images)) {
+    images = [];
+    for (const imgEntry of raw.images) {
+      const url = String(imgEntry || '').trim();
+      if (!url) continue;
+      if (!isSafeVariantImageUrl(url)) {
+        return { error: 'Each colour image must be a valid uploaded asset path or http(s) URL.' };
+      }
+      images.push(url);
+    }
+  } else if (isCreate) {
+    images = [];
+  }
+
+  let inventory: Array<{ sizeCode: string; stockQty: number; sku: string }> | undefined;
+  if (Array.isArray(raw.inventory)) {
+    inventory = [];
+    const seen = new Set<string>();
+    for (const entry of raw.inventory as Array<Record<string, unknown>>) {
+      const cleanSize = String(entry.sizeCode || '').trim();
+      if (!cleanSize) continue;
+      const dedupeKey = cleanSize.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const qtyNum = Number(entry.stockQty);
+      inventory.push({
+        sizeCode: cleanSize,
+        stockQty: Number.isFinite(qtyNum) ? Math.max(0, Math.floor(qtyNum)) : 0,
+        sku: String(entry.sku || '').trim(),
+      });
+    }
+  } else if (isCreate) {
+    inventory = [];
+  }
+
+  return {
+    colorName,
+    colorHex,
+    priceAdjustment:
+      raw.priceAdjustment !== undefined ? (Number.isFinite(Number(raw.priceAdjustment)) ? Number(raw.priceAdjustment) : 0) : undefined,
+    isEnabled: raw.isEnabled !== undefined ? (raw.isEnabled === false ? 0 : 1) : isCreate ? 1 : undefined,
+    isOutOfStock: raw.isOutOfStock !== undefined ? (raw.isOutOfStock === true ? 1 : 0) : isCreate ? 0 : undefined,
+    sortOrder: raw.sortOrder !== undefined ? Math.max(0, Math.floor(Number(raw.sortOrder) || 0)) : isCreate ? 0 : undefined,
+    images,
+    inventory,
+  };
+}
+
+class CheckoutValidationError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
   }
 }
 
@@ -2285,11 +2389,22 @@ export function registerApiRoutes(app: Express): void {
           res.status(400).json({ error: 'One or more products are no longer available.' });
           return;
         }
+        const variantIdNum = Number(item.variantId);
+        if (!Number.isInteger(variantIdNum) || variantIdNum <= 0) {
+          res.status(400).json({ error: `Please select an available colour for ${String(prod.name)}.` });
+          return;
+        }
         const variant = db
           .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`)
-          .get(item.variantId, item.productId) as Record<string, unknown> | undefined;
+          .get(variantIdNum, item.productId) as Record<string, unknown> | undefined;
         if (!variant) {
-          res.status(400).json({ error: `Selected colour variant is unavailable for ${String(prod.name)}.` });
+          res.status(400).json({ error: `Selected colour is unavailable for ${String(prod.name)}.` });
+          return;
+        }
+        if (Number(variant.is_out_of_stock) === 1) {
+          res.status(400).json({
+            error: `Selected colour "${String(variant.color_name)}" is currently Out of Stock for ${String(prod.name)}. Please choose an available colour.`,
+          });
           return;
         }
 
@@ -2305,9 +2420,15 @@ export function registerApiRoutes(app: Express): void {
           const inv = db
             .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
             .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
-          if (!inv || inv.stock_qty < qty) {
+          if (!inv || inv.stock_qty <= 0) {
             res.status(400).json({
-              error: `Insufficient stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${selectedSizeCode}).`,
+              error: `Size ${selectedSizeCode} in ${String(variant.color_name)} is currently out of stock for ${String(prod.name)}.`,
+            });
+            return;
+          }
+          if (inv.stock_qty < qty) {
+            res.status(400).json({
+              error: `Only ${inv.stock_qty} left in stock for ${String(prod.name)} (${String(variant.color_name)}, Size ${selectedSizeCode}).`,
             });
             return;
           }
@@ -2319,7 +2440,7 @@ export function registerApiRoutes(app: Express): void {
               .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
             if (!inv) {
               res.status(400).json({
-                error: `Selected size ${selectedSizeCode} is unavailable for ${String(prod.name)}.`,
+                error: `Selected size ${selectedSizeCode} in ${String(variant.color_name)} is unavailable for ${String(prod.name)}.`,
               });
               return;
             }
@@ -2460,113 +2581,195 @@ export function registerApiRoutes(app: Express): void {
       const effectiveDueNow = isCodOrder ? 0 : dueNow;
       const effectiveRemainingBalance = isCodOrder ? totalAmount : remainingBalance;
 
-      const orderRes = db
-        .prepare(
-          `INSERT INTO orders (
-            order_number, user_id, customer_name, customer_email, customer_phone,
-            delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
-            discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
-            advance_percentage, amount_paid, remaining_balance, payment_status,
-            order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
-            order_pricing_type, task_session_key
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          orderNumber,
-          req.user!.id,
-          body.address.fullName,
-          req.user!.email,
-          body.address.phone,
-          JSON.stringify(body.address),
-          summaryType,
-          subtotal,
-          JSON.stringify(preparedItems.map((i) => i.breakdown)),
-          discountTotal,
-          taxTotal,
-          deliveryCharge,
-          packagingCharge,
-          totalAmount,
-          overallAdvPct,
-          totalAmount,
-          initialOrderStatus,
-          deliveryMode,
-          hasCustom ? 'pending' : 'not_applicable',
-          appliedCouponCode,
-          couponDiscountAmount,
-          anyTaskCompleted ? 'task_completion' : 'normal',
-          firstTaskKey
-        );
+      let orderId = 0;
+      let confirmedItems: Array<{
+        id: number;
+        product_id: number;
+        variant_id: number;
+        product_name: string;
+        product_type: string;
+        color_name: string;
+        color_hex: string;
+        color_image_url: string;
+        size_code: string;
+        quantity: number;
+        unit_price: number;
+      }> = [];
 
-      if (appliedCouponId) {
-        db.prepare(`UPDATE coupons SET used_count = used_count + 1, updated_at = datetime('now') WHERE id = ?`).run(
-          appliedCouponId
-        );
-      }
-
-      const orderId = Number(orderRes.lastInsertRowid);
-      recordOrderStatusHistory(
-        orderId,
-        initialOrderStatus,
-        isCodOrder ? 'Cash on Delivery order received.' : 'Order received awaiting payment verification.',
-        req.user!.email
-      );
-
-      const insertItem = db.prepare(
-        `INSERT INTO order_items (
-          order_id, product_id, variant_id, product_name, product_type,
-          color_name, color_image_url, size_code, fabric_selected, quantity,
-          unit_price, advance_percentage, advance_amount, remaining_amount,
-          price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-
-      for (const item of extendedPrepared) {
-        const itemRes = insertItem.run(
-          orderId,
-          Number(item.product.id),
-          Number(item.variant.id),
-          String(item.product.name),
-          String(item.product.product_type),
-          String(item.variant.color_name),
-          item.variantImage,
-          item.input.sizeCode,
-          item.input.fabricSelected || String(item.product.fabric_name),
-          item.input.quantity,
-          item.breakdown.unitTotal,
-          item.breakdown.advancePercentage,
-          item.breakdown.advanceAmount,
-          item.breakdown.remainingBalance,
-          JSON.stringify(item.breakdown),
-          item.input.customizationNotes || '',
-          item.pricingMode,
-          item.tasksEnabledSnapshot,
-          item.normalUnitPrice,
-          item.specialUnitPrice
-        );
-        const orderItemId = Number(itemRes.lastInsertRowid);
-
-        if (isCodOrder && item.product.product_type === 'ready_to_ship') {
-          db.prepare(
-            `UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
-          ).run(Number(item.input.quantity), Number(item.variant.id), String(item.input.sizeCode));
-        }
-
-        if (item.product.product_type === 'custom_stitching') {
-          db.prepare(
-            `INSERT INTO measurements (order_id, order_item_id, user_id, size_mode, standard_size, status)
-             VALUES (?, ?, ?, ?, ?, 'pending')`
-          ).run(
-            orderId,
-            orderItemId,
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const orderRes = db
+          .prepare(
+            `INSERT INTO orders (
+              order_number, user_id, customer_name, customer_email, customer_phone,
+              delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
+              discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
+              advance_percentage, amount_paid, remaining_balance, payment_status,
+              order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
+              order_pricing_type, task_session_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            orderNumber,
             req.user!.id,
-            item.input.sizeCode === 'Custom' ? 'custom' : 'standard',
-            item.input.sizeCode === 'Custom' ? '' : item.input.sizeCode
+            body.address.fullName,
+            req.user!.email,
+            body.address.phone,
+            JSON.stringify(body.address),
+            summaryType,
+            subtotal,
+            JSON.stringify(preparedItems.map((i) => i.breakdown)),
+            discountTotal,
+            taxTotal,
+            deliveryCharge,
+            packagingCharge,
+            totalAmount,
+            overallAdvPct,
+            totalAmount,
+            initialOrderStatus,
+            deliveryMode,
+            hasCustom ? 'pending' : 'not_applicable',
+            appliedCouponCode,
+            couponDiscountAmount,
+            anyTaskCompleted ? 'task_completion' : 'normal',
+            firstTaskKey
           );
-          db.prepare(
-            `INSERT INTO customization_requests (order_id, order_item_id, user_id, special_instructions, status)
-             VALUES (?, ?, ?, ?, 'requested')`
-          ).run(orderId, orderItemId, req.user!.id, item.input.customizationNotes || '');
+
+        if (appliedCouponId) {
+          db.prepare(`UPDATE coupons SET used_count = used_count + 1, updated_at = datetime('now') WHERE id = ?`).run(
+            appliedCouponId
+          );
         }
+
+        const createdOrderId = Number(orderRes.lastInsertRowid);
+        recordOrderStatusHistory(
+          createdOrderId,
+          initialOrderStatus,
+          isCodOrder ? 'Cash on Delivery order received.' : 'Order received awaiting payment verification.',
+          req.user!.email
+        );
+
+        const insertItem = db.prepare(
+          `INSERT INTO order_items (
+            order_id, product_id, variant_id, product_name, product_type,
+            color_name, color_hex, color_image_url, size_code, fabric_selected, quantity,
+            unit_price, advance_percentage, advance_amount, remaining_amount,
+            price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+
+        const persistedItems: Array<{
+          id: number;
+          product_id: number;
+          variant_id: number;
+          product_name: string;
+          product_type: string;
+          color_name: string;
+          color_hex: string;
+          color_image_url: string;
+          size_code: string;
+          quantity: number;
+          unit_price: number;
+        }> = [];
+
+        for (const item of extendedPrepared) {
+          const freshVariant = db
+            .prepare(`SELECT id, color_name, color_hex, is_enabled, is_out_of_stock FROM product_variants WHERE id = ? AND product_id = ?`)
+            .get(Number(item.variant.id), Number(item.product.id)) as Record<string, unknown> | undefined;
+          if (!freshVariant || Number(freshVariant.is_enabled) !== 1 || Number(freshVariant.is_out_of_stock) === 1) {
+            throw new CheckoutValidationError(
+              `Selected colour "${String(item.variant.color_name)}" is no longer available for ${String(item.product.name)}.`
+            );
+          }
+
+          if (item.product.product_type === 'ready_to_ship') {
+            if (isCodOrder) {
+              const deduct = db
+                .prepare(
+                  `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+                )
+                .run(Number(item.input.quantity), Number(item.variant.id), String(item.input.sizeCode), Number(item.input.quantity));
+              if (deduct.changes !== 1) {
+                throw new CheckoutValidationError(
+                  `Insufficient stock for ${String(item.product.name)} (${String(item.variant.color_name)}, Size ${String(item.input.sizeCode)}).`
+                );
+              }
+            } else {
+              const invCheck = db
+                .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+                .get(Number(item.variant.id), String(item.input.sizeCode)) as { stock_qty: number } | undefined;
+              if (!invCheck || invCheck.stock_qty < Number(item.input.quantity)) {
+                throw new CheckoutValidationError(
+                  `Insufficient stock for ${String(item.product.name)} (${String(item.variant.color_name)}, Size ${String(item.input.sizeCode)}).`
+                );
+              }
+            }
+          }
+
+          const colorHex = String(freshVariant.color_hex || item.variant.color_hex || '#141413');
+          const itemRes = insertItem.run(
+            createdOrderId,
+            Number(item.product.id),
+            Number(item.variant.id),
+            String(item.product.name),
+            String(item.product.product_type),
+            String(freshVariant.color_name || item.variant.color_name),
+            colorHex,
+            item.variantImage,
+            item.input.sizeCode,
+            item.input.fabricSelected || String(item.product.fabric_name),
+            item.input.quantity,
+            item.breakdown.unitTotal,
+            item.breakdown.advancePercentage,
+            item.breakdown.advanceAmount,
+            item.breakdown.remainingBalance,
+            JSON.stringify(item.breakdown),
+            item.input.customizationNotes || '',
+            item.pricingMode,
+            item.tasksEnabledSnapshot,
+            item.normalUnitPrice,
+            item.specialUnitPrice
+          );
+          const orderItemId = Number(itemRes.lastInsertRowid);
+
+          persistedItems.push({
+            id: orderItemId,
+            product_id: Number(item.product.id),
+            variant_id: Number(item.variant.id),
+            product_name: String(item.product.name),
+            product_type: String(item.product.product_type),
+            color_name: String(freshVariant.color_name || item.variant.color_name),
+            color_hex: colorHex,
+            color_image_url: item.variantImage,
+            size_code: String(item.input.sizeCode),
+            quantity: Number(item.input.quantity),
+            unit_price: Number(item.breakdown.unitTotal),
+          });
+
+          if (item.product.product_type === 'custom_stitching') {
+            db.prepare(
+              `INSERT INTO measurements (order_id, order_item_id, user_id, size_mode, standard_size, status)
+               VALUES (?, ?, ?, ?, ?, 'pending')`
+            ).run(
+              createdOrderId,
+              orderItemId,
+              req.user!.id,
+              item.input.sizeCode === 'Custom' ? 'custom' : 'standard',
+              item.input.sizeCode === 'Custom' ? '' : item.input.sizeCode
+            );
+            db.prepare(
+              `INSERT INTO customization_requests (order_id, order_item_id, user_id, special_instructions, status)
+               VALUES (?, ?, ?, ?, 'requested')`
+            ).run(createdOrderId, orderItemId, req.user!.id, item.input.customizationNotes || '');
+          }
+        }
+
+        orderId = createdOrderId;
+        confirmedItems = persistedItems;
+        db.exec('COMMIT;');
+      } catch (txErr) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw txErr;
       }
 
       createOrSyncParcelForOrder(orderId, req.user!.email, 'Order Confirmed');
@@ -2643,9 +2846,14 @@ export function registerApiRoutes(app: Express): void {
         paymentId: Number(payRes.lastInsertRowid),
         gatewayOrder,
         whatsapp: whatsappResult,
+        items: confirmedItems,
         emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
       });
     } catch (err) {
+      if (err instanceof CheckoutValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : 'Checkout initialization failed.' });
     }
   });
@@ -2676,6 +2884,7 @@ export function registerApiRoutes(app: Express): void {
     }
 
     if (String(payment.method) === 'cod') {
+      const codItems = db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(order.id));
       res.json({
         verified: true,
         orderNumber: String(order.order_number),
@@ -2684,6 +2893,7 @@ export function registerApiRoutes(app: Express): void {
         remainingBalance: Number(order.remaining_balance),
         paymentMethod: 'cod',
         codConfirmed: true,
+        items: codItems,
       });
       return;
     }
@@ -2712,10 +2922,6 @@ export function registerApiRoutes(app: Express): void {
       ? String(body.method)
       : String(payment.method);
 
-    db.prepare(
-      `UPDATE payments SET status = 'verified', gateway_payment_id = ?, gateway_signature = ?, method = ?, verified_at = datetime('now') WHERE id = ?`
-    ).run(gatewayPaymentId, String(body.razorpaySignature || 'demo_verified'), chosenMethod, Number(payment.id));
-
     const paidAmount = Number(payment.amount);
     const prevPaid = Number(order.amount_paid);
     const newPaid = prevPaid + paidAmount;
@@ -2732,25 +2938,61 @@ export function registerApiRoutes(app: Express): void {
       newPaymentStatus = 'paid';
     }
 
-    // Never automatically advance orders.order_status; Admin controls all order status changes manually
-    db.prepare(
-      `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(newPaid, newRemaining, newPaymentStatus, Number(order.id));
-    evaluateOrderReferralReward(Number(order.id));
-
-    // Deduct Ready-to-Ship inventory after verified payment
-    if (paymentStage !== 'remaining_balance') {
+    let orderItemsSnapshot: Array<Record<string, unknown>> = [];
+    db.exec('BEGIN IMMEDIATE;');
+    try {
       const items = db
         .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
         .all(Number(order.id)) as Array<Record<string, unknown>>;
-      for (const item of items) {
-        if (item.product_type === 'ready_to_ship') {
-          db.prepare(
-            `UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
-          ).run(Number(item.quantity), Number(item.variant_id), String(item.size_code));
+
+      // Atomic Ready-to-Ship variant & stock revalidation before confirming payment
+      if (paymentStage !== 'remaining_balance') {
+        for (const item of items) {
+          if (item.variant_id) {
+            const vRow = db
+              .prepare(`SELECT is_enabled, is_out_of_stock, color_name FROM product_variants WHERE id = ?`)
+              .get(Number(item.variant_id)) as Record<string, unknown> | undefined;
+            if (!vRow || Number(vRow.is_enabled) !== 1 || Number(vRow.is_out_of_stock) === 1) {
+              throw new CheckoutValidationError(
+                `Selected colour "${String(item.color_name)}" for ${String(item.product_name)} is no longer available.`
+              );
+            }
+          }
+          if (item.product_type === 'ready_to_ship') {
+            const deduct = db
+              .prepare(
+                `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+              )
+              .run(Number(item.quantity), Number(item.variant_id), String(item.size_code), Number(item.quantity));
+            if (deduct.changes !== 1) {
+              throw new CheckoutValidationError(
+                `Insufficient stock for ${String(item.product_name)} (${String(item.color_name)}, Size ${String(item.size_code)}).`
+              );
+            }
+          }
         }
       }
+
+      db.prepare(
+        `UPDATE payments SET status = 'verified', gateway_payment_id = ?, gateway_signature = ?, method = ?, verified_at = datetime('now') WHERE id = ?`
+      ).run(gatewayPaymentId, String(body.razorpaySignature || 'demo_verified'), chosenMethod, Number(payment.id));
+
+      // Never automatically advance orders.order_status; Admin controls all order status changes manually
+      db.prepare(
+        `UPDATE orders SET amount_paid = ?, remaining_balance = ?, payment_status = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(newPaid, newRemaining, newPaymentStatus, Number(order.id));
+      orderItemsSnapshot = items;
+      db.exec('COMMIT;');
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      if (err instanceof CheckoutValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      throw err;
     }
+
+    evaluateOrderReferralReward(Number(order.id));
 
     // Dispatch WhatsApp measurement link for Custom-Stitching orders after advance payment
     let whatsappResult = null;
@@ -2791,6 +3033,8 @@ export function registerApiRoutes(app: Express): void {
       paymentStatus: newPaymentStatus,
       amountPaid: newPaid,
       remainingBalance: newRemaining,
+      paymentMethod: chosenMethod,
+      items: orderItemsSnapshot,
       whatsapp: whatsappResult,
     });
   });
@@ -2850,6 +3094,35 @@ export function registerApiRoutes(app: Express): void {
         .prepare(`SELECT * FROM return_requests WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC`)
         .all(orderId, req.user!.id) as Array<Record<string, unknown>>;
       const returnRequests = returnRows.map((rr) => hydrateReturnRequest(rr, false));
+      const latestReturn = returnRequests[0] || null;
+      const refundSummary = latestReturn
+        ? {
+            returnNumber: latestReturn.returnNumber,
+            returnStatus: latestReturn.status,
+            refundAmount:
+              latestReturn.refund?.amount ??
+              latestReturn.refundCalculation?.finalRefundAmount ??
+              null,
+            applicableDeduction:
+              latestReturn.refundCalculation?.applicableDeductions ?? null,
+            refundStatus:
+              latestReturn.refund?.status === 'completed' ||
+              latestReturn.status === 'Refunded' ||
+              latestReturn.status === 'Refund Completed'
+                ? 'Refunded'
+                : latestReturn.refund?.status === 'rejected' ||
+                    latestReturn.status === 'Rejected' ||
+                    latestReturn.status === 'Return Rejected'
+                  ? 'Rejected'
+                  : latestReturn.refund?.status === 'processing' ||
+                      latestReturn.status === 'Refund Processing'
+                    ? 'Refund Processing'
+                    : latestReturn.requestType === 'return'
+                      ? 'Pending Review'
+                      : null,
+            itemCondition: latestReturn.itemCondition || '',
+          }
+        : null;
       const returnEligibilityByItemId: Record<number, ReturnType<typeof computeOrderItemEligibility>> = {};
       for (const item of items) {
         const itemId = Number(item.id);
@@ -2869,6 +3142,7 @@ export function registerApiRoutes(app: Express): void {
         statusHistory: listOrderStatusHistory(orderId),
         returnEligibilityByItemId,
         returnRequests,
+        refundSummary,
         notifications: notifications.map((n) => ({
           ...n,
           manualWhatsAppUrl: buildManualWhatsAppUrl(String(n.recipient_phone), String(n.message_body)),
@@ -2891,6 +3165,10 @@ export function registerApiRoutes(app: Express): void {
     const customizations = db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(order.id));
     const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
     const refunds = db.prepare(`SELECT * FROM refunds WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
+    const returnRows = db
+      .prepare(`SELECT * FROM return_requests WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC`)
+      .all(Number(order.id), req.user!.id) as Array<Record<string, unknown>>;
+    const returnRequests = returnRows.map((rr) => hydrateReturnRequest(rr, false));
     const statusHistory = listOrderStatusHistory(Number(order.id));
     const notifications = db
       .prepare(`SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC`)
@@ -2909,89 +3187,24 @@ export function registerApiRoutes(app: Express): void {
         customizations,
         payments,
         refunds,
+        returnRequests,
         statusHistory,
         notifications,
       },
     });
   });
 
-  app.post('/api/orders/:orderNumber/refund-request', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const order = db
-      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
-      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-    const reason = String((req.body as { reason?: string }).reason || '').trim();
-    if (!reason) {
-      res.status(400).json({ error: 'Please provide a reason for your refund request.' });
-      return;
-    }
-    const paid = Number(order.amount_paid);
-    if (paid <= 0) {
-      res.status(400).json({ error: 'No verified payment found to refund.' });
-      return;
-    }
-    const lastPayment = db
-      .prepare(`SELECT id FROM payments WHERE order_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1`)
-      .get(Number(order.id)) as { id: number } | undefined;
-
-    db.prepare(
-      `INSERT INTO refunds (order_id, payment_id, amount, reason, status) VALUES (?, ?, ?, ?, 'requested')`
-    ).run(Number(order.id), lastPayment?.id ?? null, paid, reason);
-
-    await sendAdminOrderEmailNotification({
-      orderId: Number(order.id),
-      eventType: 'payment_update',
-      eventContext: `Customer submitted a refund request (INR ${paid}): ${reason}`,
+  app.post('/api/orders/:orderNumber/refund-request', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(403).json({
+      error:
+        'Direct refund requests are not available through your account. Please contact ZENZE Customer Care for cancellation or return assistance.',
     });
-
-    res.status(201).json({ submitted: true });
   });
 
-  app.post('/api/orders/:orderNumber/cancel', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const order = db
-      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
-      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-    const currentStatus = String(order.order_status || '');
-    if (currentStatus === 'Cancelled') {
-      res.status(400).json({ error: 'Order is already cancelled.' });
-      return;
-    }
-    if (['Shipped', 'Out for Delivery', 'Delivered'].includes(currentStatus)) {
-      res.status(400).json({ error: 'Dispatched or delivered orders cannot be cancelled directly.' });
-      return;
-    }
-    const reason = String((req.body as { reason?: string }).reason || '').trim();
-    db.prepare(`UPDATE orders SET order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
-      Number(order.id)
-    );
-    recordOrderStatusHistory(
-      Number(order.id),
-      'Cancelled',
-      reason ? `Order cancelled by customer. Reason: ${reason}` : 'Order cancelled by customer.',
-      req.user!.email
-    );
-    evaluateOrderReferralReward(Number(order.id));
-
-    const emailNotification = await sendAdminOrderEmailNotification({
-      orderId: Number(order.id),
-      eventType: 'order_cancellation',
-      eventContext: reason
-        ? `Order cancelled by customer. Reason: ${reason}`
-        : 'Order cancelled by customer.',
-    });
-
-    res.json({
-      cancelled: true,
-      orderNumber: String(order.order_number),
-      orderStatus: 'Cancelled',
-      emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
+  app.post('/api/orders/:orderNumber/cancel', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(403).json({
+      error:
+        'Once your order is placed, direct cancellation is not available through your account. Please contact ZENZE Customer Care for cancellation or return assistance.',
     });
   });
 
@@ -3844,6 +4057,27 @@ export function registerApiRoutes(app: Express): void {
         }
       }
 
+      const rawVariants = Array.isArray(b.variants) ? (b.variants as Array<Record<string, unknown>>) : [];
+      const sanitizedVariants: Array<ReturnType<typeof sanitizeVariantPayload>> = [];
+      for (const rv of rawVariants) {
+        const parsed = sanitizeVariantPayload(rv, true);
+        if (parsed.error) {
+          res.status(400).json({ error: parsed.error });
+          return;
+        }
+        sanitizedVariants.push(parsed);
+      }
+
+      const requestedPrimary = Array.isArray(b.primaryImages)
+        ? (b.primaryImages as unknown[]).map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      for (const u of requestedPrimary) {
+        if (!isSafeVariantImageUrl(u)) {
+          res.status(400).json({ error: 'Product primary image must be a valid uploaded asset path or http(s) URL.' });
+          return;
+        }
+      }
+
       const info = db
         .prepare(
           `INSERT INTO products (
@@ -4025,8 +4259,17 @@ export function registerApiRoutes(app: Express): void {
         }
       }
 
-      // Primary images
-      const primaryImages = Array.isArray(b.primaryImages) ? (b.primaryImages as string[]) : [];
+      // Primary images (already validated; auto-seeded from default colour if not provided)
+      const fallbackVariantPrimary =
+        sanitizedVariants.find((v) => v.isEnabled !== 0 && v.isOutOfStock !== 1 && (v.images?.length ?? 0) > 0)?.images?.[0] ||
+        sanitizedVariants.find((v) => (v.images?.length ?? 0) > 0)?.images?.[0] ||
+        '';
+      const primaryImages =
+        requestedPrimary.length > 0
+          ? requestedPrimary
+          : fallbackVariantPrimary
+            ? [fallbackVariantPrimary]
+            : [];
       primaryImages.forEach((url, i) => {
         if (url) {
           db.prepare(`INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary) VALUES (?, ?, ?, ?, ?)`)
@@ -4035,40 +4278,34 @@ export function registerApiRoutes(app: Express): void {
       });
 
       // Colour Variants
-      const variants = Array.isArray(b.variants) ? (b.variants as Array<Record<string, unknown>>) : [];
-      variants.forEach((v, idx) => {
+      sanitizedVariants.forEach((v, idx) => {
         const vRes = db
           .prepare(
-            `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
+            `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, is_out_of_stock, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             productId,
-            String(v.colorName || 'Signature Shade'),
-            String(v.colorHex || '#141413'),
-            Number(v.priceAdjustment) || 0,
-            v.isEnabled === false ? 0 : 1,
+            v.colorName || 'Signature Shade',
+            v.colorHex || '#141413',
+            v.priceAdjustment ?? 0,
+            v.isEnabled ?? 1,
+            v.isOutOfStock ?? 0,
             idx
           );
         const variantId = Number(vRes.lastInsertRowid);
-        const vImgs = Array.isArray(v.images) ? (v.images as string[]) : [];
-        vImgs.forEach((url, i) => {
-          if (url) {
-            db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
-              .run(variantId, url, i, i === 0 ? 1 : 0);
-          }
+        (v.images || []).forEach((url, i) => {
+          db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+            .run(variantId, url, i, i === 0 ? 1 : 0);
         });
-        const invList = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
-        for (const inv of invList) {
-          const cleanSize = String(inv.sizeCode || '').trim();
-          if (!cleanSize) continue;
+        for (const inv of v.inventory || []) {
           db.prepare(
             `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
           ).run(
             productId,
             variantId,
-            cleanSize,
-            Math.max(0, Number(inv.stockQty) || 0),
-            String(inv.sku || `ZK-${productId}-${variantId}-${cleanSize}`)
+            inv.sizeCode,
+            inv.stockQty,
+            inv.sku || `ZK-${productId}-${variantId}-${inv.sizeCode}`
           );
         }
       });
@@ -4420,6 +4657,21 @@ export function registerApiRoutes(app: Express): void {
             c.chargeScope === 'internal_cost' ? 'internal_cost' : 'customer_visible'
           );
         }
+      }
+    }
+
+    if (Array.isArray(b.primaryImages)) {
+      const cleanPrimary = (b.primaryImages as unknown[])
+        .map((u) => String(u || '').trim())
+        .filter((u) => Boolean(u) && isSafeVariantImageUrl(u));
+      if (cleanPrimary.length > 0) {
+        db.prepare(`DELETE FROM product_images WHERE product_id = ?`).run(productId);
+        const insImg = db.prepare(
+          `INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary) VALUES (?, ?, ?, ?, ?)`
+        );
+        cleanPrimary.forEach((url, idx) => {
+          insImg.run(productId, url, String(b.name ?? existing.name), idx, idx === 0 ? 1 : 0);
+        });
       }
     }
 
@@ -4783,39 +5035,47 @@ export function registerApiRoutes(app: Express): void {
     requirePermission(['products.create', 'products.edit']),
     (req: AuthenticatedRequest, res: Response) => {
     const productId = Number(req.params.id);
-    const v = req.body as Record<string, unknown>;
+    const parentProd = db.prepare(`SELECT id FROM products WHERE id = ?`).get(productId);
+    if (!parentProd) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const parsed = sanitizeVariantPayload(req.body as Record<string, unknown>, true);
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const maxSort = db
+      .prepare(`SELECT COALESCE(MAX(sort_order), -1) AS max_sort FROM product_variants WHERE product_id = ?`)
+      .get(productId) as { max_sort: number };
+    const nextSort = parsed.sortOrder && parsed.sortOrder > 0 ? parsed.sortOrder : Number(maxSort.max_sort) + 1;
     const vRes = db
       .prepare(
-        `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, sort_order) VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO product_variants (product_id, color_name, color_hex, price_adjustment, is_enabled, is_out_of_stock, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         productId,
-        String(v.colorName || 'New Colour'),
-        String(v.colorHex || '#141413'),
-        Number(v.priceAdjustment) || 0,
-        v.isEnabled === false ? 0 : 1,
-        Number(v.sortOrder) || 0
+        parsed.colorName!,
+        parsed.colorHex!,
+        parsed.priceAdjustment ?? 0,
+        parsed.isEnabled ?? 1,
+        parsed.isOutOfStock ?? 0,
+        nextSort
       );
     const variantId = Number(vRes.lastInsertRowid);
-    const imgs = Array.isArray(v.images) ? (v.images as string[]) : [];
-    imgs.forEach((url, i) => {
-      if (url) {
-        db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
-          .run(variantId, url, i, i === 0 ? 1 : 0);
-      }
+    (parsed.images || []).forEach((url, i) => {
+      db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+        .run(variantId, url, i, i === 0 ? 1 : 0);
     });
-    const inv = Array.isArray(v.inventory) ? (v.inventory as Array<Record<string, unknown>>) : [];
-    for (const item of inv) {
-      const cleanSize = String(item.sizeCode || '').trim();
-      if (!cleanSize) continue;
+    for (const item of parsed.inventory || []) {
       db.prepare(
         `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
       ).run(
         productId,
         variantId,
-        cleanSize,
-        Math.max(0, Number(item.stockQty) || 0),
-        String(item.sku || `ZK-${productId}-${variantId}-${cleanSize}`)
+        item.sizeCode,
+        item.stockQty,
+        item.sku || `ZK-${productId}-${variantId}-${item.sizeCode}`
       );
     }
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
@@ -4827,43 +5087,47 @@ export function registerApiRoutes(app: Express): void {
     requirePermission(['products.create', 'products.edit']),
     (req: AuthenticatedRequest, res: Response) => {
     const variantId = Number(req.params.variantId);
-    const existing = db.prepare(`SELECT * FROM product_variants WHERE id = ?`).get(variantId);
+    const existing = db.prepare(`SELECT * FROM product_variants WHERE id = ?`).get(variantId) as
+      | Record<string, unknown>
+      | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Variant not found.' });
       return;
     }
-    const v = req.body as Record<string, unknown>;
+    const parsed = sanitizeVariantPayload(req.body as Record<string, unknown>, false);
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
     db.prepare(
-      `UPDATE product_variants SET color_name = ?, color_hex = ?, price_adjustment = ?, is_enabled = ? WHERE id = ?`
+      `UPDATE product_variants SET color_name = ?, color_hex = ?, price_adjustment = ?, is_enabled = ?, is_out_of_stock = ?, sort_order = ? WHERE id = ?`
     ).run(
-      String(v.colorName ?? existing.color_name),
-      String(v.colorHex ?? existing.color_hex),
-      v.priceAdjustment !== undefined ? Number(v.priceAdjustment) : Number(existing.price_adjustment),
-      v.isEnabled !== undefined ? (v.isEnabled ? 1 : 0) : Number(existing.is_enabled),
+      parsed.colorName ?? String(existing.color_name),
+      parsed.colorHex ?? String(existing.color_hex),
+      parsed.priceAdjustment !== undefined ? parsed.priceAdjustment : Number(existing.price_adjustment),
+      parsed.isEnabled !== undefined ? parsed.isEnabled : Number(existing.is_enabled),
+      parsed.isOutOfStock !== undefined ? parsed.isOutOfStock : Number(existing.is_out_of_stock ?? 0),
+      parsed.sortOrder !== undefined ? parsed.sortOrder : Number(existing.sort_order ?? 0),
       variantId
     );
-    if (Array.isArray(v.images)) {
+    if (parsed.images !== undefined) {
       db.prepare(`DELETE FROM variant_images WHERE variant_id = ?`).run(variantId);
-      (v.images as string[]).forEach((url, i) => {
-        if (url) {
-          db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
-            .run(variantId, url, i, i === 0 ? 1 : 0);
-        }
+      parsed.images.forEach((url, i) => {
+        db.prepare(`INSERT INTO variant_images (variant_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)`)
+          .run(variantId, url, i, i === 0 ? 1 : 0);
       });
     }
-    if (Array.isArray(v.inventory)) {
+    if (parsed.inventory !== undefined) {
       db.prepare(`DELETE FROM inventory WHERE variant_id = ?`).run(variantId);
-      for (const item of v.inventory as Array<Record<string, unknown>>) {
-        const cleanSize = String(item.sizeCode || '').trim();
-        if (!cleanSize) continue;
+      for (const item of parsed.inventory) {
         db.prepare(
           `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
         ).run(
           Number(existing.product_id),
           variantId,
-          cleanSize,
-          Math.max(0, Number(item.stockQty) || 0),
-          String(item.sku || `ZK-${existing.product_id}-${variantId}-${cleanSize}`)
+          item.sizeCode,
+          item.stockQty,
+          item.sku || `ZK-${existing.product_id}-${variantId}-${item.sizeCode}`
         );
       }
     }
@@ -4871,7 +5135,10 @@ export function registerApiRoutes(app: Express): void {
     res.json({ product: hydrateProduct(prod, true) });
   });
 
-  app.delete('/api/admin/variants/:variantId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.delete(
+    '/api/admin/variants/:variantId',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
     const variantId = Number(req.params.variantId);
     const existing = db.prepare(`SELECT product_id FROM product_variants WHERE id = ?`).get(variantId) as
       | { product_id: number }
@@ -4880,8 +5147,17 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Variant not found.' });
       return;
     }
+    const usedInHistory =
+      db.prepare(`SELECT id FROM order_items WHERE variant_id = ? LIMIT 1`).get(variantId) ||
+      db.prepare(`SELECT id FROM return_request_items WHERE variant_id = ? LIMIT 1`).get(variantId) ||
+      db.prepare(`SELECT id FROM exchange_records WHERE replacement_variant_id = ? LIMIT 1`).get(variantId);
+    if (usedInHistory) {
+      db.prepare(`UPDATE product_variants SET is_enabled = 0, is_out_of_stock = 1 WHERE id = ?`).run(variantId);
+      res.json({ deleted: false, archived: true });
+      return;
+    }
     db.prepare(`DELETE FROM product_variants WHERE id = ?`).run(variantId);
-    res.json({ deleted: true });
+    res.json({ deleted: true, archived: false });
   });
 
   // Categories
@@ -5537,6 +5813,311 @@ export function registerApiRoutes(app: Express): void {
       const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined;
       const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined;
       res.json(getAdminReturnsDashboard({ filter, q, refundStatus, dateFrom, dateTo }));
+    }
+  );
+
+  // Customer Care / Admin Order Lookup for recording return requests against actual orders
+  app.get(
+    '/api/admin/returns/order-lookup',
+    requirePermission(['support.review_returns', 'support.cancellations', 'support.respond_queries']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const rows = db
+        .prepare(
+          `SELECT * FROM orders
+           WHERE order_status != 'Cancelled'
+           ORDER BY id DESC
+           LIMIT 50`
+        )
+        .all() as Array<Record<string, unknown>>;
+
+      const filtered = q
+        ? rows.filter((o) =>
+            [
+              String(o.order_number || ''),
+              String(o.customer_name || ''),
+              String(o.customer_phone || ''),
+              String(o.customer_email || ''),
+            ].some((val) => val.toLowerCase().includes(q))
+          )
+        : rows.slice(0, 15);
+
+      const results = filtered.slice(0, 20).map((o) => {
+        const orderId = Number(o.id);
+        const items = db
+          .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+          .all(orderId) as Array<Record<string, unknown>>;
+
+        const enrichedItems = items.map((it) => {
+          const existingRet = db
+            .prepare(
+              `SELECT rr.return_number, rr.status
+               FROM return_request_items rri
+               JOIN return_requests rr ON rr.id = rri.return_request_id
+               WHERE rri.order_item_id = ? AND rr.status NOT IN ('Rejected', 'Return Rejected')
+               ORDER BY rr.id DESC LIMIT 1`
+            )
+            .get(Number(it.id)) as { return_number: string; status: string } | undefined;
+          return {
+            id: Number(it.id),
+            productId: Number(it.product_id),
+            productName: String(it.product_name),
+            productType: String(it.product_type),
+            colorName: String(it.color_name),
+            colorImageUrl: String(it.color_image_url),
+            sizeCode: String(it.size_code),
+            quantity: Number(it.quantity),
+            unitPrice: Number(it.unit_price),
+            activeReturnNumber: existingRet ? existingRet.return_number : null,
+            activeReturnStatus: existingRet ? existingRet.status : null,
+          };
+        });
+
+        return {
+          id: orderId,
+          orderNumber: String(o.order_number),
+          customerName: String(o.customer_name),
+          customerEmail: String(o.customer_email),
+          customerPhone: String(o.customer_phone),
+          totalAmount: Number(o.total_amount),
+          amountPaid: Number(o.amount_paid),
+          paymentStatus: String(o.payment_status),
+          orderStatus: String(o.order_status),
+          createdAt: String(o.created_at),
+          deliveredAt: o.delivered_at ? String(o.delivered_at) : null,
+          items: enrichedItems,
+        };
+      });
+
+      res.json({ orders: results });
+    }
+  );
+
+  // Customer Care / Admin creates a return request against an actual customer order
+  app.post(
+    '/api/admin/returns',
+    requirePermission(['support.review_returns', 'support.cancellations']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const body = req.body as {
+        orderNumber?: string;
+        orderId?: number;
+        orderItemId?: number;
+        reasonCode?: ReturnReasonCode;
+        returnCategory?: 'voluntary' | 'statutory';
+        customerExplanation?: string;
+        registeredPhoneNote?: string;
+      };
+
+      const orderNumber = String(body.orderNumber || '').trim();
+      const orderIdParam = Number(body.orderId || 0);
+      const order = (
+        orderIdParam > 0
+          ? db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderIdParam)
+          : orderNumber
+            ? db.prepare(`SELECT * FROM orders WHERE order_number = ?`).get(orderNumber)
+            : undefined
+      ) as Record<string, unknown> | undefined;
+
+      if (!order) {
+        res.status(404).json({ error: 'Order not found. Please select a valid order ID.' });
+        return;
+      }
+      if (String(order.order_status) === 'Cancelled') {
+        res.status(400).json({ error: 'Cannot record a return request for an already cancelled order.' });
+        return;
+      }
+
+      const orderId = Number(order.id);
+      const orderItems = db
+        .prepare(`SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC`)
+        .all(orderId) as Array<Record<string, unknown>>;
+      if (orderItems.length === 0) {
+        res.status(400).json({ error: 'No items found inside this order.' });
+        return;
+      }
+
+      const targetItem =
+        body.orderItemId && Number(body.orderItemId) > 0
+          ? orderItems.find((i) => Number(i.id) === Number(body.orderItemId))
+          : orderItems[0];
+      if (!targetItem) {
+        res.status(404).json({ error: 'Selected order item was not found inside this order.' });
+        return;
+      }
+
+      const orderItemId = Number(targetItem.id);
+      const reasonCode = (String(body.reasonCode || 'changed_mind') as ReturnReasonCode);
+      const reasonMeta = RETURN_REASON_CATALOG[reasonCode] || RETURN_REASON_CATALOG.other;
+      const customerExplanation = String(body.customerExplanation || '').trim();
+      if (customerExplanation.length < 5) {
+        res.status(400).json({ error: 'Please record the customer return reason / Customer Care notes (min 5 characters).' });
+        return;
+      }
+
+      const duplicate = db
+        .prepare(
+          `SELECT rr.return_number
+           FROM return_request_items rri
+           JOIN return_requests rr ON rr.id = rri.return_request_id
+           WHERE rri.order_item_id = ? AND rr.status NOT IN ('Rejected', 'Return Rejected')
+           LIMIT 1`
+        )
+        .get(orderItemId) as { return_number: string } | undefined;
+      if (duplicate) {
+        res.status(409).json({
+          error: `An active return request (${duplicate.return_number}) already exists for this order item.`,
+        });
+        return;
+      }
+
+      const isStatutory =
+        body.returnCategory === 'statutory' ||
+        (body.returnCategory !== 'voluntary' && reasonMeta.isStatutory);
+
+      const deliveredSnapshot = String(order.delivered_at || order.created_at);
+      const deliveredMs = Date.parse(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(deliveredSnapshot)
+          ? deliveredSnapshot.replace(' ', 'T') + 'Z'
+          : deliveredSnapshot
+      );
+      const returnDeadlineIso = Number.isFinite(deliveredMs)
+        ? new Date(deliveredMs + THREE_DAYS_MS).toISOString()
+        : new Date(Date.now() + THREE_DAYS_MS).toISOString();
+
+      const productType = targetItem.product_type as ProductType;
+      const isCustomStitching = productType === 'custom_stitching';
+      const returnNumber = generateReturnNumber();
+
+      // Calculate initial refund & voluntary vs statutory deduction (₹50 voluntary only, ₹0 statutory)
+      const refundBreakdown = calculateReturnRefundBreakdown({
+        orderId,
+        orderItemId,
+        reasonCode,
+        isStatutoryOverride: isStatutory,
+      });
+
+      const createdByRole = req.user!.role === 'admin' ? 'admin' : 'support';
+      let createdReturnId = 0;
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const reqInsert = db
+          .prepare(
+            `INSERT INTO return_requests (
+              return_number, order_id, user_id, request_type, reason_code, reason_label,
+              customer_explanation, is_statutory_exception, is_custom_stitching,
+              delivered_at_snapshot, return_deadline_at, status, customer_comment,
+              created_by_role, created_by_email
+            ) VALUES (?, ?, ?, 'return', ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?, ?, ?)`
+          )
+          .run(
+            returnNumber,
+            orderId,
+            Number(order.user_id),
+            reasonCode,
+            reasonMeta.label,
+            customerExplanation,
+            isStatutory ? 1 : 0,
+            isCustomStitching ? 1 : 0,
+            deliveredSnapshot,
+            returnDeadlineIso,
+            'Return request logged by ZENZE Customer Care and queued for Admin review.',
+            createdByRole,
+            req.user!.email
+          );
+        createdReturnId = Number(reqInsert.lastInsertRowid);
+
+        const qty = Number(targetItem.quantity);
+        const unitPrice = Number(targetItem.unit_price);
+        db.prepare(
+          `INSERT INTO return_request_items (
+            return_request_id, order_item_id, product_id, variant_id, product_name,
+            product_type, color_name, color_image_url, size_code, quantity,
+            purchase_unit_price, purchase_line_total
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          createdReturnId,
+          orderItemId,
+          Number(targetItem.product_id),
+          Number(targetItem.variant_id),
+          String(targetItem.product_name),
+          productType,
+          String(targetItem.color_name),
+          String(targetItem.color_image_url),
+          String(targetItem.size_code),
+          qty,
+          unitPrice,
+          unitPrice * qty
+        );
+
+        if (refundBreakdown) {
+          db.prepare(
+            `INSERT INTO refund_calculations (
+              return_request_id, order_id, order_item_id, product_id,
+              customer_paid_amount, product_selling_price, return_pickup_charge,
+              other_disclosed_deductions, applicable_deductions, deduction_disclosed,
+              deduction_reason, final_refund_amount, calculation_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            createdReturnId,
+            orderId,
+            orderItemId,
+            Number(targetItem.product_id),
+            refundBreakdown.customerPaidAmount,
+            refundBreakdown.productSellingPrice,
+            refundBreakdown.returnPickupCharge,
+            refundBreakdown.otherDisclosedDeductions,
+            refundBreakdown.applicableDeductions,
+            refundBreakdown.deductionDisclosed ? 1 : 0,
+            refundBreakdown.deductionReason,
+            refundBreakdown.finalRefundAmount,
+            JSON.stringify(refundBreakdown)
+          );
+        }
+
+        db.prepare(`INSERT INTO return_pickups (return_request_id, pickup_status) VALUES (?, 'not_scheduled')`).run(
+          createdReturnId
+        );
+
+        const phoneNote = body.registeredPhoneNote
+          ? ` Verified registered phone: ${String(body.registeredPhoneNote).trim()}.`
+          : ` Registered customer phone: ${String(order.customer_phone || '')}.`;
+        const histNote = `Return request recorded via Customer Care for Order ${String(order.order_number)} (${reasonMeta.label} · ${isStatutory ? 'Statutory/Defective Review — ₹0 deduction' : 'Voluntary Return Review'}).${phoneNote}`;
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, 'Return Requested', ?, 0, 'admin', ?)`
+        ).run(createdReturnId, histNote, req.user!.email);
+
+        recordCustomerReturnNotification({
+          orderId,
+          userId: Number(order.user_id),
+          customerPhone: String(order.customer_phone || ''),
+          returnNumber,
+          status: 'Return Requested',
+          message: `Customer Care recorded your return request (${returnNumber}) for ${String(targetItem.product_name)}.`,
+        });
+
+        logBusinessAudit({
+          entityType: 'return_request',
+          entityId: returnNumber,
+          action: 'customer_care_create',
+          summary: histNote,
+          after: { orderNumber: String(order.order_number), reasonCode, isStatutory },
+          actorEmail: req.user!.email,
+        });
+
+        db.exec('COMMIT;');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+
+      const createdRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(createdReturnId) as Record<string, unknown>;
+      res.status(201).json({ request: hydrateReturnRequest(createdRow, true) });
     }
   );
 
@@ -6297,9 +6878,13 @@ export function registerApiRoutes(app: Express): void {
       | Record<string, unknown>
       | undefined;
 
-    if (existingRefund?.status === 'completed' || String(rr.status) === 'Refund Completed') {
+    if (
+      existingRefund?.status === 'completed' ||
+      String(rr.status) === 'Refund Completed' ||
+      String(rr.status) === 'Refunded'
+    ) {
       res.status(400).json({
-        error: 'Refund is already marked Refund Completed for this return request. Duplicate refunds are blocked.',
+        error: 'Refund is already marked Refunded / Completed for this return request. Duplicate refunds are blocked.',
       });
       return;
     }
@@ -6585,6 +7170,416 @@ export function registerApiRoutes(app: Express): void {
     const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
     res.json({ request: hydrateReturnRequest(updatedRow, true) });
   });
+
+  // Streamlined Return Workflow, Item Condition, Deduction & Refund Status Endpoint
+  app.post(
+    '/api/admin/returns/:id/workflow',
+    requirePermission(['support.review_returns', 'parcels.return_pickups', 'payments.authorize_refund']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const returnId = Number(req.params.id);
+      const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!rr) {
+        res.status(404).json({ error: 'Return request not found.' });
+        return;
+      }
+
+      const body = req.body as {
+        nextStatus?: string;
+        itemCondition?: string;
+        conditionNotes?: string;
+        returnClassification?: 'voluntary' | 'statutory';
+        applicableDeduction?: number;
+        deductionReason?: string;
+        rejectionReason?: string;
+        customerComment?: string;
+        refundMode?: 'original_payment_method' | 'manual_confirmation' | 'razorpay_manual' | 'bank_transfer' | 'upi_refund';
+        transactionReference?: string;
+        notes?: string;
+      };
+
+      const allowedWorkflowStatuses = new Set([
+        'Return Requested',
+        'Approved',
+        'Return In Transit',
+        'Received',
+        'Verified',
+        'Refund Processing',
+        'Refunded',
+        'Rejected',
+      ]);
+
+      const nextStatus =
+        body.nextStatus && allowedWorkflowStatuses.has(String(body.nextStatus).trim())
+          ? String(body.nextStatus).trim()
+          : String(rr.status);
+
+      const isAlreadyRefunded =
+        String(rr.status) === 'Refunded' || String(rr.status) === 'Refund Completed';
+      const existingRefund = db
+        .prepare(`SELECT * FROM refund_records WHERE return_request_id = ?`)
+        .get(returnId) as Record<string, unknown> | undefined;
+      if ((nextStatus === 'Refunded' || nextStatus === 'Refund Processing') && (isAlreadyRefunded || existingRefund?.status === 'completed')) {
+        res.status(400).json({ error: 'Refund has already been completed for this return request.' });
+        return;
+      }
+
+      // Check refund authorization permission when transitioning to Refund Processing / Refunded
+      if (['Refund Processing', 'Refunded'].includes(nextStatus)) {
+        const canAuthRefund =
+          req.user!.role === 'admin' || Boolean(req.user!.permissions?.includes('payments.authorize_refund'));
+        if (!canAuthRefund) {
+          res.status(403).json({ error: 'Refund authorization requires Admin or Payment Authorization permission.' });
+          return;
+        }
+      }
+
+      const rejectionReason = String(body.rejectionReason ?? rr.rejection_reason ?? '').trim();
+      if (nextStatus === 'Rejected' && rejectionReason.length < 5) {
+        res.status(400).json({ error: 'A clear rejection reason (minimum 5 characters) is mandatory when rejecting a return.' });
+        return;
+      }
+
+      const orderId = Number(rr.order_id);
+      const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+      if (!order) {
+        res.status(404).json({ error: 'Linked order not found.' });
+        return;
+      }
+
+      const item = db
+        .prepare(`SELECT * FROM return_request_items WHERE return_request_id = ? LIMIT 1`)
+        .get(returnId) as Record<string, unknown> | undefined;
+      if (!item) {
+        res.status(404).json({ error: 'Return request item not found.' });
+        return;
+      }
+
+      const itemCondition = String(body.itemCondition ?? rr.item_condition ?? '').trim();
+      const conditionNotes = String(body.conditionNotes ?? rr.condition_notes ?? '').trim();
+      const customerComment = String(body.customerComment ?? '').trim();
+      const isStatutory =
+        body.returnClassification === 'statutory'
+          ? true
+          : body.returnClassification === 'voluntary'
+            ? false
+            : Boolean(rr.is_statutory_exception);
+
+      // Verify item condition is recorded before marking Verified / Refunded if provided or previously stored
+      if (['Verified', 'Refunded'].includes(nextStatus) && !itemCondition && !String(rr.item_condition || '').trim()) {
+        res.status(400).json({
+          error: 'Please record the returned item condition before marking Verified or Refunded.',
+        });
+        return;
+      }
+
+      // Statutory/legal refund cases NEVER deduct ₹50 handling fee
+      const rawDeduction = body.applicableDeduction;
+      const effectiveDeductionOverride = isStatutory
+        ? 0
+        : rawDeduction !== undefined && rawDeduction !== null && Number.isFinite(Number(rawDeduction))
+          ? Math.max(0, Number(rawDeduction))
+          : undefined;
+
+      const updatedBreakdown = calculateReturnRefundBreakdown({
+        orderId,
+        orderItemId: Number(item.order_item_id),
+        reasonCode: String(rr.reason_code || ''),
+        isStatutoryOverride: isStatutory,
+        deductionOverride: effectiveDeductionOverride,
+        deductionReasonOverride: body.deductionReason,
+      });
+
+      const finalRefundAmount = updatedBreakdown ? updatedBreakdown.finalRefundAmount : 0;
+      const amountPaid = Number(order.amount_paid || 0);
+
+      if (['Refund Processing', 'Refunded'].includes(nextStatus) && (amountPaid <= 0 || finalRefundAmount <= 0)) {
+        res.status(400).json({ error: 'Final refund amount must be greater than ₹0 for an order with verified payment.' });
+        return;
+      }
+
+      const txRef = String(
+        body.transactionReference !== undefined ? body.transactionReference : existingRefund?.transaction_reference || ''
+      ).trim();
+      if (nextStatus === 'Refunded' && txRef.length < 4) {
+        res.status(400).json({ error: 'Please provide a valid Refund / UTR Reference ID (min 4 characters) before marking Refunded.' });
+        return;
+      }
+
+      const allowedModes = [
+        'original_payment_method',
+        'manual_confirmation',
+        'razorpay_manual',
+        'bank_transfer',
+        'upi_refund',
+      ];
+      const refundMode =
+        body.refundMode && allowedModes.includes(body.refundMode)
+          ? body.refundMode
+          : existingRefund
+            ? String(existingRefund.refund_mode)
+            : 'original_payment_method';
+
+      const notes = String(body.notes || '').trim();
+      const conditionUpdatedNow = body.itemCondition !== undefined || body.conditionNotes !== undefined;
+      const markInspectionPassed =
+        nextStatus === 'Verified' ||
+        nextStatus === 'Refund Processing' ||
+        nextStatus === 'Refunded' ||
+        (Boolean(itemCondition) && String(rr.inspection_status) === 'pending' && nextStatus !== 'Rejected');
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(
+          `UPDATE return_requests
+           SET status = ?,
+               is_statutory_exception = ?,
+               item_condition = ?,
+               condition_notes = ?,
+               condition_recorded_at = CASE WHEN ? = 1 AND ? != '' THEN COALESCE(condition_recorded_at, datetime('now')) ELSE condition_recorded_at END,
+               inspection_status = CASE WHEN ? = 'Rejected' THEN 'failed' WHEN ? = 1 THEN 'passed' ELSE inspection_status END,
+               inspection_notes = CASE WHEN ? != '' THEN ? ELSE inspection_notes END,
+               refund_approved = CASE WHEN ? IN ('Approved', 'Verified', 'Refund Processing', 'Refunded') THEN 1 WHEN ? = 'Rejected' THEN 0 ELSE refund_approved END,
+               rejection_reason = CASE WHEN ? = 'Rejected' THEN ? ELSE rejection_reason END,
+               refund_rejection_reason = CASE WHEN ? = 'Rejected' THEN ? ELSE refund_rejection_reason END,
+               customer_comment = CASE WHEN ? != '' THEN ? ELSE customer_comment END,
+               approved_at = CASE WHEN ? = 'Approved' THEN COALESCE(approved_at, datetime('now')) ELSE approved_at END,
+               in_transit_at = CASE WHEN ? = 'Return In Transit' THEN COALESCE(in_transit_at, datetime('now')) ELSE in_transit_at END,
+               received_at = CASE WHEN ? = 'Received' THEN COALESCE(received_at, datetime('now')) ELSE received_at END,
+               verified_at = CASE WHEN ? = 'Verified' THEN COALESCE(verified_at, datetime('now')) ELSE verified_at END,
+               refunded_at = CASE WHEN ? = 'Refunded' THEN COALESCE(refunded_at, datetime('now')) ELSE refunded_at END,
+               rejected_at = CASE WHEN ? = 'Rejected' THEN COALESCE(rejected_at, datetime('now')) ELSE rejected_at END,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          nextStatus,
+          isStatutory ? 1 : 0,
+          itemCondition,
+          conditionNotes,
+          conditionUpdatedNow ? 1 : 0,
+          itemCondition,
+          nextStatus,
+          markInspectionPassed ? 1 : 0,
+          conditionNotes || itemCondition,
+          itemCondition ? `${itemCondition}${conditionNotes ? ` — ${conditionNotes}` : ''}` : conditionNotes,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          rejectionReason,
+          nextStatus,
+          rejectionReason,
+          customerComment,
+          customerComment,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          returnId
+        );
+
+        if (updatedBreakdown) {
+          db.prepare(
+            `INSERT INTO refund_calculations (
+              return_request_id, order_id, order_item_id, product_id,
+              customer_paid_amount, product_selling_price, return_pickup_charge,
+              other_disclosed_deductions, applicable_deductions, deduction_disclosed,
+              deduction_reason, final_refund_amount, calculation_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(return_request_id) DO UPDATE SET
+              customer_paid_amount = excluded.customer_paid_amount,
+              return_pickup_charge = excluded.return_pickup_charge,
+              other_disclosed_deductions = excluded.other_disclosed_deductions,
+              applicable_deductions = excluded.applicable_deductions,
+              deduction_disclosed = excluded.deduction_disclosed,
+              deduction_reason = excluded.deduction_reason,
+              final_refund_amount = excluded.final_refund_amount,
+              calculation_json = excluded.calculation_json,
+              updated_at = datetime('now')`
+          ).run(
+            returnId,
+            orderId,
+            Number(item.order_item_id),
+            Number(item.product_id),
+            updatedBreakdown.customerPaidAmount,
+            updatedBreakdown.productSellingPrice,
+            updatedBreakdown.returnPickupCharge,
+            updatedBreakdown.otherDisclosedDeductions,
+            updatedBreakdown.applicableDeductions,
+            updatedBreakdown.deductionDisclosed ? 1 : 0,
+            updatedBreakdown.deductionReason,
+            updatedBreakdown.finalRefundAmount,
+            JSON.stringify(updatedBreakdown)
+          );
+        }
+
+        if (['Return In Transit', 'Received'].includes(nextStatus)) {
+          const pStatus = nextStatus === 'Received' ? 'received' : 'in_transit';
+          db.prepare(
+            `INSERT INTO return_pickups (
+              return_request_id, pickup_status, received_at, updated_by, updated_at
+            ) VALUES (?, ?, CASE WHEN ? = 'received' THEN datetime('now') ELSE NULL END, ?, datetime('now'))
+            ON CONFLICT(return_request_id) DO UPDATE SET
+              pickup_status = excluded.pickup_status,
+              received_at = CASE WHEN excluded.pickup_status = 'received' THEN COALESCE(return_pickups.received_at, datetime('now')) ELSE return_pickups.received_at END,
+              updated_by = excluded.updated_by,
+              updated_at = datetime('now')`
+          ).run(returnId, pStatus, pStatus, req.user!.email);
+        }
+
+        if (['Refund Processing', 'Refunded', 'Rejected'].includes(nextStatus) || existingRefund) {
+          const nextRecStatus =
+            nextStatus === 'Refunded'
+              ? 'completed'
+              : nextStatus === 'Refund Processing'
+                ? 'processing'
+                : nextStatus === 'Rejected'
+                  ? 'rejected'
+                  : String(existingRefund?.status || 'pending');
+
+          const latestPayment = db
+            .prepare(`SELECT id FROM payments WHERE order_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1`)
+            .get(orderId) as { id: number } | undefined;
+
+          let legacyRefundId = existingRefund?.refund_id ? Number(existingRefund.refund_id) : null;
+          if (!legacyRefundId && ['Refund Processing', 'Refunded'].includes(nextStatus)) {
+            const legacyIns = db
+              .prepare(
+                `INSERT INTO refunds (order_id, payment_id, amount, reason, status, processed_by_admin)
+                 VALUES (?, ?, ?, ?, ?, ?)`
+              )
+              .run(
+                orderId,
+                latestPayment ? Number(latestPayment.id) : null,
+                finalRefundAmount,
+                `${String(rr.return_number)}: ${String(rr.reason_label)}`,
+                nextRecStatus,
+                req.user!.email
+              );
+            legacyRefundId = Number(legacyIns.lastInsertRowid);
+          } else if (legacyRefundId) {
+            db.prepare(
+              `UPDATE refunds SET amount = ?, status = ?, processed_by_admin = ?, updated_at = datetime('now') WHERE id = ?`
+            ).run(finalRefundAmount, nextRecStatus, req.user!.email, legacyRefundId);
+          }
+
+          if (['Refund Processing', 'Refunded', 'Rejected'].includes(nextStatus) || existingRefund) {
+            db.prepare(
+              `INSERT INTO refund_records (
+                return_request_id, order_id, payment_id, refund_id, amount, refund_mode, status,
+                transaction_reference, initiated_at, completed_at, processed_by_admin, notes, updated_at
+              ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                CASE WHEN ? IN ('processing', 'completed') THEN datetime('now') ELSE NULL END,
+                CASE WHEN ? = 'completed' THEN datetime('now') ELSE NULL END,
+                ?, ?, datetime('now')
+              )
+              ON CONFLICT(return_request_id) DO UPDATE SET
+                amount = CASE WHEN excluded.status = 'rejected' THEN 0 ELSE excluded.amount END,
+                refund_mode = excluded.refund_mode,
+                status = excluded.status,
+                transaction_reference = CASE WHEN excluded.transaction_reference != '' THEN excluded.transaction_reference ELSE refund_records.transaction_reference END,
+                initiated_at = CASE WHEN excluded.status IN ('processing', 'completed') THEN COALESCE(refund_records.initiated_at, datetime('now')) ELSE refund_records.initiated_at END,
+                completed_at = CASE WHEN excluded.status = 'completed' THEN COALESCE(refund_records.completed_at, datetime('now')) ELSE refund_records.completed_at END,
+                processed_by_admin = excluded.processed_by_admin,
+                notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE refund_records.notes END,
+                updated_at = datetime('now')`
+            ).run(
+              returnId,
+              orderId,
+              latestPayment ? Number(latestPayment.id) : null,
+              legacyRefundId,
+              nextRecStatus === 'rejected' ? 0 : finalRefundAmount,
+              refundMode,
+              nextRecStatus,
+              txRef,
+              nextRecStatus,
+              nextRecStatus,
+              req.user!.email,
+              notes
+            );
+          }
+
+          if (nextStatus === 'Refunded' && amountPaid > 0) {
+            const sumRow = db
+              .prepare(`SELECT COALESCE(SUM(amount), 0) AS total_refunded FROM refund_records WHERE order_id = ? AND status = 'completed'`)
+              .get(orderId) as { total_refunded: number };
+            const nextOrderPaymentStatus = Number(sumRow.total_refunded) >= amountPaid ? 'refunded' : 'partially_refunded';
+            db.prepare(`UPDATE orders SET payment_status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+              nextOrderPaymentStatus,
+              orderId
+            );
+          }
+        }
+
+        const noteParts: string[] = [];
+        if (nextStatus !== String(rr.status)) {
+          noteParts.push(`Status updated to ${nextStatus}.`);
+        }
+        if (itemCondition) {
+          noteParts.push(`Item condition: ${itemCondition}${conditionNotes ? ` (${conditionNotes})` : ''}.`);
+        }
+        if (updatedBreakdown && nextStatus !== 'Rejected') {
+          noteParts.push(
+            `Refund calculation: Paid ₹${updatedBreakdown.customerPaidAmount} − Deduction ₹${updatedBreakdown.applicableDeductions} = Final Refund ₹${updatedBreakdown.finalRefundAmount}.`
+          );
+        }
+        if (nextStatus === 'Rejected') {
+          noteParts.push(`Rejection reason: ${rejectionReason}.`);
+        }
+        if (txRef && ['Refund Processing', 'Refunded'].includes(nextStatus)) {
+          noteParts.push(`Ref/UTR: ${txRef}.`);
+        }
+        if (notes) {
+          noteParts.push(notes);
+        }
+        const historyMsg = noteParts.join(' ') || `Return record updated by Admin.`;
+
+        db.prepare(
+          `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+           VALUES (?, ?, ?, 0, 'admin', ?)`
+        ).run(returnId, nextStatus, historyMsg, req.user!.email);
+
+        recordCustomerReturnNotification({
+          orderId,
+          userId: Number(rr.user_id),
+          customerPhone: String(order.customer_phone || ''),
+          returnNumber: String(rr.return_number),
+          status: nextStatus,
+          message: historyMsg,
+        });
+
+        logBusinessAudit({
+          entityType: 'return_request',
+          entityId: String(rr.return_number),
+          action: `workflow_${nextStatus.toLowerCase().replace(/\s+/g, '_')}`,
+          summary: historyMsg,
+          after: {
+            status: nextStatus,
+            itemCondition,
+            isStatutory,
+            applicableDeductions: updatedBreakdown?.applicableDeductions ?? 0,
+            finalRefundAmount,
+          },
+          actorEmail: req.user!.email,
+        });
+
+        db.exec('COMMIT;');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+
+      const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+      res.json({ request: hydrateReturnRequest(updatedRow, true) });
+    }
+  );
 
   app.post('/api/admin/returns/:id/exchange', requirePermission(['support.review_returns', 'parcels.return_pickups']), async (req: AuthenticatedRequest, res: Response) => {
     const returnId = Number(req.params.id);

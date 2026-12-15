@@ -7,6 +7,7 @@ import {
   type OrderStatusHistoryItem,
   type ReturnPolicyConfig,
 } from '../../shared/types';
+import { SmartImage } from '../../components/SmartImage';
 import { AdminReturnManagement } from './AdminReturnManagement';
 
 interface Props {
@@ -19,6 +20,8 @@ interface SimpleOrderItem {
   product_name: string;
   size_code: string;
   color_name: string;
+  color_hex?: string;
+  color_image_url?: string;
   quantity: number;
   unit_price: number;
   pricing_mode?: string;
@@ -172,7 +175,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
               : 'bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]'
           }`}
         >
-          Return Deduction Policy (-₹{policy?.normalOrderDeductionAmount ?? 60})
+          Return Deduction Policy (-₹{policy?.normalOrderDeductionAmount ?? 50})
         </button>
       </div>
 
@@ -204,11 +207,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   setPolicy({ ...policy, normalOrderDeductionEnabled: e.target.checked })
                 }
               />
-              <span>Enable fixed handling deduction on non-defective Normal Price returns</span>
+              <span>Enable ₹50 handling deduction on eligible voluntary returns (where legally permitted)</span>
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[#6B6862] mb-1">Normal Return Deduction Amount (₹)</label>
+                <label className="block text-[#6B6862] mb-1">Voluntary Return Handling Deduction (₹)</label>
                 <input
                   type="number"
                   min={0}
@@ -297,11 +300,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
         </div>
       ) : (
         <div className="space-y-3">
-          {orders.map((ord) => {
-            const itemsLine = ord.items
-              .map((i) => `${i.product_name} (${i.size_code} × ${i.quantity})`)
-              .join(', ');
-            return (
+          {orders.map((ord) => (
               <div
                 key={ord.id}
                 className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-3"
@@ -331,7 +330,46 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                     <div className="text-xs text-[#4B4843] dark:text-[#C5C1B9]">
                       <strong>{ord.customer_name}</strong> · {ord.customer_phone} · {ord.customer_email}
                     </div>
-                    <div className="text-xs text-[#6B6862]">{itemsLine}</div>
+                    <div className="flex flex-wrap gap-2 pt-1.5">
+                      {ord.items.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs"
+                        >
+                          {item.color_image_url && (
+                            <div className="w-8 h-10 rounded overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
+                              <SmartImage
+                                src={item.color_image_url}
+                                alt={`${item.product_name} (${item.color_name})`}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          )}
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-[#141413] dark:text-[#F5F3EE] truncate max-w-[220px]">
+                              {item.product_name}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                              {item.color_hex && (
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                  style={{ backgroundColor: item.color_hex }}
+                                />
+                              )}
+                              <span>
+                                {item.color_name}
+                                {item.color_hex ? ` (${item.color_hex})` : ''}
+                              </span>
+                              <span>· Size {item.size_code}</span>
+                              <span>· Qty {item.quantity}</span>
+                              <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                                · {formatINR(item.unit_price * item.quantity)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="text-right">
@@ -456,8 +494,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   </div>
                 </div>
               </div>
-            );
-          })}
+          ))}
         </div>
       )}
     </div>

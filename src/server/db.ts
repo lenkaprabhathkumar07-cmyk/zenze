@@ -131,6 +131,7 @@ export function initDatabase(): void {
       color_hex TEXT NOT NULL DEFAULT '#141413',
       price_adjustment REAL NOT NULL DEFAULT 0,
       is_enabled INTEGER NOT NULL DEFAULT 1,
+      is_out_of_stock INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0
     );
 
@@ -254,6 +255,7 @@ export function initDatabase(): void {
       product_name TEXT NOT NULL,
       product_type TEXT NOT NULL CHECK (product_type IN ('ready_to_ship', 'custom_stitching')),
       color_name TEXT NOT NULL,
+      color_hex TEXT NOT NULL DEFAULT '',
       color_image_url TEXT NOT NULL,
       size_code TEXT NOT NULL,
       fabric_selected TEXT NOT NULL DEFAULT '',
@@ -489,10 +491,14 @@ export function initDatabase(): void {
         'Pickup Assigned',
         'Pickup Scheduled',
         'Driver On The Way',
+        'Return In Transit',
         'Dress Collected',
+        'Received',
         'Received at Inspection Location',
+        'Verified',
         'Quality Inspection',
         'Refund Processing',
+        'Refunded',
         'Refund Completed',
         'Return Rejected',
         'Request Submitted',
@@ -511,6 +517,17 @@ export function initDatabase(): void {
       rejection_reason TEXT NOT NULL DEFAULT '',
       inspection_status TEXT NOT NULL CHECK (inspection_status IN ('pending', 'passed', 'failed')) DEFAULT 'pending',
       inspection_notes TEXT NOT NULL DEFAULT '',
+      item_condition TEXT NOT NULL DEFAULT '',
+      condition_notes TEXT NOT NULL DEFAULT '',
+      condition_recorded_at TEXT,
+      created_by_role TEXT NOT NULL DEFAULT 'customer',
+      created_by_email TEXT NOT NULL DEFAULT '',
+      approved_at TEXT,
+      in_transit_at TEXT,
+      received_at TEXT,
+      verified_at TEXT,
+      refunded_at TEXT,
+      rejected_at TEXT,
       refund_approved INTEGER NOT NULL DEFAULT 0,
       pickup_deadline_at TEXT,
       pickup_confirmed_at TEXT,
@@ -519,6 +536,10 @@ export function initDatabase(): void {
       assigned_staff_code TEXT NOT NULL DEFAULT '',
       assigned_staff_name TEXT NOT NULL DEFAULT '',
       refund_rejection_reason TEXT NOT NULL DEFAULT '',
+      escalated_to_admin INTEGER NOT NULL DEFAULT 0,
+      escalation_note TEXT NOT NULL DEFAULT '',
+      escalated_by TEXT NOT NULL DEFAULT '',
+      escalated_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -1829,20 +1850,156 @@ function runSchemaMigrations(): void {
     db.exec(`ALTER TABLE products ADD COLUMN approved_at TEXT;`);
   }
 
-  // 16. Return escalation columns for Customer Support Manager -> Main Admin
+  // 16. Return escalation columns for Customer Support Manager -> Main Admin + condition & workflow timestamps + status CHECK expansion
+  const rrSchemaPolicy = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'return_requests'`)
+    .get() as { sql?: string } | undefined;
   const rrCols2 = db.prepare(`PRAGMA table_info(return_requests)`).all() as Array<{ name: string }>;
   const rrColNames2 = new Set(rrCols2.map((c) => c.name));
-  if (!rrColNames2.has('escalated_to_admin')) {
-    db.exec(`ALTER TABLE return_requests ADD COLUMN escalated_to_admin INTEGER NOT NULL DEFAULT 0;`);
+  if (
+    rrSchemaPolicy?.sql &&
+    (!rrSchemaPolicy.sql.includes("'Return In Transit'") ||
+      !rrSchemaPolicy.sql.includes("'Verified'") ||
+      !rrSchemaPolicy.sql.includes("'Refunded'") ||
+      !rrSchemaPolicy.sql.includes("'Received'"))
+  ) {
+    const colOrDefault2 = (name: string, def: string) => (rrColNames2.has(name) ? name : def);
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN;
+        CREATE TABLE return_requests_policy_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          return_number TEXT NOT NULL UNIQUE,
+          order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          request_type TEXT NOT NULL CHECK (request_type IN ('return', 'exchange')),
+          reason_code TEXT NOT NULL,
+          reason_label TEXT NOT NULL,
+          customer_explanation TEXT NOT NULL,
+          is_statutory_exception INTEGER NOT NULL DEFAULT 0,
+          is_custom_stitching INTEGER NOT NULL DEFAULT 0,
+          delivered_at_snapshot TEXT NOT NULL,
+          return_deadline_at TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN (
+            'Return Requested', 'Admin Review', 'Return Approved', 'Pickup Assigned',
+            'Pickup Scheduled', 'Driver On The Way', 'Return In Transit', 'Dress Collected',
+            'Received', 'Received at Inspection Location', 'Verified', 'Quality Inspection',
+            'Refund Processing', 'Refunded', 'Refund Completed', 'Return Rejected',
+            'Request Submitted', 'Under Review', 'Approved', 'Rejected',
+            'Product Picked Up', 'Product Received', 'Quality Check',
+            'Exchange Processing', 'Exchange Shipped', 'Exchange Delivered'
+          )) DEFAULT 'Return Requested',
+          customer_comment TEXT NOT NULL DEFAULT '',
+          admin_notes TEXT NOT NULL DEFAULT '',
+          rejection_reason TEXT NOT NULL DEFAULT '',
+          inspection_status TEXT NOT NULL CHECK (inspection_status IN ('pending', 'passed', 'failed')) DEFAULT 'pending',
+          inspection_notes TEXT NOT NULL DEFAULT '',
+          item_condition TEXT NOT NULL DEFAULT '',
+          condition_notes TEXT NOT NULL DEFAULT '',
+          condition_recorded_at TEXT,
+          created_by_role TEXT NOT NULL DEFAULT 'customer',
+          created_by_email TEXT NOT NULL DEFAULT '',
+          approved_at TEXT,
+          in_transit_at TEXT,
+          received_at TEXT,
+          verified_at TEXT,
+          refunded_at TEXT,
+          rejected_at TEXT,
+          refund_approved INTEGER NOT NULL DEFAULT 0,
+          pickup_deadline_at TEXT,
+          pickup_confirmed_at TEXT,
+          refund_deadline_at TEXT,
+          assigned_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
+          assigned_staff_code TEXT NOT NULL DEFAULT '',
+          assigned_staff_name TEXT NOT NULL DEFAULT '',
+          refund_rejection_reason TEXT NOT NULL DEFAULT '',
+          escalated_to_admin INTEGER NOT NULL DEFAULT 0,
+          escalation_note TEXT NOT NULL DEFAULT '',
+          escalated_by TEXT NOT NULL DEFAULT '',
+          escalated_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO return_requests_policy_migrated (
+          id, return_number, order_id, user_id, request_type, reason_code, reason_label,
+          customer_explanation, is_statutory_exception, is_custom_stitching,
+          delivered_at_snapshot, return_deadline_at, status, customer_comment, admin_notes,
+          rejection_reason, inspection_status, inspection_notes,
+          item_condition, condition_notes, condition_recorded_at,
+          created_by_role, created_by_email,
+          approved_at, in_transit_at, received_at, verified_at, refunded_at, rejected_at,
+          refund_approved, pickup_deadline_at, pickup_confirmed_at, refund_deadline_at,
+          assigned_staff_id, assigned_staff_code, assigned_staff_name, refund_rejection_reason,
+          escalated_to_admin, escalation_note, escalated_by, escalated_at,
+          created_at, updated_at
+        )
+        SELECT
+          id, return_number, order_id, user_id, request_type, reason_code, reason_label,
+          customer_explanation, is_statutory_exception, is_custom_stitching,
+          delivered_at_snapshot, return_deadline_at, status, customer_comment, admin_notes,
+          rejection_reason, inspection_status, inspection_notes,
+          ${colOrDefault2('item_condition', "''")},
+          ${colOrDefault2('condition_notes', "''")},
+          ${colOrDefault2('condition_recorded_at', 'NULL')},
+          ${colOrDefault2('created_by_role', "'customer'")},
+          ${colOrDefault2('created_by_email', "''")},
+          ${colOrDefault2('approved_at', 'NULL')},
+          ${colOrDefault2('in_transit_at', 'NULL')},
+          ${colOrDefault2('received_at', 'NULL')},
+          ${colOrDefault2('verified_at', 'NULL')},
+          ${colOrDefault2('refunded_at', 'NULL')},
+          ${colOrDefault2('rejected_at', 'NULL')},
+          refund_approved,
+          ${colOrDefault2('pickup_deadline_at', 'NULL')},
+          ${colOrDefault2('pickup_confirmed_at', 'NULL')},
+          ${colOrDefault2('refund_deadline_at', 'NULL')},
+          ${colOrDefault2('assigned_staff_id', 'NULL')},
+          ${colOrDefault2('assigned_staff_code', "''")},
+          ${colOrDefault2('assigned_staff_name', "''")},
+          ${colOrDefault2('refund_rejection_reason', "''")},
+          ${colOrDefault2('escalated_to_admin', '0')},
+          ${colOrDefault2('escalation_note', "''")},
+          ${colOrDefault2('escalated_by', "''")},
+          ${colOrDefault2('escalated_at', 'NULL')},
+          created_at, updated_at
+        FROM return_requests;
+        DROP TABLE return_requests;
+        ALTER TABLE return_requests_policy_migrated RENAME TO return_requests;
+        CREATE INDEX IF NOT EXISTS idx_return_requests_order ON return_requests(order_id);
+        CREATE INDEX IF NOT EXISTS idx_return_requests_user ON return_requests(user_id);
+        COMMIT;
+      `);
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
   }
-  if (!rrColNames2.has('escalation_note')) {
-    db.exec(`ALTER TABLE return_requests ADD COLUMN escalation_note TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!rrColNames2.has('escalated_by')) {
-    db.exec(`ALTER TABLE return_requests ADD COLUMN escalated_by TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!rrColNames2.has('escalated_at')) {
-    db.exec(`ALTER TABLE return_requests ADD COLUMN escalated_at TEXT;`);
+  const rrCols3 = db.prepare(`PRAGMA table_info(return_requests)`).all() as Array<{ name: string }>;
+  const rrColNames3 = new Set(rrCols3.map((c) => c.name));
+  const missingRrCols: Array<[string, string]> = [
+    ['escalated_to_admin', 'INTEGER NOT NULL DEFAULT 0'],
+    ['escalation_note', "TEXT NOT NULL DEFAULT ''"],
+    ['escalated_by', "TEXT NOT NULL DEFAULT ''"],
+    ['escalated_at', 'TEXT'],
+    ['item_condition', "TEXT NOT NULL DEFAULT ''"],
+    ['condition_notes', "TEXT NOT NULL DEFAULT ''"],
+    ['condition_recorded_at', 'TEXT'],
+    ['created_by_role', "TEXT NOT NULL DEFAULT 'customer'"],
+    ['created_by_email', "TEXT NOT NULL DEFAULT ''"],
+    ['approved_at', 'TEXT'],
+    ['in_transit_at', 'TEXT'],
+    ['received_at', 'TEXT'],
+    ['verified_at', 'TEXT'],
+    ['refunded_at', 'TEXT'],
+    ['rejected_at', 'TEXT'],
+  ];
+  for (const [colName, colDef] of missingRrCols) {
+    if (!rrColNames3.has(colName)) {
+      db.exec(`ALTER TABLE return_requests ADD COLUMN ${colName} ${colDef};`);
+    }
   }
 
   // 17. Customer preferred fashion department column
@@ -2365,6 +2522,7 @@ function runSchemaMigrations(): void {
           product_name TEXT NOT NULL,
           product_type TEXT NOT NULL CHECK (product_type IN ('ready_to_ship', 'custom_stitching')),
           color_name TEXT NOT NULL,
+          color_hex TEXT NOT NULL DEFAULT '',
           color_image_url TEXT NOT NULL,
           size_code TEXT NOT NULL,
           fabric_selected TEXT NOT NULL DEFAULT '',
@@ -2381,7 +2539,7 @@ function runSchemaMigrations(): void {
         );
         INSERT INTO order_items_migrated (
           id, order_id, product_id, variant_id, tailor_design_id, tailor_request_id, tailor_name,
-          product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
+          product_name, product_type, color_name, color_hex, color_image_url, size_code, fabric_selected,
           quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
           price_snapshot_json, customization_notes, pricing_mode, normal_unit_price, special_unit_price
         )
@@ -2390,7 +2548,7 @@ function runSchemaMigrations(): void {
           ${colOrDef('tailor_design_id', 'NULL')},
           ${colOrDef('tailor_request_id', 'NULL')},
           ${colOrDef('tailor_name', "''")},
-          product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
+          product_name, product_type, color_name, ${colOrDef('color_hex', "''")}, color_image_url, size_code, fabric_selected,
           quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
           price_snapshot_json, customization_notes,
           ${colOrDef('pricing_mode', "'normal'")},
@@ -2587,6 +2745,27 @@ function runSchemaMigrations(): void {
   // Ensure wishlist unique index exists even on older databases
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wishlist_user_product ON wishlist(user_id, product_id);`);
 
+  // 25. Product Colour Variant Out-of-Stock flag & Order Item Colour Hex Snapshot
+  const pvCols25 = db.prepare(`PRAGMA table_info(product_variants)`).all() as Array<{ name: string }>;
+  const pvColSet25 = new Set(pvCols25.map((c) => c.name));
+  if (!pvColSet25.has('is_out_of_stock')) {
+    db.exec(`ALTER TABLE product_variants ADD COLUMN is_out_of_stock INTEGER NOT NULL DEFAULT 0;`);
+  }
+
+  const oiCols25 = db.prepare(`PRAGMA table_info(order_items)`).all() as Array<{ name: string }>;
+  const oiColSet25 = new Set(oiCols25.map((c) => c.name));
+  if (!oiColSet25.has('color_hex')) {
+    db.exec(`ALTER TABLE order_items ADD COLUMN color_hex TEXT NOT NULL DEFAULT '';`);
+  }
+  db.exec(`
+    UPDATE order_items
+    SET color_hex = COALESCE(
+      (SELECT pv.color_hex FROM product_variants pv WHERE pv.id = order_items.variant_id),
+      ''
+    )
+    WHERE color_hex = '' AND variant_id IS NOT NULL;
+  `);
+
   // Backfill order_status_history for any existing orders missing history entries
   db.exec(`
     INSERT INTO order_status_history (order_id, status, note, updated_by, created_at)
@@ -2618,6 +2797,30 @@ function runSchemaMigrations(): void {
       if (ws.supportPhone === '+91 98201 44500') {
         ws.supportPhone = '';
         db.prepare(`UPDATE admin_settings SET value_json = ? WHERE key = 'website_settings'`).run(JSON.stringify(ws));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Upgrade legacy ₹60 default return policy seed to ₹50 voluntary handling deduction (statutory refunds always ₹0)
+  const rpRow = db.prepare(`SELECT value_json FROM admin_settings WHERE key = 'zenze_return_policy_config'`).get() as
+    | { value_json: string }
+    | undefined;
+  if (rpRow) {
+    try {
+      const rp = JSON.parse(rpRow.value_json) as Record<string, unknown>;
+      if (
+        Number(rp.normalOrderDeductionAmount) === 60 &&
+        String(rp.normalOrderPolicyText || '').includes('₹60')
+      ) {
+        rp.normalOrderDeductionAmount = 50;
+        rp.normalOrderPolicyText =
+          'A ₹50 handling deduction may apply only to eligible voluntary returns, where legally permitted. No such deduction will apply where a full refund is legally required.';
+        rp.exemptStatutoryDefects = true;
+        db.prepare(`UPDATE admin_settings SET value_json = ?, updated_at = datetime('now') WHERE key = 'zenze_return_policy_config'`).run(
+          JSON.stringify(rp)
+        );
       }
     } catch {
       // ignore

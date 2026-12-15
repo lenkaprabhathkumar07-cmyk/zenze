@@ -11,6 +11,7 @@ interface VariantDraft {
   colorHex: string;
   priceAdjustment: number;
   isEnabled: boolean;
+  isOutOfStock: boolean;
   images: string[];
   inventory: Array<{ sizeCode: string; stockQty: number; sku: string }>;
 }
@@ -185,6 +186,7 @@ export function AdminProductEditor({
       colorHex: v.colorHex,
       priceAdjustment: v.priceAdjustment,
       isEnabled: v.isEnabled,
+      isOutOfStock: Boolean(v.isOutOfStock),
       images: v.images,
       inventory: v.inventory,
     })) || [
@@ -193,6 +195,7 @@ export function AdminProductEditor({
         colorHex: '#8C1D2F',
         priceAdjustment: 0,
         isEnabled: true,
+        isOutOfStock: false,
         images: [],
         inventory: DEFAULT_SIZES.map((s) => ({ sizeCode: s, stockQty: 5, sku: '' })),
       },
@@ -461,7 +464,16 @@ export function AdminProductEditor({
         countryOfOrigin,
         preparationOrStitchingTime: preparationTime,
         returnPolicy,
-        primaryImages,
+        primaryImages: (() => {
+          const defaultVarImg =
+            variants.find((v) => v.isEnabled && !v.isOutOfStock && v.images.length > 0)?.images[0] ||
+            variants.find((v) => v.isEnabled && v.images.length > 0)?.images[0] ||
+            variants.find((v) => v.images.length > 0)?.images[0] ||
+            '';
+          if (!defaultVarImg) return primaryImages;
+          const rest = primaryImages.filter((u) => u && u !== defaultVarImg);
+          return [defaultVarImg, ...rest];
+        })(),
         customCharges,
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: effectiveTasksEnabled ? numericTaskPrice : null,
@@ -497,24 +509,60 @@ export function AdminProductEditor({
         variants,
       };
 
+      if (variants.length === 0) {
+        setError('Please add at least one product colour.');
+        setSaving(false);
+        return;
+      }
+      for (const v of variants) {
+        if (!v.colorName.trim()) {
+          setError('Every product colour must have a Colour Name.');
+          setSaving(false);
+          return;
+        }
+        if (!/^#[0-9A-Fa-f]{6}$/.test(v.colorHex.trim())) {
+          setError(`Please select a valid colour code for ${v.colorName}.`);
+          setSaving(false);
+          return;
+        }
+        if (v.isEnabled && v.images.length === 0) {
+          setError(`Please upload a separate product photo for colour: ${v.colorName}.`);
+          setSaving(false);
+          return;
+        }
+      }
+
       if (isEditing && initialProduct) {
         await apiRequest(`/api/admin/products/${initialProduct.id}`, {
           method: 'PUT',
           token: adminToken,
           body: payload,
         });
-        for (const v of variants) {
+        const currentVariantIds = new Set(
+          variants.map((v) => v.id).filter((id): id is number => typeof id === 'number' && id > 0)
+        );
+        const removedVariantIds = (initialProduct.variants || [])
+          .map((v) => v.id)
+          .filter((id) => !currentVariantIds.has(id));
+        for (const removedId of removedVariantIds) {
+          await apiRequest(`/api/admin/variants/${removedId}`, {
+            method: 'DELETE',
+            token: adminToken,
+          });
+        }
+        for (let idx = 0; idx < variants.length; idx++) {
+          const v = variants[idx];
           if (v.id) {
             await apiRequest(`/api/admin/variants/${v.id}`, {
               method: 'PUT',
               token: adminToken,
-              body: v,
+              body: { ...v, sortOrder: idx },
             });
           } else {
             await apiRequest(`/api/admin/products/${initialProduct.id}/variants`, {
               method: 'POST',
               token: adminToken,
-              body: v,
+              body: { ...v, sortOrder: idx },
             });
           }
         }
@@ -1276,13 +1324,13 @@ export function AdminProductEditor({
         </div>
       </div>
 
-      {/* Section D: Colour Variants & Actual Colour-Specific Images */}
+      {/* Section D: Product Colours, Colour Images, Availability & Per-Colour Stock */}
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold">4. Amazon-Style Colour Variants & Real Images</h3>
+            <h3 className="text-sm font-semibold">4. Product Colours</h3>
             <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-              Upload distinct images for each colour. Customers see real colour photos switch immediately on click.
+              Add multiple colours to this product. Upload a dedicated product image for each colour, set independent availability, mark individual colours Out of Stock, and manage sizes &amp; stock per colour.
             </p>
           </div>
           <button
@@ -1295,10 +1343,11 @@ export function AdminProductEditor({
                 return [
                   ...prev,
                   {
-                    colorName: 'New Colour',
+                    colorName: '',
                     colorHex: '#1E3A8A',
                     priceAdjustment: 0,
                     isEnabled: true,
+                    isOutOfStock: false,
                     images: [],
                     inventory: templateSizes.map((s) => ({
                       sizeCode: s,
@@ -1312,7 +1361,7 @@ export function AdminProductEditor({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add Colour Variant</span>
+            <span>Add Colour</span>
           </button>
         </div>
 
@@ -1321,10 +1370,10 @@ export function AdminProductEditor({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Available Sizes Preset (Applies to All Colour Variants)
+                Available Sizes Preset (Applies to All Product Colours)
               </h4>
               <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                Choose a size set for Men&apos;s Shirts, Men&apos;s Pants/Jeans, or Girlswear — or customize individual sizes &amp; stock below. Set stock to 0 to mark a size unavailable.
+                Choose a size set for Men&apos;s Shirts, Men&apos;s Pants/Jeans, or Girlswear — or customize individual sizes &amp; stock per colour below. Set stock to 0 to mark a size unavailable.
               </p>
             </div>
           </div>
@@ -1343,16 +1392,70 @@ export function AdminProductEditor({
         </div>
 
         <div className="space-y-6">
-          {variants.map((variant, vIdx) => (
+          {variants.map((variant, vIdx) => {
+            const colorTotalStock = variant.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0);
+            const effectiveOutOfStock =
+              variant.isOutOfStock || (productType === 'ready_to_ship' && colorTotalStock <= 0);
+            return (
             <div
-              key={vIdx}
-              className="p-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-4"
+              key={variant.id ?? `draft-${vIdx}`}
+              className={`p-4 rounded-lg border space-y-4 ${
+                !variant.isEnabled
+                  ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/60 opacity-85'
+                  : effectiveOutOfStock
+                    ? 'border-[#DC2626]/40 bg-[#FEF2F2]/30 dark:bg-[#2A1518]/30'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+              }`}
             >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8E4DC]/80 dark:border-[#27272C]/80">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                    style={{ backgroundColor: variant.colorHex }}
+                  />
+                  <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                    {variant.colorName.trim() || `Colour #${vIdx + 1}`}
+                  </strong>
+                  <span className="font-mono-tabular text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                    {variant.colorHex.toUpperCase()}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                      !variant.isEnabled
+                        ? 'bg-[#E5E7EB] text-[#374151] dark:bg-[#27272C] dark:text-[#9CA3AF]'
+                        : effectiveOutOfStock
+                          ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                          : 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                    }`}
+                  >
+                    {!variant.isEnabled
+                      ? 'Disabled / Hidden'
+                      : effectiveOutOfStock
+                        ? 'Out of Stock'
+                        : `Available (${productType === 'custom_stitching' ? 'Made to Order' : `${colorTotalStock} units`})`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {variants.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setVariants((prev) => prev.filter((_, i) => i !== vIdx))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#DC2626] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#451A1A]/60 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove Colour</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                 <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium mb-1">Colour Name</label>
+                  <label className="block text-xs font-medium mb-1">Colour Name *</label>
                   <input
                     type="text"
+                    required
+                    placeholder="e.g. Black, White, Olive Green, Beige"
                     value={variant.colorName}
                     onChange={(e) =>
                       setVariants((prev) =>
@@ -1362,21 +1465,37 @@ export function AdminProductEditor({
                     className="w-full px-3 py-2 text-xs rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium mb-1">Swatch Hex</label>
-                  <input
-                    type="color"
-                    value={variant.colorHex}
-                    onChange={(e) =>
-                      setVariants((prev) =>
-                        prev.map((item, i) => (i === vIdx ? { ...item, colorHex: e.target.value } : item))
-                      )
-                    }
-                    className="w-full h-9 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
-                  />
-                </div>
                 <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium mb-1">Price Adjustment (₹)</label>
+                  <label className="block text-xs font-medium mb-1">Colour Picker &amp; Hex</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      aria-label={`Pick colour for ${variant.colorName || `colour ${vIdx + 1}`}`}
+                      value={/^#[0-9A-Fa-f]{6}$/.test(variant.colorHex) ? variant.colorHex : '#141413'}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) =>
+                            i === vIdx ? { ...item, colorHex: e.target.value.toUpperCase() } : item
+                          )
+                        )
+                      }
+                      className="w-11 h-9 rounded-md border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={variant.colorHex}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) => (i === vIdx ? { ...item, colorHex: e.target.value } : item))
+                        )
+                      }
+                      placeholder="#141413"
+                      className="w-full px-2.5 py-2 text-xs font-mono-tabular uppercase rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                    />
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium mb-1">Price Adj. (₹)</label>
                   <input
                     type="number"
                     value={variant.priceAdjustment}
@@ -1390,37 +1509,77 @@ export function AdminProductEditor({
                     className="w-full px-3 py-2 text-xs font-mono-tabular rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                   />
                 </div>
-                <div className="sm:col-span-2 flex items-center gap-2 pb-2">
-                  <input
-                    type="checkbox"
-                    checked={variant.isEnabled}
-                    onChange={(e) =>
-                      setVariants((prev) =>
-                        prev.map((item, i) => (i === vIdx ? { ...item, isEnabled: e.target.checked } : item))
-                      )
-                    }
-                  />
-                  <span className="text-xs">Enabled</span>
-                </div>
-                <div className="sm:col-span-1 text-right">
-                  {variants.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setVariants((prev) => prev.filter((_, i) => i !== vIdx))}
-                      className="p-2 text-[#DC2626] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                <div className="sm:col-span-3 flex flex-col gap-1.5 pb-0.5">
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={variant.isEnabled}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) => (i === vIdx ? { ...item, isEnabled: e.target.checked } : item))
+                        )
+                      }
+                    />
+                    <span>Show Colour on Storefront</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer text-[#991B1B] dark:text-[#FCA5A5] font-medium">
+                    <input
+                      type="checkbox"
+                      checked={variant.isOutOfStock}
+                      onChange={(e) =>
+                        setVariants((prev) =>
+                          prev.map((item, i) => (i === vIdx ? { ...item, isOutOfStock: e.target.checked } : item))
+                        )
+                      }
+                    />
+                    <span>Mark Out of Stock</span>
+                  </label>
                 </div>
               </div>
 
               {/* Variant Image Gallery Upload */}
               <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[#141413] dark:text-[#F5F3EE]">
+                    Colour Product Image{variant.images.length > 1 ? 's' : ''} ({variant.images.length})
+                  </span>
+                  {variant.images.length === 0 && (
+                    <span className="text-[11px] text-[#B45309] dark:text-[#FCD34D]">
+                      Upload a separate image for {variant.colorName.trim() || 'this colour'} so customers see it immediately on click
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-3">
                   {variant.images.map((imgUrl, imgIdx) => (
-                    <div key={`${imgUrl}-${imgIdx}`} className="relative w-16 h-20 rounded-md overflow-hidden border border-[#E8E4DC]">
+                    <div key={`${imgUrl}-${imgIdx}`} className="relative w-16 h-20 rounded-md overflow-hidden border border-[#E8E4DC] dark:border-[#27272C]">
                       <SmartImage src={imgUrl} alt={variant.colorName} className="w-full h-full object-cover" />
+                      {imgIdx === 0 ? (
+                        <span className="absolute bottom-0 inset-x-0 bg-black/70 text-white text-[9px] text-center py-0.5">
+                          Primary
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVariants((prev) =>
+                              prev.map((item, i) =>
+                                i === vIdx
+                                  ? {
+                                      ...item,
+                                      images: [
+                                        imgUrl,
+                                        ...item.images.filter((_, j) => j !== imgIdx),
+                                      ],
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="absolute bottom-0 inset-x-0 bg-black/55 hover:bg-black/80 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                        >
+                          Set Primary
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -1443,12 +1602,14 @@ export function AdminProductEditor({
                     <span>{uploadingTarget === `v-${vIdx}` ? 'Uploading...' : 'Upload Colour Photo'}</span>
                     <input
                       type="file"
+                      multiple
                       accept="image/jpeg,image/png,image/webp"
                       className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          handleFileUpload(
+                      onChange={async (e) => {
+                        const files = Array.from(e.target.files || []);
+                        e.target.value = '';
+                        for (const file of files) {
+                          await handleFileUpload(
                             file,
                             (url) => {
                               setVariants((prev) =>
@@ -1577,7 +1738,8 @@ export function AdminProductEditor({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

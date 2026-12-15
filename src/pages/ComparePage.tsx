@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Scale, ShoppingBag, Star, Trash2, X } from 'lucide-react';
+import { ArrowRight, Check, Scale, ShoppingBag, Star, Trash2, X } from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -244,7 +244,7 @@ export function ComparePage() {
             onClick={() => navigate('/shop')}
             className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ShoppingBag className="w-3.5 h-3.5" />
             <span>Browse Dresses</span>
           </button>
           {liveProducts.length > 0 && (

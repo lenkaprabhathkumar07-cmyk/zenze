@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Search, SlidersHorizontal, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { ProductCard } from '../components/ProductCard';
@@ -34,17 +34,34 @@ function matchMensSectionProducts(section: FashionSectionConfig, mensProducts: P
 
 export function MensFashionPage() {
   const {
+    route,
     products,
     fashionConfig,
     fashionSections,
     homepageBanners,
     navigate,
     navigateBannerDestination,
+    getPageState,
+    setPageState,
   } = useStore();
 
-  const [search, setSearch] = useState('');
-  const [sizeFilter, setSizeFilter] = useState('all');
-  const [priceFilter, setPriceFilter] = useState('all');
+  const [search, setSearch] = useState(() => getPageState('mens_search', ''));
+  const [sizeFilter, setSizeFilter] = useState(() => getPageState('mens_size', 'all'));
+  const [priceFilter, setPriceFilter] = useState(() => getPageState('mens_price', 'all'));
+  const activeRouteRef = useRef(route);
+
+  useEffect(() => {
+    if (activeRouteRef.current !== route) {
+      activeRouteRef.current = route;
+      setSearch(getPageState('mens_search', ''));
+      setSizeFilter(getPageState('mens_size', 'all'));
+      setPriceFilter(getPageState('mens_price', 'all'));
+      return;
+    }
+    setPageState('mens_search', search);
+    setPageState('mens_size', sizeFilter);
+    setPageState('mens_price', priceFilter);
+  }, [route, search, sizeFilter, priceFilter, getPageState, setPageState]);
 
   const mensHeroBanner = useMemo(
     () => homepageBanners.find((b) => b.placement === 'mens_hero') || null,

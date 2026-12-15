@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   Calendar,
   Camera,
   Check,
@@ -492,14 +491,6 @@ export function StitchMyDressPage() {
         <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10] via-[#0E0E10]/65 to-transparent" />
         <div className="relative z-10 max-w-7xl 2xl:max-w-[1440px] mx-auto w-full px-4 sm:px-6 py-7 sm:py-10 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="space-y-2 max-w-2xl min-w-0">
-            <button
-              type="button"
-              onClick={() => navigate('/womens')}
-              className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-[#E6DFD3] hover:text-white cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Women's Fashion</span>
-            </button>
             <h1 className="font-display text-[clamp(1.75rem,4vw,3rem)] leading-[1.1] font-semibold text-white">
               {fashionConfig.stitchTitle}
             </h1>

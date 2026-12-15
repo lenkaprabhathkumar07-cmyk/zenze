@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { sanitizeImageUrl } from '../lib/format';
 
 interface SmartImageProps {
@@ -10,6 +10,10 @@ interface SmartImageProps {
 export function SmartImage({ src, alt, className = '' }: SmartImageProps) {
   const [failed, setFailed] = useState(false);
   const cleanSrc = sanitizeImageUrl(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [cleanSrc]);
 
   if (!cleanSrc || failed) {
     return (
@@ -34,6 +38,7 @@ export function SmartImage({ src, alt, className = '' }: SmartImageProps) {
 
   return (
     <img
+      key={cleanSrc}
       src={cleanSrc}
       alt={alt}
       referrerPolicy="no-referrer"

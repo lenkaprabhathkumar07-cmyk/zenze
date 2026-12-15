@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Scissors, Search, SlidersHorizontal, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Scissors, Search, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { useStore } from '../context/StoreContext';
 import { isGirlsParentSection } from '../shared/gender';
@@ -32,14 +32,34 @@ function matchWomensInstantProducts(
 }
 
 export function WomensInstantPage() {
-  const { products, categories, fashionSections, fashionConfig, navigate } = useStore();
+  const { products, categories, fashionSections, fashionConfig, navigate, route, getPageState, setPageState } = useStore();
 
-  const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [sizeFilter, setSizeFilter] = useState('all');
-  const [colorFilter, setColorFilter] = useState('all');
-  const [priceFilter, setPriceFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('featured');
+  const [search, setSearch] = useState(() => getPageState('womens_instant_search', ''));
+  const [categoryFilter, setCategoryFilter] = useState(() => getPageState('womens_instant_cat', 'all'));
+  const [sizeFilter, setSizeFilter] = useState(() => getPageState('womens_instant_size', 'all'));
+  const [colorFilter, setColorFilter] = useState(() => getPageState('womens_instant_color', 'all'));
+  const [priceFilter, setPriceFilter] = useState(() => getPageState('womens_instant_price', 'all'));
+  const [sortBy, setSortBy] = useState(() => getPageState('womens_instant_sort', 'featured'));
+  const activeRouteRef = useRef(route);
+
+  useEffect(() => {
+    if (activeRouteRef.current !== route) {
+      activeRouteRef.current = route;
+      setSearch(getPageState('womens_instant_search', ''));
+      setCategoryFilter(getPageState('womens_instant_cat', 'all'));
+      setSizeFilter(getPageState('womens_instant_size', 'all'));
+      setColorFilter(getPageState('womens_instant_color', 'all'));
+      setPriceFilter(getPageState('womens_instant_price', 'all'));
+      setSortBy(getPageState('womens_instant_sort', 'featured'));
+      return;
+    }
+    setPageState('womens_instant_search', search);
+    setPageState('womens_instant_cat', categoryFilter);
+    setPageState('womens_instant_size', sizeFilter);
+    setPageState('womens_instant_color', colorFilter);
+    setPageState('womens_instant_price', priceFilter);
+    setPageState('womens_instant_sort', sortBy);
+  }, [route, search, categoryFilter, sizeFilter, colorFilter, priceFilter, sortBy, getPageState, setPageState]);
 
   const womensProducts = useMemo(() => {
     return products.filter((p) => isGirlsParentSection(p.parentSection));
@@ -146,14 +166,6 @@ export function WomensInstantPage() {
       <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-2">
-            <button
-              type="button"
-              onClick={() => navigate('/womens')}
-              className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Girls&apos; Experience</span>
-            </button>
             <h1 className="font-display text-[clamp(1.75rem,4vw,2.5rem)] font-semibold leading-[1.1]">
               {fashionConfig.instantTitle}
             </h1>

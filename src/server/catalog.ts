@@ -120,6 +120,9 @@ export function hydrateProduct(
     )
     .all(id) as Array<Record<string, unknown>>;
 
+  const productType = productRow.product_type as ProductType;
+  const isCustomProduct = productType === 'custom_stitching';
+
   const variants: ProductVariant[] = variantRows.map((v) => {
     const vid = Number(v.id);
     const vImgs = db
@@ -133,22 +136,29 @@ export function hydrateProduct(
       stockQty: Number(inv.stock_qty),
       sku: String(inv.sku),
     }));
+    const isEnabled = Boolean(v.is_enabled);
+    const isOutOfStock = Boolean(v.is_out_of_stock);
+    const totalColorStock = inventory.reduce((sum, inv) => sum + Math.max(0, Number(inv.stockQty) || 0), 0);
+    const isAvailable = isEnabled && !isOutOfStock && (isCustomProduct || totalColorStock > 0);
     return {
       id: vid,
       productId: id,
       colorName: String(v.color_name),
       colorHex: String(v.color_hex),
       priceAdjustment: Number(v.price_adjustment),
-      isEnabled: Boolean(v.is_enabled),
+      isEnabled,
+      isOutOfStock,
+      totalStockQty: totalColorStock,
+      isAvailable,
       sortOrder: Number(v.sort_order),
       images: vImgs.map((i) => String(i.image_url)),
       inventory,
     };
   });
 
-  const productType = productRow.product_type as ProductType;
   const advancePercentage = Number(productRow.advance_percentage);
-  const firstVariantAdj = variants[0]?.priceAdjustment ?? 0;
+  const firstAvailableVariant = variants.find((v) => v.isAvailable) || variants[0];
+  const firstVariantAdj = firstAvailableVariant?.priceAdjustment ?? 0;
 
   const rawTasksEnabled = Boolean(productRow.tasks_enabled);
   const rawTaskPriceForCalc = productRow.task_completion_price;

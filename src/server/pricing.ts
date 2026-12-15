@@ -496,13 +496,13 @@ export function getAdminProductPricing(productId: number): AdminProductPricing |
 
 export const DEFAULT_RETURN_POLICY_CONFIG: ReturnPolicyConfig = {
   normalOrderDeductionEnabled: true,
-  normalOrderDeductionAmount: 60,
+  normalOrderDeductionAmount: 50,
   normalOrderPolicyText:
-    'A ₹60 return handling deduction applies to non-defective normal-price returns. Damaged, wrong, or defective items always receive a 100% full refund.',
+    'A ₹50 handling deduction may apply only to eligible voluntary returns, where legally permitted. No such deduction will apply where a full refund is legally required.',
   taskOrderDeductionEnabled: false,
   taskOrderDeductionAmount: 0,
   taskOrderPolicyText:
-    'Special task-completion orders follow Admin return terms. Statutory defects always receive 100% full refund.',
+    'Eligible returns follow the published return policy. No handling deduction applies where a full refund is legally required.',
   exemptStatutoryDefects: true,
 };
 
@@ -576,6 +576,9 @@ export function calculateReturnRefundBreakdown(params: {
   orderId: number;
   orderItemId: number;
   reasonCode?: string;
+  isStatutoryOverride?: boolean;
+  deductionOverride?: number | null;
+  deductionReasonOverride?: string;
 }): {
   orderId: number;
   orderItemId: number;
@@ -645,7 +648,7 @@ export function calculateReturnRefundBreakdown(params: {
   const productDeductionPolicy = String(pricing?.return_deduction_policy || '').trim();
   const globalPolicy = getReturnPolicyConfig();
 
-  // Consumer protection rule: Never charge return pickup deduction for seller-fault / statutory defects
+  // Consumer protection rule: Never charge return handling deduction for seller-fault / statutory defects
   const statutoryDefectReasons = new Set([
     'damaged_product',
     'wrong_product',
@@ -655,7 +658,10 @@ export function calculateReturnRefundBreakdown(params: {
     'quality_issue',
   ]);
   const isMerchantFault =
-    globalPolicy.exemptStatutoryDefects && Boolean(params.reasonCode && statutoryDefectReasons.has(params.reasonCode));
+    params.isStatutoryOverride === true ||
+    (globalPolicy.exemptStatutoryDefects &&
+      params.isStatutoryOverride !== false &&
+      Boolean(params.reasonCode && statutoryDefectReasons.has(params.reasonCode)));
 
   const effectivePricingMode =
     item.pricing_mode === 'task_completion' || order.order_pricing_type === 'task_completion'
@@ -667,8 +673,21 @@ export function calculateReturnRefundBreakdown(params: {
   let deductionReason = '';
   let deductionApplied = false;
 
-  if (!isMerchantFault) {
-    if (productDeductionDisclosed && configuredPickupCharge > 0) {
+  if (!isMerchantFault && customerPaidAmount > 0) {
+    if (
+      params.deductionOverride !== undefined &&
+      params.deductionOverride !== null &&
+      Number.isFinite(Number(params.deductionOverride))
+    ) {
+      const requestedDeduction = Math.max(0, Math.round(Number(params.deductionOverride) * 100) / 100);
+      applicableReturnPickupCharge = Math.min(customerPaidAmount, requestedDeduction);
+      deductionApplied = applicableReturnPickupCharge > 0;
+      deductionReason =
+        String(params.deductionReasonOverride || '').trim() ||
+        (deductionApplied
+          ? `Voluntary return handling deduction (-₹${applicableReturnPickupCharge})`
+          : 'No deductions applied');
+    } else if (productDeductionDisclosed && configuredPickupCharge > 0) {
       applicableReturnPickupCharge = Math.min(
         customerPaidAmount,
         configuredPickupCharge * Math.max(1, Number(item.quantity))
@@ -692,12 +711,12 @@ export function calculateReturnRefundBreakdown(params: {
         applicableReturnPickupCharge = Math.min(customerPaidAmount, globalPolicy.taskOrderDeductionAmount);
         deductionReason =
           globalPolicy.taskOrderPolicyText ||
-          `Task-completion order return deduction (-₹${applicableReturnPickupCharge})`;
+          `Voluntary return handling deduction (-₹${applicableReturnPickupCharge})`;
         deductionApplied = applicableReturnPickupCharge > 0;
       }
     } else if (globalPolicy.normalOrderDeductionEnabled && globalPolicy.normalOrderDeductionAmount > 0) {
       applicableReturnPickupCharge = Math.min(customerPaidAmount, globalPolicy.normalOrderDeductionAmount);
-      deductionReason = `Standard non-defective return handling charge (-₹${applicableReturnPickupCharge})`;
+      deductionReason = `Voluntary return handling deduction (-₹${applicableReturnPickupCharge})`;
       deductionApplied = applicableReturnPickupCharge > 0;
     }
   }
@@ -706,12 +725,10 @@ export function calculateReturnRefundBreakdown(params: {
   const finalRefundAmount = Math.max(0, Math.round((customerPaidAmount - applicableDeductions) * 100) / 100);
 
   const policyNotice = isMerchantFault
-    ? 'Full refund guarantee: ₹0 return deduction for damaged, wrong, defective, or misdescribed items.'
+    ? 'Full refund required by policy & consumer law: ₹0 deduction applied.'
     : deductionApplied && applicableDeductions > 0
-      ? `Itemized Return Policy: Order amount ₹${customerPaidAmount} − Return adjustment ₹${applicableDeductions} = Final refund ₹${finalRefundAmount}. (${deductionReason})`
-      : effectivePricingMode === 'task_completion'
-        ? `Special task-completion order policy: ${globalPolicy.taskOrderPolicyText}`
-        : 'Full refund guarantee: ₹0 deductions applied.';
+      ? `Voluntary return handling breakdown: Paid ₹${customerPaidAmount} − Handling deduction ₹${applicableDeductions} = Final refund ₹${finalRefundAmount}.`
+      : 'Full refund approved: ₹0 handling deductions applied.';
 
   return {
     orderId: params.orderId,

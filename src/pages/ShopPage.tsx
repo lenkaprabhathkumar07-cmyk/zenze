@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Flame, Search, SlidersHorizontal, Sparkles, TrendingDown, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
@@ -26,6 +26,8 @@ export function ShopPage({
     navigate,
     customerToken,
     recentlyViewedIds,
+    getPageState,
+    setPageState,
   } = useStore();
   const [recommendedProducts, setRecommendedProducts] = useState<Product[]>([]);
   const [recommendBasis, setRecommendBasis] = useState('');
@@ -48,11 +50,13 @@ export function ShopPage({
   const [sectionFilter, setSectionFilter] = useState<string>(normalizeSectionParam(queryParams.get('section')));
   const [categoryFilter, setCategoryFilter] = useState<string>(queryParams.get('category') || 'all');
   const [collectionFilter, setCollectionFilter] = useState<string>(queryParams.get('collection') || 'all');
-  const [colorFilter, setColorFilter] = useState<string>('all');
-  const [sizeFilter, setSizeFilter] = useState<string>('all');
-  const [priceRangeFilter, setPriceRangeFilter] = useState<string>('all');
+  const [colorFilter, setColorFilter] = useState<string>(() => getPageState('shop_color', 'all'));
+  const [sizeFilter, setSizeFilter] = useState<string>(() => getPageState('shop_size', 'all'));
+  const [priceRangeFilter, setPriceRangeFilter] = useState<string>(() => getPageState('shop_price', 'all'));
   const [tagFilter, setTagFilter] = useState<string>(queryParams.get('tag') || '');
-  const [newInScope, setNewInScope] = useState<'all_recent' | 'tagged_only'>('all_recent');
+  const [newInScope, setNewInScope] = useState<'all_recent' | 'tagged_only'>(() =>
+    getPageState<'all_recent' | 'tagged_only'>('shop_new_scope', 'all_recent')
+  );
   const [sortBy, setSortBy] = useState<string>(
     effectiveMode === 'new_in' ? 'newest' : queryParams.get('sort') || 'featured'
   );
@@ -61,20 +65,45 @@ export function ShopPage({
     queryParams.get('offerSection') || ''
   );
 
+  const activeRouteRef = useRef(route);
+
   useEffect(() => {
-    setSearch(queryParams.get('search') || '');
-    setTypeFilter(queryParams.get('type') || 'all');
-    setSectionFilter(normalizeSectionParam(queryParams.get('section')));
-    setCategoryFilter(queryParams.get('category') || 'all');
-    setCollectionFilter(queryParams.get('collection') || 'all');
-    setOfferFilter(queryParams.get('offer') || '');
-    setOfferSectionFilter(queryParams.get('offerSection') || '');
-    setTagFilter(queryParams.get('tag') || '');
-    setSortBy(effectiveMode === 'new_in' ? 'newest' : queryParams.get('sort') || 'featured');
-    if (effectiveMode !== 'new_in') {
-      setNewInScope('all_recent');
+    if (activeRouteRef.current !== route) {
+      activeRouteRef.current = route;
+      setSearch(queryParams.get('search') || '');
+      setTypeFilter(queryParams.get('type') || 'all');
+      setSectionFilter(normalizeSectionParam(queryParams.get('section')));
+      setCategoryFilter(queryParams.get('category') || 'all');
+      setCollectionFilter(queryParams.get('collection') || 'all');
+      setOfferFilter(queryParams.get('offer') || '');
+      setOfferSectionFilter(queryParams.get('offerSection') || '');
+      setTagFilter(queryParams.get('tag') || '');
+      setColorFilter(getPageState('shop_color', 'all'));
+      setSizeFilter(getPageState('shop_size', 'all'));
+      setPriceRangeFilter(getPageState('shop_price', 'all'));
+      setSortBy(effectiveMode === 'new_in' ? 'newest' : queryParams.get('sort') || 'featured');
+      if (effectiveMode !== 'new_in') {
+        setNewInScope('all_recent');
+      } else {
+        setNewInScope(getPageState<'all_recent' | 'tagged_only'>('shop_new_scope', 'all_recent'));
+      }
+      return;
     }
-  }, [queryParams, effectiveMode]);
+    setPageState('shop_color', colorFilter);
+    setPageState('shop_size', sizeFilter);
+    setPageState('shop_price', priceRangeFilter);
+    setPageState('shop_new_scope', newInScope);
+  }, [
+    route,
+    queryParams,
+    effectiveMode,
+    colorFilter,
+    sizeFilter,
+    priceRangeFilter,
+    newInScope,
+    getPageState,
+    setPageState,
+  ]);
 
   useEffect(() => {
     let visitorKey = '';
