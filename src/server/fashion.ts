@@ -242,8 +242,8 @@ export const STITCH_REQUEST_STATUSES: StitchRequestStatus[] = [
   'Contact Pending',
   'Contacted',
   'Discussion in Progress',
-  'Deal Confirmed',
-  'Deal Rejected',
+  'Order Confirmed',
+  'Order Rejected',
   'Cancelled',
 ];
 
@@ -368,13 +368,22 @@ export function mapTailorDesignBooking(
       designImages = [];
     }
   }
+  const designImageSnapshot = String(row.design_image_snapshot || designImages[0] || '');
+  if (designImages.length === 0 && designImageSnapshot) {
+    designImages = [designImageSnapshot];
+  }
 
   const legacyMappedStatus =
     row.status === 'Requested'
       ? 'New Request'
-      : row.status === 'Confirmed' || row.status === 'In Stitching' || row.status === 'Completed'
-        ? 'Deal Confirmed'
-        : String(row.status || 'New Request');
+      : row.status === 'Confirmed' ||
+          row.status === 'In Stitching' ||
+          row.status === 'Completed' ||
+          row.status === 'Deal Confirmed'
+        ? 'Order Confirmed'
+        : row.status === 'Deal Rejected'
+          ? 'Order Rejected'
+          : String(row.status || 'New Request');
   const status = (STITCH_REQUEST_STATUSES.includes(legacyMappedStatus as StitchRequestStatus)
     ? legacyMappedStatus
     : 'New Request') as StitchRequestStatus;
@@ -384,6 +393,10 @@ export function mapTailorDesignBooking(
     row.agreed_price === null || row.agreed_price === undefined || row.agreed_price === ''
       ? null
       : Number(row.agreed_price);
+  const customerAge =
+    row.customer_age !== null && row.customer_age !== undefined && row.customer_age !== ''
+      ? Number(row.customer_age)
+      : null;
 
   return {
     id: Number(row.id),
@@ -395,13 +408,20 @@ export function mapTailorDesignBooking(
     designDescription: row.design_description ? String(row.design_description) : undefined,
     dressCategory: row.dress_category ? String(row.dress_category) : undefined,
     designImages,
+    designImageSnapshot,
     fabricDetails: row.fabric_details ? String(row.fabric_details) : undefined,
     stitchingDetails: row.stitching_details ? String(row.stitching_details) : undefined,
     tailorName: String(row.tailor_name || row.tailor_name_snapshot || 'Master Tailor'),
     userId: Number(row.user_id),
     customerName: String(row.customer_name || ''),
+    customerAge,
     customerEmail: String(row.customer_email || ''),
-    customerPhone: includeAdminFields ? String(row.registered_customer_phone || row.customer_phone || '') : undefined,
+    customerPhone: includeAdminFields
+      ? String(row.customer_phone || row.registered_customer_phone || '')
+      : row.customer_phone
+        ? String(row.customer_phone)
+        : undefined,
+    selectedSize: String(row.selected_size || ''),
     colorPreference: String(row.color_preference || ''),
     fabricPreference: String(row.fabric_preference || ''),
     measurements,

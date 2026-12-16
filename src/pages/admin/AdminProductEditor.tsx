@@ -3,6 +3,7 @@ import { ChevronDown, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
+import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
 import type { Category, Product, ProductType } from '../../shared/types';
 
 interface VariantDraft {
@@ -104,11 +105,16 @@ export function AdminProductEditor({
   const isEditing = Boolean(initialProduct);
   const canPublishDirect = !staffMode || staffMode.canPublish;
 
+  const readyMadeCategories = useMemo(
+    () => categories.filter((c) => c.slug.toLowerCase() !== 'stitching-dresses'),
+    [categories]
+  );
+
   // Section 1: Product Information
   const [name, setName] = useState(initialProduct?.name || '');
   const [description, setDescription] = useState(initialProduct?.description || '');
   const [categoryId, setCategoryId] = useState<number>(
-    initialProduct?.categoryId || categories[0]?.id || 1
+    initialProduct?.categoryId || readyMadeCategories[0]?.id || categories[0]?.id || 1
   );
   const [productType, setProductType] = useState<ProductType>(
     initialProduct?.productType || 'ready_to_ship'
@@ -638,18 +644,46 @@ export function AdminProductEditor({
 
           <div>
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-              Category (Men / Girls &amp; Subcategories)
+              Category (Girls / Men &amp; Subcategories)
             </label>
             <select
               value={categoryId}
               onChange={(e) => setCategoryId(Number(e.target.value))}
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
             >
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.parentSection})
-                </option>
-              ))}
+              {readyMadeCategories.some((c) => isGirlsParentSection(c.parentSection)) && (
+                <optgroup label="Girls Categories">
+                  {readyMadeCategories
+                    .filter((c) => isGirlsParentSection(c.parentSection))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {readyMadeCategories.some((c) => isMensParentSection(c.parentSection)) && (
+                <optgroup label="Men's Categories">
+                  {readyMadeCategories
+                    .filter((c) => isMensParentSection(c.parentSection))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {readyMadeCategories.some((c) => resolveDepartmentGender(c.parentSection) === 'Kids') && (
+                <optgroup label="Kids Categories">
+                  {readyMadeCategories
+                    .filter((c) => resolveDepartmentGender(c.parentSection) === 'Kids')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -676,8 +710,8 @@ export function AdminProductEditor({
                 onChange={(e) => setIsPublished(e.target.value === 'published')}
                 className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               >
-                <option value="published">Available (Published on Storefront)</option>
-                <option value="hidden">Unavailable (Hidden Draft)</option>
+                <option value="published">Active (Published on Storefront)</option>
+                <option value="hidden">Inactive (Deactivated / Hidden)</option>
               </select>
             ) : (
               <div className="px-3 py-2 rounded-lg bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03] dark:text-[#FCD34D] text-xs font-medium">

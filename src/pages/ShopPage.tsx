@@ -21,6 +21,7 @@ export function ShopPage({
     route,
     products,
     categories,
+    tailorDesigns,
     offerSections,
     activeOffers,
     navigate,
@@ -130,9 +131,38 @@ export function ShopPage({
     [categories]
   );
 
-  const girlsCategories = useMemo(
-    () => categories.filter((c) => isGirlsParentSection(c.parentSection)),
-    [categories]
+  const girlsCategories = useMemo(() => {
+    const coreSlugsOrder = [
+      'kurtis',
+      'kurta-sets',
+      'co-ord-sets',
+      'western-dresses',
+      'party-wear',
+      'tops-bottom-wear',
+      'maxi-dresses',
+      'lehengas',
+      'sarees',
+      'jumpsuits',
+      'stitching-dresses',
+    ];
+    return categories
+      .filter((c) => c.isActive && isGirlsParentSection(c.parentSection))
+      .sort((a, b) => {
+        const ai = coreSlugsOrder.indexOf(a.slug.toLowerCase());
+        const bi = coreSlugsOrder.indexOf(b.slug.toLowerCase());
+        if (ai !== -1 && bi !== -1) return ai - bi;
+        if (ai !== -1) return -1;
+        if (bi !== -1) return 1;
+        return a.displayOrder - b.displayOrder || a.id - b.id;
+      });
+  }, [categories]);
+
+  const approvedGirlsDesignsCount = useMemo(
+    () =>
+      tailorDesigns.filter(
+        (d) => d.department === 'Womens' && d.approvalStatus === 'approved' && d.isActive !== false
+      ).length,
+    [tailorDesigns]
   );
 
   const kidsCategories = useMemo(
@@ -556,9 +586,12 @@ export function ShopPage({
                 </div>
                 <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
                   {girlsCategories.map((cat) => {
-                    const count = products.filter(
-                      (p) => p.categoryId === cat.id && isGirlsParentSection(p.parentSection)
-                    ).length;
+                    const isStitching = cat.slug.toLowerCase() === 'stitching-dresses';
+                    const count = isStitching
+                      ? approvedGirlsDesignsCount
+                      : products.filter(
+                          (p) => p.categoryId === cat.id && isGirlsParentSection(p.parentSection)
+                        ).length;
                     const active =
                       categoryFilter === String(cat.id) ||
                       categoryFilter.toLowerCase() === cat.slug.toLowerCase();
@@ -566,14 +599,7 @@ export function ShopPage({
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => {
-                          if (active) {
-                            setCategoryFilter('all');
-                          } else {
-                            setSectionFilter('Girls');
-                            setCategoryFilter(String(cat.id));
-                          }
-                        }}
+                        onClick={() => navigate(`/girls/category/${encodeURIComponent(cat.slug)}`)}
                         className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
                           active
                             ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
@@ -589,7 +615,8 @@ export function ShopPage({
                         </div>
                         <div className="p-3 space-y-0.5">
                           <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
-                            Girls · <span className="font-mono-tabular">{count}</span>
+                            {isStitching ? 'Girls · Stitching' : 'Girls'} ·{' '}
+                            <span className="font-mono-tabular">{count}</span>
                           </div>
                           <h4 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
                             {cat.name}

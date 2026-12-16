@@ -539,7 +539,12 @@ export function registerApiRoutes(app: Express): void {
     }));
 
     const prodRows = db
-      .prepare(`SELECT * FROM products WHERE is_published = 1 ORDER BY is_trending DESC, created_at DESC`)
+      .prepare(
+        `SELECT p.* FROM products p
+         JOIN categories c ON c.id = p.category_id
+         WHERE p.is_published = 1 AND c.is_active = 1
+         ORDER BY p.is_trending DESC, p.created_at DESC`
+      )
       .all();
     const salesMap = getProductSalesCountsMap();
     const taskSessionKey = getRequestTaskSessionKey(req);
@@ -610,6 +615,56 @@ export function registerApiRoutes(app: Express): void {
     res.json(data);
   });
 
+  app.get('/api/girls/categories/:slug', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const catRow = db
+      .prepare(`SELECT * FROM categories WHERE LOWER(slug) = LOWER(?) AND is_active = 1 LIMIT 1`)
+      .get(slug) as Record<string, unknown> | undefined;
+    if (!catRow || resolveDepartmentGender(String(catRow.parent_section || '')) !== 'Girls') {
+      res.status(404).json({ error: 'Girls category not found.' });
+      return;
+    }
+    const category = {
+      id: Number(catRow.id),
+      name: String(catRow.name),
+      slug: String(catRow.slug),
+      description: String(catRow.description || ''),
+      parentSection: String(catRow.parent_section),
+      imageUrl: String(catRow.image_url || ''),
+      displayOrder: Number(catRow.display_order || 0),
+      isActive: Boolean(catRow.is_active),
+    };
+    if (category.slug === 'stitching-dresses') {
+      const designRows = db
+        .prepare(
+          `SELECT * FROM tailor_designs
+           WHERE department = 'Womens' AND approval_status = 'approved' AND is_active = 1
+           ORDER BY id DESC`
+        )
+        .all() as Array<Record<string, unknown>>;
+      res.json({
+        category,
+        products: [],
+        designs: designRows.map((r) => mapTailorDesign(r)),
+      });
+      return;
+    }
+    const rows = db
+      .prepare(
+        `SELECT p.* FROM products p
+         WHERE p.category_id = ? AND p.is_published = 1
+         ORDER BY p.is_trending DESC, p.created_at DESC, p.id DESC`
+      )
+      .all(category.id);
+    const salesMap = getProductSalesCountsMap();
+    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
+      userId: req.user?.id ?? null,
+      sessionKey: getRequestTaskSessionKey(req),
+    });
+    const products = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
+    res.json({ category, products });
+  });
+
   app.get('/api/products', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const type = typeof req.query.type === 'string' ? req.query.type : '';
     const categorySlug = typeof req.query.category === 'string' ? req.query.category : '';
@@ -623,14 +678,14 @@ export function registerApiRoutes(app: Express): void {
     const sort = typeof req.query.sort === 'string' ? req.query.sort : 'featured';
 
     let rows = db
-      .prepare(`SELECT p.* FROM products p JOIN categories c ON c.id = p.category_id WHERE p.is_published = 1`)
+      .prepare(`SELECT p.* FROM products p JOIN categories c ON c.id = p.category_id WHERE p.is_published = 1 AND c.is_active = 1`)
       .all();
 
     if (type === 'ready_to_ship' || type === 'custom_stitching') {
       rows = rows.filter((r) => r.product_type === type);
     }
     if (categorySlug) {
-      const cat = db.prepare(`SELECT id FROM categories WHERE slug = ?`).get(categorySlug) as
+      const cat = db.prepare(`SELECT id FROM categories WHERE slug = ? AND is_active = 1`).get(categorySlug) as
         | { id: number }
         | undefined;
       if (cat) rows = rows.filter((r) => Number(r.category_id) === cat.id);
@@ -9981,12 +10036,24 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/customer/tailor-design-bookings', requireAuth, listCustomerStitchRequests);
   app.get('/api/customer/stitch-requests', requireAuth, listCustomerStitchRequests);
 
-  // Customer: submit "Request This Design" (creates request only — NO order creation or payment collection)
+  const STITCH_ORDER_CONFIRMATION_MESSAGE = [
+    'Your Request Has Been Submitted!',
+    '',
+    'Thank you for choosing ZENZE!',
+    '',
+    'Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details.',
+    '',
+    'Please wait for our call.',
+  ].join('\n');
+
+  const ALLOWED_STITCH_SIZES = new Set(['S', 'M', 'L', 'XL', 'XXL']);
+
+  // Customer: submit "Order" stitching request (creates request only — NO order creation or payment collection)
   const createCustomerStitchRequest = (req: AuthenticatedRequest, res: Response) => {
-    const b = req.body as Record<string, unknown>;
+    const b = (req.body || {}) as Record<string, unknown>;
     const tailorDesignId = Number(b.tailorDesignId);
     if (!Number.isInteger(tailorDesignId) || tailorDesignId <= 0) {
-      res.status(400).json({ error: 'Valid tailor design selection is required.' });
+      res.status(400).json({ error: 'Valid dress design selection is required.' });
       return;
     }
 
@@ -9995,8 +10062,73 @@ export function registerApiRoutes(app: Express): void {
       .get(tailorDesignId) as Record<string, unknown> | undefined;
 
     if (!designRow) {
-      res.status(404).json({ error: 'Selected tailor design is not available.' });
+      res.status(404).json({ error: 'Selected stitching dress design is not available.' });
       return;
+    }
+
+    // Validate required customer contact & request fields
+    const fullName = String(b.fullName ?? b.customerName ?? '').trim();
+    if (fullName.length < 2 || fullName.length > 120) {
+      res.status(400).json({ error: 'Please enter a valid Full Name (at least 2 characters).' });
+      return;
+    }
+
+    const rawAge = Number(b.age);
+    if (!Number.isInteger(rawAge) || rawAge < 1 || rawAge > 120) {
+      res.status(400).json({ error: 'Please enter a valid Age between 1 and 120.' });
+      return;
+    }
+
+    const rawPhone = String(b.phone ?? b.customerPhone ?? '').trim();
+    const phoneNorm = normalizePhoneNumber(rawPhone);
+    if (!phoneNorm.valid) {
+      res.status(400).json({ error: 'Please enter a valid phone number.' });
+      return;
+    }
+
+    const email = String(b.email ?? b.customerEmail ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const rawSelectedSize = String(b.selectedSize ?? b.size ?? '').trim().toUpperCase();
+    if (rawSelectedSize && !ALLOWED_STITCH_SIZES.has(rawSelectedSize)) {
+      res.status(400).json({ error: 'Size must be one of S, M, L, XL, XXL, or left unselected.' });
+      return;
+    }
+    const selectedSize = rawSelectedSize;
+
+    const clientRequestKey = String(b.clientRequestKey || '').trim().slice(0, 80);
+    if (clientRequestKey) {
+      const existingByKey = db
+        .prepare(
+          `SELECT bk.*,
+                  td.design_code AS design_code,
+                  td.title AS design_title,
+                  td.description AS design_description,
+                  COALESCE(NULLIF(td.category_name, ''), td.dress_type) AS dress_category,
+                  td.images_json AS design_images_json,
+                  td.fabric_info AS fabric_details,
+                  td.stitching_details AS stitching_details,
+                  td.tailor_name AS tailor_name
+           FROM tailor_design_bookings bk
+           JOIN tailor_designs td ON td.id = bk.tailor_design_id
+           WHERE bk.user_id = ? AND bk.client_request_key = ?
+           LIMIT 1`
+        )
+        .get(req.user!.id, clientRequestKey) as Record<string, unknown> | undefined;
+
+      if (existingByKey) {
+        const mappedExisting = mapTailorDesignBooking(existingByKey, { includeAdminFields: false });
+        res.status(200).json({
+          booking: mappedExisting,
+          request: mappedExisting,
+          deduplicated: true,
+          message: STITCH_ORDER_CONFIRMATION_MESSAGE,
+        });
+        return;
+      }
     }
 
     // Prevent duplicate accidental submissions while an active open request already exists
@@ -10007,7 +10139,7 @@ export function registerApiRoutes(app: Express): void {
          WHERE user_id = ?
            AND tailor_design_id = ?
            AND converted_order_id IS NULL
-           AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Deal Confirmed')
+           AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Order Confirmed')
          ORDER BY id DESC
          LIMIT 1`
       )
@@ -10015,15 +10147,11 @@ export function registerApiRoutes(app: Express): void {
 
     if (duplicateRow) {
       res.status(409).json({
-        error: `You already have an active request (${duplicateRow.booking_number}) for this design. Our ZENZE team will contact you shortly.`,
+        error: `You already have an active request (${duplicateRow.booking_number}) for this design. Our ZENZE Customer Care team will contact you shortly.`,
         existingRequestId: Number(duplicateRow.id),
       });
       return;
     }
-
-    const userRow = db
-      .prepare(`SELECT id, name, email, phone FROM users WHERE id = ?`)
-      .get(req.user!.id) as { id: number; name: string; email: string; phone: string } | undefined;
 
     const rawMeasurements =
       b.measurements && typeof b.measurements === 'object'
@@ -10040,8 +10168,8 @@ export function registerApiRoutes(app: Express): void {
         ? (b.deliveryAddress as Record<string, unknown>)
         : {};
     const cleanAddress = {
-      fullName: String(rawAddr.fullName || userRow?.name || req.user!.name || '').trim().slice(0, 120),
-      phone: String(rawAddr.phone || userRow?.phone || req.user!.phone || '').trim().slice(0, 30),
+      fullName: String(rawAddr.fullName || fullName).trim().slice(0, 120),
+      phone: String(rawAddr.phone || rawPhone).trim().slice(0, 30),
       line1: String(rawAddr.line1 || '').trim().slice(0, 200),
       line2: String(rawAddr.line2 || '').trim().slice(0, 200),
       city: String(rawAddr.city || '').trim().slice(0, 80),
@@ -10111,23 +10239,30 @@ export function registerApiRoutes(app: Express): void {
       verifiedSessionKey = taskSess.sessionKey;
     }
 
+    let designImageSnapshot = '';
+    try {
+      const parsedDesignImgs = JSON.parse(String(designRow.images_json || '[]')) as unknown[];
+      if (Array.isArray(parsedDesignImgs) && parsedDesignImgs.length > 0) {
+        designImageSnapshot = String(parsedDesignImgs[0] || '');
+      }
+    } catch {
+      designImageSnapshot = '';
+    }
+
     const estimatedDeliveryDays = Math.max(1, Number(designRow.estimated_delivery_days || 10));
     const bookingNumber = generateTailorBookingNumber();
-    const customerName = String(userRow?.name || req.user!.name || '').trim();
-    const customerEmail = String(userRow?.email || req.user!.email || '').trim();
-    const customerPhone = String(userRow?.phone || req.user!.phone || '').trim();
 
     const info = db
       .prepare(
         `INSERT INTO tailor_design_bookings (
           booking_number, tailor_design_id, tailor_staff_id, tailor_name_snapshot, design_title_snapshot,
-          user_id, customer_name, customer_email, customer_phone,
-          color_preference, fabric_preference, measurements_json, special_instructions,
+          design_image_snapshot, user_id, customer_name, customer_age, customer_email, customer_phone,
+          selected_size, color_preference, fabric_preference, measurements_json, special_instructions,
           delivery_address_json, required_date,
           fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price,
           tasks_enabled_snapshot, pricing_mode, special_price_snapshot, task_session_key,
-          estimated_delivery_days, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
+          estimated_delivery_days, client_request_key, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
       )
       .run(
         bookingNumber,
@@ -10135,10 +10270,13 @@ export function registerApiRoutes(app: Express): void {
         designRow.tailor_staff_id ? Number(designRow.tailor_staff_id) : null,
         String(designRow.tailor_name || ''),
         String(designRow.title || ''),
+        designImageSnapshot,
         req.user!.id,
-        customerName,
-        customerEmail,
-        customerPhone,
+        fullName,
+        rawAge,
+        email,
+        rawPhone,
+        selectedSize,
         String(b.colorPreference || '').trim().slice(0, 120),
         String(b.fabricPreference || '').trim().slice(0, 120),
         JSON.stringify(cleanMeasurements),
@@ -10153,7 +10291,8 @@ export function registerApiRoutes(app: Express): void {
         verifiedPricingMode,
         specialPriceSnapshot,
         verifiedSessionKey,
-        estimatedDeliveryDays
+        estimatedDeliveryDays,
+        clientRequestKey
       );
 
     const created = db
@@ -10177,7 +10316,7 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json({
       booking: mapped,
       request: mapped,
-      message: 'Your request has been submitted. Our ZENZE team will contact you shortly.',
+      message: STITCH_ORDER_CONFIRMATION_MESSAGE,
     });
   };
   app.post('/api/customer/tailor-design-bookings', requireAuth, createCustomerStitchRequest);
@@ -11012,12 +11151,12 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    if (nextStatus === 'Deal Confirmed' && (nextAgreedPrice === null || nextAgreedPrice <= 0)) {
+    if (nextStatus === 'Order Confirmed' && (nextAgreedPrice === null || nextAgreedPrice <= 0)) {
       const fallbackPrice = Number(existing.quoted_price_snapshot || existing.total_price || 0);
       if (fallbackPrice > 0) {
         nextAgreedPrice = fallbackPrice;
       } else {
-        res.status(400).json({ error: 'Enter a valid final agreed price before confirming the deal.' });
+        res.status(400).json({ error: 'Enter a valid final agreed price before confirming the order.' });
         return;
       }
     }
@@ -11111,7 +11250,7 @@ export function registerApiRoutes(app: Express): void {
            special_instructions = ?,
            internal_notes = ?,
            admin_notes = ?,
-           confirmed_at = CASE WHEN ? = 'Deal Confirmed' THEN COALESCE(confirmed_at, datetime('now')) ELSE confirmed_at END,
+           confirmed_at = CASE WHEN ? = 'Order Confirmed' THEN COALESCE(confirmed_at, datetime('now')) ELSE confirmed_at END,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -11170,7 +11309,7 @@ export function registerApiRoutes(app: Express): void {
   app.put('/api/admin/stitch-requests/:id', requireAdmin, updateAdminStitchRequest);
   app.put('/api/admin/tailor-design-bookings/:id', requireAdmin, updateAdminStitchRequest);
 
-  // Strict ADMIN-ONLY: Convert a Deal Confirmed request into an official ZENZE Order
+  // Strict ADMIN-ONLY: Convert an Order Confirmed request into an official ZENZE Order
   app.post('/api/admin/stitch-requests/:id/convert-to-order', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id);
     const b = (req.body || {}) as Record<string, unknown>;
@@ -11202,7 +11341,7 @@ export function registerApiRoutes(app: Express): void {
 
       if (!reqRow) {
         db.exec('ROLLBACK;');
-        res.status(404).json({ error: 'Stitch request not found.' });
+        res.status(404).json({ error: 'Stitching order request not found.' });
         return;
       }
 
@@ -11215,10 +11354,10 @@ export function registerApiRoutes(app: Express): void {
       }
 
       const currentStatus = String(reqRow.status);
-      if (currentStatus !== 'Deal Confirmed') {
+      if (currentStatus !== 'Order Confirmed') {
         db.exec('ROLLBACK;');
         res.status(400).json({
-          error: 'Only requests with status "Deal Confirmed" can be converted into an order.',
+          error: 'Only requests with status "Order Confirmed" can be converted into an order.',
         });
         return;
       }
@@ -11392,6 +11531,7 @@ export function registerApiRoutes(app: Express): void {
         ) VALUES (?, ?, 'demo_verified', ?, 'cod', 'full', ?, 'INR', 'created')`
       ).run(orderId, Number(reqRow.user_id), codReferenceId, agreedPrice);
 
+      const selectedSizeForOrder = String(reqRow.selected_size || '').trim() || 'Custom';
       const itemRes = db
         .prepare(
           `INSERT INTO order_items (
@@ -11399,7 +11539,7 @@ export function registerApiRoutes(app: Express): void {
             product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
             quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
             price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
-          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           orderId,
@@ -11409,6 +11549,7 @@ export function registerApiRoutes(app: Express): void {
           designTitle,
           colorPref,
           primaryImage,
+          selectedSizeForOrder,
           fabricPref,
           agreedPrice,
           agreedPrice,

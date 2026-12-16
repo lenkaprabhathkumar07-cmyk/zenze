@@ -1026,10 +1026,13 @@ export function initDatabase(): void {
       tailor_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
       tailor_name_snapshot TEXT NOT NULL DEFAULT '',
       design_title_snapshot TEXT NOT NULL DEFAULT '',
+      design_image_snapshot TEXT NOT NULL DEFAULT '',
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       customer_name TEXT NOT NULL,
+      customer_age INTEGER,
       customer_email TEXT NOT NULL DEFAULT '',
       customer_phone TEXT NOT NULL DEFAULT '',
+      selected_size TEXT NOT NULL DEFAULT '',
       color_preference TEXT NOT NULL DEFAULT '',
       fabric_preference TEXT NOT NULL DEFAULT '',
       measurements_json TEXT NOT NULL DEFAULT '{}',
@@ -1047,12 +1050,13 @@ export function initDatabase(): void {
         'Contact Pending',
         'Contacted',
         'Discussion in Progress',
-        'Deal Confirmed',
-        'Deal Rejected',
+        'Order Confirmed',
+        'Order Rejected',
         'Cancelled'
       )) DEFAULT 'New Request',
       admin_notes TEXT NOT NULL DEFAULT '',
       internal_notes TEXT NOT NULL DEFAULT '',
+      client_request_key TEXT NOT NULL DEFAULT '',
       confirmed_at TEXT,
       converted_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
       converted_order_number TEXT NOT NULL DEFAULT '',
@@ -2390,7 +2394,15 @@ function runSchemaMigrations(): void {
     .get() as { sql?: string } | undefined;
   const tdbCols = db.prepare(`PRAGMA table_info(tailor_design_bookings)`).all() as Array<{ name: string }>;
   const tdbColNames = new Set(tdbCols.map((c) => c.name));
-  if (tdbSchema?.sql && (!tdbSchema.sql.includes("'New Request'") || !tdbColNames.has('converted_order_id'))) {
+  if (
+    tdbSchema?.sql &&
+    (!tdbSchema.sql.includes("'Order Confirmed'") ||
+      !tdbColNames.has('converted_order_id') ||
+      !tdbColNames.has('customer_age') ||
+      !tdbColNames.has('selected_size') ||
+      !tdbColNames.has('design_image_snapshot') ||
+      !tdbColNames.has('client_request_key'))
+  ) {
     const colOrDef = (name: string, def: string) => (tdbColNames.has(name) ? name : def);
     db.exec('PRAGMA foreign_keys = OFF;');
     try {
@@ -2403,10 +2415,13 @@ function runSchemaMigrations(): void {
           tailor_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
           tailor_name_snapshot TEXT NOT NULL DEFAULT '',
           design_title_snapshot TEXT NOT NULL DEFAULT '',
+          design_image_snapshot TEXT NOT NULL DEFAULT '',
           user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           customer_name TEXT NOT NULL,
+          customer_age INTEGER,
           customer_email TEXT NOT NULL DEFAULT '',
           customer_phone TEXT NOT NULL DEFAULT '',
+          selected_size TEXT NOT NULL DEFAULT '',
           color_preference TEXT NOT NULL DEFAULT '',
           fabric_preference TEXT NOT NULL DEFAULT '',
           measurements_json TEXT NOT NULL DEFAULT '{}',
@@ -2418,18 +2433,23 @@ function runSchemaMigrations(): void {
           quoted_price_snapshot REAL NOT NULL DEFAULT 0,
           total_price REAL NOT NULL DEFAULT 0,
           agreed_price REAL,
+          tasks_enabled_snapshot INTEGER NOT NULL DEFAULT 0,
+          pricing_mode TEXT NOT NULL DEFAULT 'normal',
+          special_price_snapshot REAL,
+          task_session_key TEXT NOT NULL DEFAULT '',
           estimated_delivery_days INTEGER NOT NULL DEFAULT 10,
           status TEXT NOT NULL CHECK (status IN (
             'New Request',
             'Contact Pending',
             'Contacted',
             'Discussion in Progress',
-            'Deal Confirmed',
-            'Deal Rejected',
+            'Order Confirmed',
+            'Order Rejected',
             'Cancelled'
           )) DEFAULT 'New Request',
           admin_notes TEXT NOT NULL DEFAULT '',
           internal_notes TEXT NOT NULL DEFAULT '',
+          client_request_key TEXT NOT NULL DEFAULT '',
           confirmed_at TEXT,
           converted_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
           converted_order_number TEXT NOT NULL DEFAULT '',
@@ -2438,10 +2458,12 @@ function runSchemaMigrations(): void {
         );
         INSERT INTO tailor_design_bookings_migrated (
           id, booking_number, tailor_design_id, tailor_staff_id, tailor_name_snapshot, design_title_snapshot,
-          user_id, customer_name, customer_email, customer_phone, color_preference, fabric_preference,
+          design_image_snapshot, user_id, customer_name, customer_age, customer_email, customer_phone,
+          selected_size, color_preference, fabric_preference,
           measurements_json, special_instructions, delivery_address_json, required_date,
           fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price, agreed_price,
-          estimated_delivery_days, status, admin_notes, internal_notes, confirmed_at,
+          tasks_enabled_snapshot, pricing_mode, special_price_snapshot, task_session_key,
+          estimated_delivery_days, status, admin_notes, internal_notes, client_request_key, confirmed_at,
           converted_order_id, converted_order_number, created_at, updated_at
         )
         SELECT
@@ -2451,10 +2473,13 @@ function runSchemaMigrations(): void {
           ${colOrDef('tailor_staff_id', 'NULL')},
           ${colOrDef('tailor_name_snapshot', "''")},
           ${colOrDef('design_title_snapshot', "''")},
+          ${colOrDef('design_image_snapshot', "''")},
           user_id,
           customer_name,
+          ${colOrDef('customer_age', 'NULL')},
           customer_email,
           customer_phone,
+          ${colOrDef('selected_size', "''")},
           color_preference,
           ${colOrDef('fabric_preference', "''")},
           measurements_json,
@@ -2466,23 +2491,30 @@ function runSchemaMigrations(): void {
           ${colOrDef('quoted_price_snapshot', 'COALESCE(total_price, 0)')},
           total_price,
           ${colOrDef('agreed_price', 'NULL')},
+          ${colOrDef('tasks_enabled_snapshot', '0')},
+          ${colOrDef('pricing_mode', "'normal'")},
+          ${colOrDef('special_price_snapshot', 'NULL')},
+          ${colOrDef('task_session_key', "''")},
           estimated_delivery_days,
           CASE status
             WHEN 'Requested' THEN 'New Request'
-            WHEN 'Confirmed' THEN 'Deal Confirmed'
-            WHEN 'In Stitching' THEN 'Deal Confirmed'
-            WHEN 'Completed' THEN 'Deal Confirmed'
+            WHEN 'Confirmed' THEN 'Order Confirmed'
+            WHEN 'In Stitching' THEN 'Order Confirmed'
+            WHEN 'Completed' THEN 'Order Confirmed'
+            WHEN 'Deal Confirmed' THEN 'Order Confirmed'
+            WHEN 'Deal Rejected' THEN 'Order Rejected'
             WHEN 'New Request' THEN 'New Request'
             WHEN 'Contact Pending' THEN 'Contact Pending'
             WHEN 'Contacted' THEN 'Contacted'
             WHEN 'Discussion in Progress' THEN 'Discussion in Progress'
-            WHEN 'Deal Confirmed' THEN 'Deal Confirmed'
-            WHEN 'Deal Rejected' THEN 'Deal Rejected'
+            WHEN 'Order Confirmed' THEN 'Order Confirmed'
+            WHEN 'Order Rejected' THEN 'Order Rejected'
             WHEN 'Cancelled' THEN 'Cancelled'
             ELSE 'New Request'
           END,
           admin_notes,
           ${colOrDef('internal_notes', 'admin_notes')},
+          ${colOrDef('client_request_key', "''")},
           ${colOrDef('confirmed_at', 'NULL')},
           ${colOrDef('converted_order_id', 'NULL')},
           ${colOrDef('converted_order_number', "''")},
@@ -2492,6 +2524,7 @@ function runSchemaMigrations(): void {
         DROP TABLE tailor_design_bookings;
         ALTER TABLE tailor_design_bookings_migrated RENAME TO tailor_design_bookings;
         CREATE INDEX IF NOT EXISTS idx_tailor_bookings_user ON tailor_design_bookings(user_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tailor_bookings_client_req ON tailor_design_bookings(user_id, client_request_key) WHERE client_request_key != '';
         COMMIT;
       `);
     } catch (err) {
@@ -2501,6 +2534,9 @@ function runSchemaMigrations(): void {
       db.exec('PRAGMA foreign_keys = ON;');
     }
   }
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_tailor_bookings_client_req ON tailor_design_bookings(user_id, client_request_key) WHERE client_request_key != '';`
+  );
 
   const orderItemsInfo = db.prepare(`PRAGMA table_info(order_items)`).all() as Array<{
     name: string;
@@ -2760,6 +2796,12 @@ function runSchemaMigrations(): void {
   if (!oiColSet25.has('color_hex')) {
     db.exec(`ALTER TABLE order_items ADD COLUMN color_hex TEXT NOT NULL DEFAULT '';`);
   }
+  if (!oiColSet25.has('dress_cost_unit')) {
+    db.exec(`ALTER TABLE order_items ADD COLUMN dress_cost_unit REAL;`);
+  }
+  if (!oiColSet25.has('delivery_charge_unit')) {
+    db.exec(`ALTER TABLE order_items ADD COLUMN delivery_charge_unit REAL;`);
+  }
   db.exec(`
     UPDATE order_items
     SET color_hex = COALESCE(
@@ -2768,6 +2810,22 @@ function runSchemaMigrations(): void {
     )
     WHERE color_hex = '' AND variant_id IS NOT NULL;
   `);
+
+  // 26. Simplified 3-field Admin pricing columns (Customer Dress Price, Delivery Charges, Company Profit)
+  const pricingCols26 = db.prepare(`PRAGMA table_info(product_pricing)`).all() as Array<{ name: string }>;
+  const pricingColSet26 = new Set(pricingCols26.map((c) => c.name));
+  if (!pricingColSet26.has('customer_dress_price')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN customer_dress_price REAL;`);
+  }
+  if (!pricingColSet26.has('delivery_charges')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN delivery_charges REAL;`);
+  }
+  if (!pricingColSet26.has('delivery_charge')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN delivery_charge REAL;`);
+  }
+  if (!pricingColSet26.has('company_profit')) {
+    db.exec(`ALTER TABLE product_pricing ADD COLUMN company_profit REAL;`);
+  }
 
   // Backfill order_status_history for any existing orders missing history entries
   db.exec(`
@@ -2845,19 +2903,6 @@ function runSchemaMigrations(): void {
       updatedBy: 'system',
     })
   );
-
-  // 26. Simplified 3-Field Pricing Model on product_pricing (nullable for safe legacy compatibility)
-  const pricingCols26 = db.prepare(`PRAGMA table_info(product_pricing)`).all() as Array<{ name: string }>;
-  const pricingColSet26 = new Set(pricingCols26.map((c) => c.name));
-  if (!pricingColSet26.has('customer_dress_price')) {
-    db.exec(`ALTER TABLE product_pricing ADD COLUMN customer_dress_price REAL;`);
-  }
-  if (!pricingColSet26.has('delivery_charges')) {
-    db.exec(`ALTER TABLE product_pricing ADD COLUMN delivery_charges REAL;`);
-  }
-  if (!pricingColSet26.has('company_profit')) {
-    db.exec(`ALTER TABLE product_pricing ADD COLUMN company_profit REAL;`);
-  }
 
   // 27. Customer Phone Normalization & Backend SMS OTP Verification Challenges
   const userCols27 = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
@@ -3333,6 +3378,110 @@ function seedInitialData(): void {
         '/src/assets/images/category_kids_fashion_1796461402176.jpg',
         6
       );
+    }
+  }
+
+  // Ensure all 10 dedicated Girls product categories exist idempotently (zero dummy products added)
+  const requiredGirlsCategories: Array<{
+    name: string;
+    slug: string;
+    description: string;
+    imageUrl: string;
+    displayOrder: number;
+  }> = [
+    {
+      name: 'Kurtis',
+      slug: 'kurtis',
+      description: 'Effortless embroidered, straight-cut, and everyday designer kurtis for girls.',
+      imageUrl: '/demo-products/demo-womens-prod-01.jpg',
+      displayOrder: 21,
+    },
+    {
+      name: 'Kurta Sets',
+      slug: 'kurta-sets',
+      description: 'Coordinated two-piece and three-piece kurta sets with palazzos and dupattas.',
+      imageUrl: '/demo-products/demo-womens-prod-04.jpg',
+      displayOrder: 22,
+    },
+    {
+      name: 'Co-ord Sets',
+      slug: 'co-ord-sets',
+      description: 'Tailored two-piece co-ord sets crafted in satin, linen, and cotton blends.',
+      imageUrl: '/demo-products/demo-womens-prod-11.jpg',
+      displayOrder: 23,
+    },
+    {
+      name: 'Western Dresses',
+      slug: 'western-dresses',
+      description: 'Contemporary mini, midi, wrap, and structured western dresses for girls.',
+      imageUrl: '/demo-products/demo-womens-prod-20.jpg',
+      displayOrder: 24,
+    },
+    {
+      name: 'Party Wear',
+      slug: 'party-wear',
+      description: 'Evening statement silhouettes, cocktail dresses, and celebration wear.',
+      imageUrl: '/demo-products/demo-womens-prod-24.jpg',
+      displayOrder: 25,
+    },
+    {
+      name: 'Tops & Bottom Wear',
+      slug: 'tops-bottom-wear',
+      description: 'Tailored blouses, shirts, wide-leg trousers, and everyday bottom wear.',
+      imageUrl: '/demo-products/demo-womens-prod-15.jpg',
+      displayOrder: 26,
+    },
+    {
+      name: 'Maxi Dresses',
+      slug: 'maxi-dresses',
+      description: 'Flowing floor-length maxi dresses for effortless daytime and evening styling.',
+      imageUrl: '/src/assets/images/dress_obsidian_midi_1796290088558.jpg',
+      displayOrder: 27,
+    },
+    {
+      name: 'Lehengas',
+      slug: 'lehengas',
+      description: 'Festive and celebration lehengas tailored with heirloom detailing.',
+      imageUrl: '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg',
+      displayOrder: 28,
+    },
+    {
+      name: 'Sarees',
+      slug: 'sarees',
+      description: 'Graceful handwoven, silk, and pre-draped saree silhouettes for girls.',
+      imageUrl: '/src/assets/images/dress_cobalt_draped_gown_1796290089178.jpg',
+      displayOrder: 29,
+    },
+    {
+      name: 'Jumpsuits',
+      slug: 'jumpsuits',
+      description: 'Sharp tailored and relaxed silhouette jumpsuits for modern occasions.',
+      imageUrl: '/demo-products/demo-womens-prod-32.jpg',
+      displayOrder: 30,
+    },
+    {
+      name: 'Stitching Dresses',
+      slug: 'stitching-dresses',
+      description: 'Custom-stitched dresses crafted from Admin-approved atelier designs — submit a stitching order request and our team will call within 12 hours.',
+      imageUrl: '/src/assets/images/stitch_service_couture_1796642622465.jpg',
+      displayOrder: 31,
+    },
+  ];
+
+  const findGirlsCategory = db.prepare(
+    `SELECT id FROM categories
+     WHERE LOWER(slug) = LOWER(?)
+        OR (LOWER(TRIM(name)) = LOWER(?) AND parent_section IN ('Womens', 'Traditional', 'Special'))
+     LIMIT 1`
+  );
+  const insertGirlsCategory = db.prepare(
+    `INSERT INTO categories (name, slug, description, parent_section, image_url, display_order, is_active)
+     VALUES (?, ?, ?, 'Womens', ?, ?, 1)`
+  );
+  for (const cat of requiredGirlsCategories) {
+    const existingCat = findGirlsCategory.get(cat.slug, cat.name) as { id: number } | undefined;
+    if (!existingCat) {
+      insertGirlsCategory.run(cat.name, cat.slug, cat.description, cat.imageUrl, cat.displayOrder);
     }
   }
 

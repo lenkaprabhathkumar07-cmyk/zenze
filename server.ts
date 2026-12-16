@@ -76,8 +76,10 @@ async function startServer(): Promise<void> {
       }
       try {
         const vite = await vitePromise;
+        if (res.writableEnded || res.destroyed) return;
         vite.middlewares(req, res, next);
       } catch (err) {
+        if (res.headersSent || res.destroyed) return;
         next(err);
       }
     });
@@ -92,8 +94,10 @@ async function startServer(): Promise<void> {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        if (res.headersSent || res.destroyed) return;
         res.status(200).set({ 'Content-Type': 'text/html' }).end(transformed);
       } catch (err) {
+        if (res.headersSent || res.destroyed) return;
         next(err);
       }
     });
@@ -108,6 +112,17 @@ async function startServer(): Promise<void> {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  server.on('clientError', (err: NodeJS.ErrnoException, socket) => {
+    if (err?.code === 'ECONNRESET' || !socket.writable) {
+      return;
+    }
+    try {
+      socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    } catch {
+      // ignore socket write errors on closed connections
+    }
+  });
 
   server.listen(PORT, HOST, () => {
     console.log(`ZENZE server listening on http://${HOST}:${PORT}`);
@@ -155,9 +170,19 @@ async function startServer(): Promise<void> {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
+const TRANSIENT_SOCKET_ERROR_CODES = new Set([
+  'EPIPE',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECANCELED',
+  'ERR_STREAM_WRITE_AFTER_END',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_SOCKET_CLOSED',
+]);
+
 process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
   const code = err?.code || '';
-  if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_WRITE_AFTER_END') {
+  if (TRANSIENT_SOCKET_ERROR_CODES.has(code)) {
     console.warn('Ignored transient socket error in ZENZE server:', code);
     return;
   }

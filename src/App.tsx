@@ -15,6 +15,7 @@ import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
 import { CustomerPortalPage } from './pages/CustomerPortalPage';
 import { DriverPickupDashboard } from './pages/DriverPickupDashboard';
 import { GamesTasksPage } from './pages/GamesTasksPage';
+import { GirlsCategoryPage } from './pages/GirlsCategoryPage';
 import { IntroLandingPage } from './pages/IntroLandingPage';
 import { MeasurementFormPage } from './pages/MeasurementFormPage';
 import { MensFashionPage } from './pages/MensFashionPage';
@@ -173,6 +174,10 @@ function RouterView() {
     content = <WomensInstantPage />;
   } else if (path === '/womens/stitch' || path === '/girls/stitch') {
     content = <StitchMyDressPage />;
+  } else if (path.startsWith('/girls/category/') || path.startsWith('/womens/category/')) {
+    const prefix = path.startsWith('/girls/category/') ? '/girls/category/' : '/womens/category/';
+    const slug = decodeURIComponent(path.slice(prefix.length));
+    content = <GirlsCategoryPage slug={slug} />;
   } else if (path === '/about') {
     content = <AboutPage />;
   } else if (path === '/contact' || path === '/support') {

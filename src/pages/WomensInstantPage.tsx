@@ -65,9 +65,35 @@ export function WomensInstantPage() {
     return products.filter((p) => isGirlsParentSection(p.parentSection));
   }, [products]);
 
-  const womensCategories = useMemo(
-    () => categories.filter((c) => isGirlsParentSection(c.parentSection)),
-    [categories]
+  const womensCategories = useMemo(() => {
+    const coreSlugsOrder = [
+      'kurtis',
+      'kurta-sets',
+      'co-ord-sets',
+      'western-dresses',
+      'party-wear',
+      'tops-bottom-wear',
+      'maxi-dresses',
+      'lehengas',
+      'sarees',
+      'jumpsuits',
+      'stitching-dresses',
+    ];
+    return categories
+      .filter((c) => c.isActive && isGirlsParentSection(c.parentSection))
+      .sort((a, b) => {
+        const ai = coreSlugsOrder.indexOf(a.slug.toLowerCase());
+        const bi = coreSlugsOrder.indexOf(b.slug.toLowerCase());
+        if (ai !== -1 && bi !== -1) return ai - bi;
+        if (ai !== -1) return -1;
+        if (bi !== -1) return 1;
+        return a.displayOrder - b.displayOrder || a.id - b.id;
+      });
+  }, [categories]);
+
+  const womensReadyCategories = useMemo(
+    () => womensCategories.filter((c) => c.slug.toLowerCase() !== 'stitching-dresses'),
+    [womensCategories]
   );
 
   const activeSections = useMemo(() => {
@@ -193,6 +219,19 @@ export function WomensInstantPage() {
       <section className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/80 dark:bg-[#141417]/80 backdrop-blur-sm">
         <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-4 space-y-3">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+            {womensCategories.map((cat) => (
+              <button
+                key={`cat-link-${cat.id}`}
+                type="button"
+                onClick={() => navigate(`/girls/category/${encodeURIComponent(cat.slug)}`)}
+                className="min-h-[34px] px-3 py-1 rounded-md border border-[#8C1D2F]/30 bg-[#FFF8F8] dark:bg-[#231518] text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F] hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {cat.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
             {activeSections.map((sec) => (
               <button
                 key={sec.id}
@@ -233,7 +272,7 @@ export function WomensInstantPage() {
                 className="px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               >
                 <option value="all">All Categories</option>
-                {womensCategories.map((c) => (
+                {womensReadyCategories.map((c) => (
                   <option key={c.id} value={String(c.id)}>
                     {c.name}
                   </option>

@@ -198,6 +198,14 @@ export function StitchMyDressPage() {
     Record<number, { unlocked: boolean; sessionKey: string; specialPrice?: number | null }>
   >({});
   const [modalImageIdx, setModalImageIdx] = useState(0);
+  const [bookingFullName, setBookingFullName] = useState('');
+  const [bookingAge, setBookingAge] = useState('');
+  const [bookingPhone, setBookingPhone] = useState('');
+  const [bookingEmail, setBookingEmail] = useState('');
+  const [bookingSelectedSize, setBookingSelectedSize] = useState('');
+  const [bookingClientKey, setBookingClientKey] = useState('');
+  const [bookingFormError, setBookingFormError] = useState<string | null>(null);
+  const [showOptionalPrefs, setShowOptionalPrefs] = useState(false);
   const [bookingColor, setBookingColor] = useState('');
   const [bookingFabricPref, setBookingFabricPref] = useState('');
   const [bookingRequiredDate, setBookingRequiredDate] = useState('');
@@ -210,6 +218,8 @@ export function StitchMyDressPage() {
   });
   const [bookingNotes, setBookingNotes] = useState('');
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
+  const [confirmationModalOpen, setConfirmationModalOpen] = useState(false);
+  const [lastSubmittedRequest, setLastSubmittedRequest] = useState<TailorDesignBookingRecord | null>(null);
   const [requestBannerMessage, setRequestBannerMessage] = useState<string | null>(null);
   const [myTailorBookings, setMyTailorBookings] = useState<TailorDesignBookingRecord[]>([]);
 
@@ -380,7 +390,7 @@ export function StitchMyDressPage() {
       'Contact Pending',
       'Contacted',
       'Discussion in Progress',
-      'Deal Confirmed',
+      'Order Confirmed',
     ]);
     for (const bk of myTailorBookings) {
       if (openStatuses.has(bk.status) && !bk.convertedOrderId && !map.has(bk.tailorDesignId)) {
@@ -396,13 +406,13 @@ export function StitchMyDressPage() {
   ) => {
     if (!customerToken) {
       setAuthModalOpen(true);
-      showToast('Please sign in to request a tailor design.');
+      showToast('Please sign in to submit a stitching order request.');
       return;
     }
     const existingOpen = activeOpenRequestByDesignId.get(design.id);
     if (existingOpen) {
       showToast(
-        `Request ${existingOpen.bookingNumber} is already submitted (${existingOpen.status}). Our ZENZE team will contact you shortly.`
+        `Request ${existingOpen.bookingNumber} is already submitted (${existingOpen.status}). Our ZENZE Customer Care team will contact you within 12 hours.`
       );
       return;
     }
@@ -410,9 +420,21 @@ export function StitchMyDressPage() {
     const useSpecial =
       mode === 'task_completion' &&
       Boolean(design.tasksEnabled && design.taskCompletionPrice != null && unlockInfo?.unlocked && unlockInfo.sessionKey);
+    const reqKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `sr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     setBookingPricingMode(useSpecial ? 'task_completion' : 'normal');
     setBookingTaskSessionKey(useSpecial ? unlockInfo!.sessionKey : '');
     setModalImageIdx(0);
+    setBookingFullName(customerUser?.name || '');
+    setBookingAge('');
+    setBookingPhone(customerUser?.phone || '');
+    setBookingEmail(customerUser?.email || '');
+    setBookingSelectedSize('');
+    setBookingClientKey(reqKey);
+    setBookingFormError(null);
+    setShowOptionalPrefs(false);
     setBookingColor('');
     setBookingFabricPref(design.fabricType || '');
     setBookingRequiredDate('');
@@ -424,12 +446,37 @@ export function StitchMyDressPage() {
 
   const handleSubmitTailorBooking = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bookingModalDesign) return;
+    if (!bookingModalDesign || bookingSubmitting) return;
     if (!customerToken) {
       setAuthModalOpen(true);
       showToast('Please sign in to submit your request.');
       return;
     }
+
+    const cleanName = bookingFullName.trim();
+    const ageNum = Number(bookingAge);
+    const cleanPhone = bookingPhone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanEmail = bookingEmail.trim();
+
+    if (cleanName.length < 2) {
+      setBookingFormError('Please enter your Full Name (at least 2 characters).');
+      return;
+    }
+    if (!Number.isInteger(ageNum) || ageNum < 1 || ageNum > 120) {
+      setBookingFormError('Please enter a valid Age between 1 and 120.');
+      return;
+    }
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      setBookingFormError('Please enter a valid Phone Number (10 to 15 digits).');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setBookingFormError('Please enter a valid Email Address.');
+      return;
+    }
+
+    setBookingFormError(null);
     setBookingSubmitting(true);
     try {
       const res = await apiRequest<{
@@ -441,6 +488,12 @@ export function StitchMyDressPage() {
         token: customerToken,
         body: {
           tailorDesignId: bookingModalDesign.id,
+          fullName: cleanName,
+          age: ageNum,
+          phone: cleanPhone,
+          email: cleanEmail,
+          selectedSize: bookingSelectedSize,
+          clientRequestKey: bookingClientKey,
           pricingMode: bookingPricingMode,
           taskSessionKey: bookingPricingMode === 'task_completion' ? bookingTaskSessionKey : undefined,
           colorPreference: bookingColor,
@@ -448,17 +501,22 @@ export function StitchMyDressPage() {
           requiredDate: bookingRequiredDate,
           measurements: bookingMeasurements,
           deliveryAddress: {
-            fullName: customerUser?.name || '',
-            phone: customerUser?.phone || '',
+            fullName: cleanName,
+            phone: cleanPhone,
             ...bookingAddress,
           },
           specialInstructions: bookingNotes,
         },
       });
-      const createdReq = res.request || res.booking;
+      const createdReq = res.request || res.booking || null;
       if (createdReq) {
-        setMyTailorBookings((prev) => [createdReq, ...prev]);
+        setMyTailorBookings((prev) =>
+          prev.some((item) => item.id === createdReq.id)
+            ? prev
+            : [createdReq, ...prev]
+        );
       }
+      setLastSubmittedRequest(createdReq);
       setBookingModalDesign(null);
       setBookingPricingMode('normal');
       setBookingTaskSessionKey('');
@@ -468,12 +526,12 @@ export function StitchMyDressPage() {
       setBookingMeasurements(EMPTY_MEASUREMENTS);
       setBookingAddress({ line1: '', city: '', state: '', pincode: '' });
       setBookingNotes('');
-      const confirmationText =
-        res.message || 'Your request has been submitted. Our ZENZE team will contact you shortly.';
-      setRequestBannerMessage(confirmationText);
-      showToast(confirmationText);
+      setRequestBannerMessage('Your Request Has Been Submitted!');
+      setConfirmationModalOpen(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to submit design request.');
+      const msg = err instanceof Error ? err.message : 'Failed to submit order request.';
+      setBookingFormError(msg);
+      showToast(msg);
     } finally {
       setBookingSubmitting(false);
     }
@@ -1191,13 +1249,13 @@ export function StitchMyDressPage() {
               <div className="p-4 sm:p-5 rounded-2xl border border-[#16A34A]/40 bg-[#DCFCE7]/70 dark:bg-[#14532D]/35 flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-[#15803D] dark:text-[#86EFAC] shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-[#14532D] dark:text-[#DCFCE7]">
-                      {requestBannerMessage}
+                  <div className="space-y-1 text-xs sm:text-sm text-[#14532D] dark:text-[#DCFCE7]">
+                    <p className="font-semibold">Your Request Has Been Submitted!</p>
+                    <p>Thank you for choosing ZENZE!</p>
+                    <p>
+                      Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details.
                     </p>
-                    <p className="text-xs text-[#166534] dark:text-[#BBF7D0]">
-                      Our team reviews your selected design and contacts you on your registered mobile number to finalize fabric, measurements, delivery schedule, and price.
-                    </p>
+                    <p className="font-medium">Please wait for our call.</p>
                   </div>
                 </div>
                 <button
@@ -1415,7 +1473,7 @@ export function StitchMyDressPage() {
                                 onClick={() => openRequestDesignModal(design, 'task_completion')}
                                 className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] text-white hover:bg-[#731625] text-xs font-semibold transition-colors cursor-pointer"
                               >
-                                Request at ZENZE UNLOCK Price ({formatINR(specialRequestPrice)})
+                                Order at ZENZE UNLOCK Price ({formatINR(specialRequestPrice)})
                               </button>
                             ) : (
                               <button
@@ -1429,9 +1487,9 @@ export function StitchMyDressPage() {
                             <button
                               type="button"
                               onClick={() => openRequestDesignModal(design, 'normal')}
-                              className="w-full min-h-[38px] py-2 px-4 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] hover:border-[#141413] text-xs font-medium transition-colors cursor-pointer"
+                              className="w-full min-h-[38px] py-2 px-4 rounded-lg border border-[#141413] dark:border-[#F5F3EE] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] text-xs font-semibold transition-colors cursor-pointer"
                             >
-                              Request Directly at Normal Dress Price ({formatINR(totalQuoted)})
+                              Order ({formatINR(totalQuoted)})
                             </button>
                           </div>
                         ) : (
@@ -1440,7 +1498,7 @@ export function StitchMyDressPage() {
                             onClick={() => openRequestDesignModal(design, 'normal')}
                             className="w-full min-h-[42px] py-2.5 px-4 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#3A3937] dark:hover:bg-[#E2DFD7] text-xs font-semibold transition-colors cursor-pointer"
                           >
-                            Request This Design
+                            Order
                           </button>
                         )}
                       </div>
@@ -1492,9 +1550,10 @@ export function StitchMyDressPage() {
                             <div className="font-semibold text-sm truncate">{bk.designTitle}</div>
                             <div className="text-[#6B6862] dark:text-[#A39F97]">
                               Tailor: {bk.tailorName} · Requested {formatDate(bk.createdAt)}
+                              {bk.selectedSize ? ` · Size: ${bk.selectedSize}` : ''}
                             </div>
                             <div className="font-mono-tabular font-semibold mt-0.5">
-                              {bk.agreedPrice && bk.agreedPrice > 0 ? 'Agreed Price: ' : 'Quoted: '}
+                              {bk.agreedPrice && bk.agreedPrice > 0 ? 'Agreed Price: ' : 'Price: '}
                               {formatINR(effectivePrice)} · Est. {bk.estimatedDeliveryDays} days
                             </div>
                             {bk.pricingMode === 'task_completion' && (
@@ -1530,17 +1589,18 @@ export function StitchMyDressPage() {
         )}
       </div>
 
-      {/* Request This Design Modal (Consultation Request — NO instant order or payment) */}
+      {/* Stitching Order Request Modal (NO automatic confirmed order or payment collection) */}
       {bookingModalDesign && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <form
             onSubmit={handleSubmitTailorBooking}
+            noValidate
             className="w-full max-w-xl my-auto rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 sm:p-6 space-y-4 text-xs max-h-[92dvh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                  Request This Design · By {bookingModalDesign.tailorName}
+                  Stitching Order Request · By {bookingModalDesign.tailorName}
                 </div>
                 <h3 className="font-display text-xl font-semibold break-words">
                   {bookingModalDesign.title}
@@ -1574,17 +1634,17 @@ export function StitchMyDressPage() {
                   <div className="font-semibold">
                     {bookingModalDesign.categoryName || bookingModalDesign.dressType}
                   </div>
+                  {bookingModalDesign.description && (
+                    <p className="text-[#57544F] dark:text-[#B5B0A8] line-clamp-2">
+                      {bookingModalDesign.description}
+                    </p>
+                  )}
                   {(bookingModalDesign.fabricType || bookingModalDesign.fabricInfo) && (
                     <div className="text-[#57544F] dark:text-[#B5B0A8]">
                       <strong>Fabric:</strong>{' '}
                       {[bookingModalDesign.fabricType, bookingModalDesign.fabricInfo]
                         .filter(Boolean)
                         .join(' — ')}
-                    </div>
-                  )}
-                  {bookingModalDesign.stitchingDetails && (
-                    <div className="text-[#57544F] dark:text-[#B5B0A8]">
-                      <strong>Stitching:</strong> {bookingModalDesign.stitchingDetails}
                     </div>
                   )}
                   {bookingPricingMode === 'task_completion' &&
@@ -1608,7 +1668,7 @@ export function StitchMyDressPage() {
                     </div>
                   ) : (
                     <div className="font-mono-tabular font-bold text-sm pt-1">
-                      Quoted Total: {formatINR(
+                      Dress Price: {formatINR(
                         Number(bookingModalDesign.totalPrice || 0) > 0
                           ? Number(bookingModalDesign.totalPrice)
                           : Number(bookingModalDesign.fabricPrice ?? bookingModalDesign.startingPrice ?? 0) +
@@ -1642,110 +1702,238 @@ export function StitchMyDressPage() {
               )}
             </div>
 
+            {bookingFormError && (
+              <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium">
+                {bookingFormError}
+              </div>
+            )}
+
+            {/* Required Customer Details */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Colour Preference</label>
+                <label className="block font-semibold mb-1" htmlFor="stitch-full-name">
+                  Full Name <span className="text-[#DC2626]">*</span>
+                </label>
                 <input
+                  id="stitch-full-name"
                   type="text"
-                  value={bookingColor}
-                  onChange={(e) => setBookingColor(e.target.value)}
-                  placeholder="Keep original or specify shade"
+                  required
+                  value={bookingFullName}
+                  onChange={(e) => setBookingFullName(e.target.value)}
+                  placeholder="Enter your full name"
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
+
               <div>
-                <label className="block font-semibold mb-1">Fabric / Cloth Preference</label>
+                <label className="block font-semibold mb-1" htmlFor="stitch-age">
+                  Age <span className="text-[#DC2626]">*</span>
+                </label>
                 <input
-                  type="text"
-                  value={bookingFabricPref}
-                  onChange={(e) => setBookingFabricPref(e.target.value)}
-                  placeholder="e.g. Same as design or Pure Silk"
+                  id="stitch-age"
+                  type="number"
+                  required
+                  min={1}
+                  max={120}
+                  value={bookingAge}
+                  onChange={(e) => setBookingAge(e.target.value)}
+                  placeholder="e.g. 26"
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1" htmlFor="stitch-phone">
+                  Phone Number <span className="text-[#DC2626]">*</span>
+                </label>
+                <input
+                  id="stitch-phone"
+                  type="tel"
+                  required
+                  value={bookingPhone}
+                  onChange={(e) => setBookingPhone(e.target.value)}
+                  placeholder="e.g. +91 9876543210"
+                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1" htmlFor="stitch-email">
+                  Email Address <span className="text-[#DC2626]">*</span>
+                </label>
+                <input
+                  id="stitch-email"
+                  type="email"
+                  required
+                  value={bookingEmail}
+                  onChange={(e) => setBookingEmail(e.target.value)}
+                  placeholder="you@example.com"
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block font-semibold mb-1.5">
-                Preferred Measurements (Optional — can also be confirmed on call)
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {(
-                  [
-                    ['chest', 'Chest / Bust (in)'],
-                    ['waist', 'Waist (in)'],
-                    ['hips', 'Hips (in)'],
-                    ['shoulder', 'Shoulder (in)'],
-                    ['sleeveLength', 'Sleeve (in)'],
-                    ['dressLength', 'Length (in)'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <div key={k}>
-                    <label className="block text-[11px] text-[#6B6862] mb-1">{lbl}</label>
-                    <input
-                      type="text"
-                      value={bookingMeasurements[k]}
-                      onChange={(e) =>
-                        setBookingMeasurements((prev) => ({ ...prev, [k]: e.target.value }))
-                      }
-                      placeholder="e.g. 36"
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            {/* Optional Size Selection (S, M, L, XL, XXL) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="font-semibold">
+                  Size <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
+                </label>
+                {bookingSelectedSize && (
+                  <button
+                    type="button"
+                    onClick={() => setBookingSelectedSize('')}
+                    className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] underline cursor-pointer"
+                  >
+                    Clear size selection
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(['S', 'M', 'L', 'XL', 'XXL'] as const).map((sz) => {
+                  const selected = bookingSelectedSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setBookingSelectedSize((prev) => (prev === sz ? '' : sz))}
+                      className={`min-w-[48px] min-h-[38px] px-3.5 py-1.5 rounded-lg border font-semibold transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413]'
+                          : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                You may submit this request without selecting a size. Our Customer Care team can finalize measurements with you by phone.
+              </p>
+            </div>
+
+            {/* Collapsible Optional Tailoring Preferences */}
+            <div className="border-t border-[#E8E4DC] dark:border-[#27272C] pt-2">
+              <button
+                type="button"
+                onClick={() => setShowOptionalPrefs((v) => !v)}
+                className="text-[11px] font-semibold text-[#57544F] dark:text-[#B5B0A8] underline cursor-pointer"
+              >
+                {showOptionalPrefs
+                  ? 'Hide Optional Notes & Measurements'
+                  : '+ Add Optional Notes, Colour or Measurements'}
+              </button>
+
+              {showOptionalPrefs && (
+                <div className="space-y-3 mt-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">Colour Preference</label>
+                      <input
+                        type="text"
+                        value={bookingColor}
+                        onChange={(e) => setBookingColor(e.target.value)}
+                        placeholder="Keep original or specify shade"
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Fabric / Cloth Preference</label>
+                      <input
+                        type="text"
+                        value={bookingFabricPref}
+                        onChange={(e) => setBookingFabricPref(e.target.value)}
+                        placeholder="e.g. Same as design or Pure Silk"
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1.5">
+                      Preferred Measurements (Optional)
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          ['chest', 'Chest / Bust (in)'],
+                          ['waist', 'Waist (in)'],
+                          ['hips', 'Hips (in)'],
+                          ['shoulder', 'Shoulder (in)'],
+                          ['sleeveLength', 'Sleeve (in)'],
+                          ['dressLength', 'Length (in)'],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <div key={k}>
+                          <label className="block text-[11px] text-[#6B6862] mb-1">{lbl}</label>
+                          <input
+                            type="text"
+                            value={bookingMeasurements[k]}
+                            onChange={(e) =>
+                              setBookingMeasurements((prev) => ({ ...prev, [k]: e.target.value }))
+                            }
+                            placeholder="e.g. 36"
+                            className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1 flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>Required By Date (Optional)</span>
+                      </label>
+                      <input
+                        type="date"
+                        value={bookingRequiredDate}
+                        onChange={(e) => setBookingRequiredDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1 flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>City & Pincode (Optional)</span>
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={bookingAddress.city}
+                          onChange={(e) => setBookingAddress((p) => ({ ...p, city: e.target.value }))}
+                          placeholder="City"
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                        <input
+                          type="text"
+                          value={bookingAddress.pincode}
+                          onChange={(e) => setBookingAddress((p) => ({ ...p, pincode: e.target.value }))}
+                          placeholder="Pincode"
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1">Special Notes</label>
+                    <textarea
+                      rows={2}
+                      value={bookingNotes}
+                      onChange={(e) => setBookingNotes(e.target.value)}
+                      placeholder="Share custom tweaks, delivery notes, or best time for Customer Care to call..."
+                      className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     />
                   </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold mb-1 flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" />
-                  <span>Required By Date (Optional)</span>
-                </label>
-                <input
-                  type="date"
-                  value={bookingRequiredDate}
-                  onChange={(e) => setBookingRequiredDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>City & Pincode (Optional)</span>
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={bookingAddress.city}
-                    onChange={(e) => setBookingAddress((p) => ({ ...p, city: e.target.value }))}
-                    placeholder="City"
-                    className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                  <input
-                    type="text"
-                    value={bookingAddress.pincode}
-                    onChange={(e) => setBookingAddress((p) => ({ ...p, pincode: e.target.value }))}
-                    placeholder="Pincode"
-                    className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
                 </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold mb-1">Delivery Address / Special Notes</label>
-              <textarea
-                rows={2}
-                value={bookingNotes}
-                onChange={(e) => setBookingNotes(e.target.value)}
-                placeholder="Share street address, neckline tweaks, event notes, or best time for our ZENZE team to call you..."
-                className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
+              )}
             </div>
 
             <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
-              No payment is collected now. After submission, our ZENZE team will call your registered account phone number to verify details and confirm the final quote before creating your order.
+              Submitting this form creates an order request only. No payment is collected now — our ZENZE Customer Care team will call you within 12 hours to discuss and confirm your dress order.
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
@@ -1762,10 +1950,62 @@ export function StitchMyDressPage() {
                 className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                <span>{bookingSubmitting ? 'Submitting Request...' : 'Submit Design Request'}</span>
+                <span>{bookingSubmitting ? 'Submitting Request...' : 'Submit Order Request'}</span>
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Exact Confirmation Dialog After Successful Stitching Request Submission */}
+      {confirmationModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-6 space-y-4 text-center shadow-xl">
+            <div className="w-12 h-12 rounded-full bg-[#DCFCE7] dark:bg-[#14532D] text-[#15803D] dark:text-[#86EFAC] flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+
+            <h3 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Your Request Has Been Submitted!
+            </h3>
+
+            <div className="space-y-3 text-sm text-[#57544F] dark:text-[#D6D1C7] leading-relaxed">
+              <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Thank you for choosing ZENZE!
+              </p>
+              <p>
+                Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details.
+              </p>
+              <p className="font-medium text-[#141413] dark:text-[#F5F3EE]">
+                Please wait for our call.
+              </p>
+            </div>
+
+            {lastSubmittedRequest && (
+              <div className="p-3 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs space-y-1 text-left">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#6B6862]">Request ID:</span>
+                  <span className="font-mono-tabular font-semibold">{lastSubmittedRequest.bookingNumber}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#6B6862]">Dress:</span>
+                  <span className="font-semibold truncate">{lastSubmittedRequest.designTitle}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#6B6862]">Status:</span>
+                  <span className="font-semibold">{lastSubmittedRequest.status}</span>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setConfirmationModalOpen(false)}
+              className="w-full min-h-[42px] px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
         </div>
       )}
 

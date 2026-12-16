@@ -27,6 +27,7 @@ import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
 import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
+import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
 import type { Category, Product, UserProfile } from '../../shared/types';
 import { AdminPickupTutorialVideo } from './AdminPickupTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
@@ -57,7 +58,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'products', label: 'Products', icon: ShoppingBag },
   { id: 'add_product', label: 'Add New Product', icon: Plus },
-  { id: 'stitch_requests', label: 'Stitch My Dress Requests', icon: Scissors },
+  { id: 'stitch_requests', label: 'Stitching Order Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
   { id: 'reviews', label: 'Reviews Moderation', icon: Star },
   { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
@@ -83,6 +84,7 @@ export function AdminPanel() {
   const [productFilter, setProductFilter] = useState<
     'all' | 'ready_to_ship' | 'custom_stitching' | 'real_only' | 'demo_only'
   >('all');
+  const [productCategoryFilter, setProductCategoryFilter] = useState<string>('all');
   const [productSearch, setProductSearch] = useState('');
   const [demoBulkBusy, setDemoBulkBusy] = useState(false);
   const [setupState, setSetupState] = useState<{
@@ -371,6 +373,7 @@ export function AdminPanel() {
     if (productFilter === 'custom_stitching' && p.productType !== 'custom_stitching') return false;
     if (productFilter === 'real_only' && p.isDemo) return false;
     if (productFilter === 'demo_only' && !p.isDemo) return false;
+    if (productCategoryFilter !== 'all' && String(p.categoryId) !== productCategoryFilter) return false;
     if (productSearch.trim()) {
       const q = productSearch.trim().toLowerCase();
       return (
@@ -574,6 +577,55 @@ export function AdminPanel() {
                     ))}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={productCategoryFilter}
+                      onChange={(e) => setProductCategoryFilter(e.target.value)}
+                      aria-label="Filter products by category"
+                      className="px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs"
+                    >
+                      <option value="all">All Categories</option>
+                      {adminCategories.some(
+                        (c) =>
+                          isGirlsParentSection(c.parentSection) &&
+                          c.slug.toLowerCase() !== 'stitching-dresses'
+                      ) && (
+                        <optgroup label="Girls Categories">
+                          {adminCategories
+                            .filter(
+                              (c) =>
+                                isGirlsParentSection(c.parentSection) &&
+                                c.slug.toLowerCase() !== 'stitching-dresses'
+                            )
+                            .map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {adminCategories.some((c) => isMensParentSection(c.parentSection)) && (
+                        <optgroup label="Men's Categories">
+                          {adminCategories
+                            .filter((c) => isMensParentSection(c.parentSection))
+                            .map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {adminCategories.some((c) => resolveDepartmentGender(c.parentSection) === 'Kids') && (
+                        <optgroup label="Kids Categories">
+                          {adminCategories
+                            .filter((c) => resolveDepartmentGender(c.parentSection) === 'Kids')
+                            .map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </select>
                     <input
                       type="text"
                       value={productSearch}
@@ -716,21 +768,28 @@ export function AdminPanel() {
                           <td className="py-3 pr-4">
                             <button
                               type="button"
+                              title={p.isPublished ? 'Click to deactivate product' : 'Click to activate product'}
                               onClick={async () => {
+                                const nextState = !p.isPublished;
                                 await apiRequest(`/api/admin/products/${p.id}`, {
                                   method: 'PUT',
                                   token: adminToken,
-                                  body: { isPublished: !p.isPublished },
+                                  body: { isPublished: nextState },
                                 });
                                 await refreshAll();
+                                setCatalogNotice(
+                                  nextState
+                                    ? `"${p.name}" activated and visible in storefront.`
+                                    : `"${p.name}" deactivated and hidden from storefront.`
+                                );
                               }}
                               className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
                                 p.isPublished
                                   ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
-                                  : 'bg-[#F3F4F6] text-[#4B5563]'
+                                  : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
                               }`}
                             >
-                              {p.isPublished ? 'Published' : 'Hidden'}
+                              {p.isPublished ? 'Active' : 'Inactive'}
                             </button>
                           </td>
                           <td className="py-3 text-right whitespace-nowrap space-x-1.5">

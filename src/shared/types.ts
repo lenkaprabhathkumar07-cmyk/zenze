@@ -1425,8 +1425,8 @@ export type StitchRequestStatus =
   | 'Contact Pending'
   | 'Contacted'
   | 'Discussion in Progress'
-  | 'Deal Confirmed'
-  | 'Deal Rejected'
+  | 'Order Confirmed'
+  | 'Order Rejected'
   | 'Cancelled';
 
 export interface StitchRequestDeliveryAddress {
@@ -1449,13 +1449,16 @@ export interface TailorDesignBookingRecord {
   designDescription?: string;
   dressCategory?: string;
   designImages?: string[];
+  designImageSnapshot?: string;
   fabricDetails?: string;
   stitchingDetails?: string;
   tailorName: string;
   userId: number;
   customerName: string;
+  customerAge?: number | null;
   customerEmail: string;
   customerPhone?: string;
+  selectedSize?: string;
   colorPreference: string;
   fabricPreference: string;
   measurements: Record<string, string>;

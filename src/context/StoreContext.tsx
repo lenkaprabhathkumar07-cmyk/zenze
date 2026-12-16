@@ -140,7 +140,9 @@ export function getParentRoute(fullRoute: string): string {
     path === '/womens/instant' ||
     path === '/girls/instant' ||
     path === '/womens/stitch' ||
-    path === '/girls/stitch'
+    path === '/girls/stitch' ||
+    path.startsWith('/womens/category/') ||
+    path.startsWith('/girls/category/')
   ) {
     return '/womens';
   }

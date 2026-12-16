@@ -39,8 +39,8 @@ const BOOKING_STATUSES: TailorDesignBookingRecord['status'][] = [
   'Contact Pending',
   'Contacted',
   'Discussion in Progress',
-  'Deal Confirmed',
-  'Deal Rejected',
+  'Order Confirmed',
+  'Order Rejected',
   'Cancelled',
 ];
 
