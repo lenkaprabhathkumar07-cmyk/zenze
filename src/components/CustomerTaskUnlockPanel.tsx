@@ -1,15 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, ChevronRight, RefreshCw } from 'lucide-react';
+import { Award, ChevronRight, Lightbulb, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
 import { formatINR } from '../lib/format';
 import type {
-  ChallengeDifficulty,
-  CustomerProductTaskItem,
-  CustomerProductTaskSession,
-  TaskSubmissionStatus,
+  CustomerMysterySession,
+  CustomerMysterySlotItem,
+  MysteryLevelStatus,
 } from '../shared/types';
-import { ChallengeArenaModal } from './games/ChallengeArenaModal';
+import { Mystery3DViewport } from './mystery3d/Mystery3DViewport';
 
 export interface TaskSessionProgressMeta {
   approvedCount: number;
@@ -58,20 +57,18 @@ function getOrCreateTaskSessionKey(): string {
   }
 }
 
-function formatDifficulty(_diff: ChallengeDifficulty): string {
-  return 'Medium';
+function tierTextTone(tier: CustomerMysterySlotItem['difficultyTier']): string {
+  if (tier === 'Easy') return 'text-[#166534] dark:text-[#86EFAC] font-semibold';
+  if (tier === 'Extremely Hard' || tier === 'Brutal' || tier === 'Master Mystery') {
+    return 'text-[#8C1D2F] dark:text-[#E06D7E] font-semibold';
+  }
+  return 'text-[#B45309] dark:text-[#FCD34D] font-semibold';
 }
 
-function statusTextTone(status: TaskSubmissionStatus): string {
+function statusTextTone(status: MysteryLevelStatus): string {
   switch (status) {
-    case 'Approved':
+    case 'Completed':
       return 'text-[#166534] dark:text-[#6EE7B7] font-semibold';
-    case 'Rejected':
-      return 'text-[#8C1D2F] dark:text-[#E06D7E] font-semibold';
-    case 'Admin Review':
-    case 'AI Verification':
-    case 'Submitted':
-      return 'text-[#7A6128] dark:text-[#D8BA73] font-semibold';
     case 'In Progress':
       return 'text-[#141413] dark:text-[#F5F3EE] font-semibold';
     default:
@@ -83,28 +80,26 @@ export function CustomerTaskUnlockPanel({
   slug,
   productId,
   apiBasePath,
-  shareFallbackPath,
   completionMessage,
   customerToken,
   autoLaunchKey,
   hidePriceComparison = false,
   onUnlockStateChange,
 }: Props) {
-  const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/tasks`;
+  const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/mystery`;
   const [sessionKey, setSessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
-  const [session, setSession] = useState<CustomerProductTaskSession | null>(null);
+  const [session, setSession] = useState<CustomerMysterySession | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+  const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const lastHandledLaunchRef = useRef<number>(0);
 
-  // Interactive luxury swipe track state
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [dragPct, setDragPct] = useState(0);
   const [dragging, setDragging] = useState(false);
 
   const syncSession = useCallback(
-    (nextSession: CustomerProductTaskSession) => {
+    (nextSession: CustomerMysterySession) => {
       if (nextSession.sessionKey && nextSession.sessionKey !== sessionKey) {
         try {
           window.localStorage.setItem(SESSION_STORAGE_KEY, nextSession.sessionKey);
@@ -120,14 +115,14 @@ export function CustomerTaskUnlockPanel({
         return nextSession;
       });
       const hasStarted =
-        nextSession.approvedCount > 0 ||
-        nextSession.tasks.some((t) => t.status !== 'Not Started');
+        nextSession.completedCount > 0 ||
+        nextSession.slots.some((s) => s.status !== 'Not Started');
       onUnlockStateChange(
         nextSession.unlockedSpecialPrice,
         nextSession.sessionKey,
         nextSession.specialPrice,
         {
-          approvedCount: nextSession.approvedCount,
+          approvedCount: nextSession.completedCount,
           totalRequired: nextSession.totalRequired,
           hasStarted,
         }
@@ -136,10 +131,10 @@ export function CustomerTaskUnlockPanel({
     [onUnlockStateChange, sessionKey]
   );
 
-  const loadTasks = useCallback(async () => {
+  const loadMysterySession = useCallback(async () => {
     setLoadError(null);
     try {
-      const res = await apiRequest<{ session: CustomerProductTaskSession }>(
+      const res = await apiRequest<{ session: CustomerMysterySession }>(
         `${resolvedApiBase}?sessionKey=${encodeURIComponent(sessionKey)}`,
         {
           token: customerToken || undefined,
@@ -148,7 +143,7 @@ export function CustomerTaskUnlockPanel({
       syncSession(res.session);
     } catch (err) {
       setSession(null);
-      setLoadError(err instanceof Error ? err.message : 'Unable to load challenges right now.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load mystery levels right now.');
       onUnlockStateChange(false, sessionKey, null);
     } finally {
       setLoading(false);
@@ -157,42 +152,40 @@ export function CustomerTaskUnlockPanel({
 
   useEffect(() => {
     setLoading(true);
-    loadTasks();
-  }, [loadTasks, productId]);
+    loadMysterySession();
+  }, [loadMysterySession, productId]);
 
   useEffect(() => {
     const onFocus = () => {
-      loadTasks();
+      loadMysterySession();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [loadTasks]);
+  }, [loadMysterySession]);
 
-  const handleOpenChallenge = (task: CustomerProductTaskItem) => {
+  const handleOpenSlot = (slot: CustomerMysterySlotItem) => {
     playTapSound();
-    setActiveTaskId(task.taskId);
+    setActiveSlotIndex(slot.slotIndex);
   };
 
-  const handleStartNextChallenge = useCallback(() => {
-    if (!session || session.tasks.length === 0) return;
+  const handleStartNextLevel = useCallback(() => {
+    if (!session || session.slots.length === 0) return;
     const nextPending =
-      session.tasks.find((t) => t.status !== 'Approved' && t.status !== 'Admin Review') ||
-      session.tasks.find((t) => t.status !== 'Approved') ||
-      session.tasks[0];
+      session.slots.find((s) => s.status !== 'Completed') || session.slots[0];
     if (nextPending) {
       playTapSound();
-      setActiveTaskId(nextPending.taskId);
+      setActiveSlotIndex(nextPending.slotIndex);
     }
   }, [session]);
 
   useEffect(() => {
     if (!autoLaunchKey || autoLaunchKey <= lastHandledLaunchRef.current) return;
-    if (loading || !session || !session.tasksEnabled || session.tasks.length === 0) return;
+    if (loading || !session || !session.tasksEnabled || session.slots.length === 0) return;
     lastHandledLaunchRef.current = autoLaunchKey;
     if (!session.unlockedSpecialPrice) {
-      handleStartNextChallenge();
+      handleStartNextLevel();
     }
-  }, [autoLaunchKey, loading, session, handleStartNextChallenge]);
+  }, [autoLaunchKey, loading, session, handleStartNextLevel]);
 
   const handlePointerMove = (clientX: number) => {
     if (!dragging || !trackRef.current) return;
@@ -204,7 +197,7 @@ export function CustomerTaskUnlockPanel({
     if (pct >= 80) {
       setDragging(false);
       setDragPct(0);
-      handleStartNextChallenge();
+      handleStartNextLevel();
     }
   };
 
@@ -224,22 +217,22 @@ export function CustomerTaskUnlockPanel({
   if (loadError) {
     return (
       <section
-        aria-label="Challenge Load Error"
+        aria-label="Mystery Level Load Error"
         className="p-5 border border-[#8C1D2F]/40 bg-[#FFF8F8] dark:bg-[#1E1417] space-y-3 text-xs"
       >
         <div className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-          Unable to load challenges
+          Unable to load mystery levels
         </div>
         <p className="text-[#57544F] dark:text-[#B5B0A8]">{loadError}</p>
         <button
           type="button"
           onClick={() => {
             setLoading(true);
-            loadTasks();
+            loadMysterySession();
           }}
           className="px-4 py-2 bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-[11px] font-semibold uppercase tracking-[0.14em] cursor-pointer"
         >
-          Retry Loading Challenges
+          Retry Loading Mystery Levels
         </button>
       </section>
     );
@@ -251,11 +244,11 @@ export function CustomerTaskUnlockPanel({
 
   const progressPct =
     session.totalRequired > 0
-      ? Math.round((session.approvedCount / session.totalRequired) * 100)
+      ? Math.round((session.completedCount / session.totalRequired) * 100)
       : 0;
-  const activeTask =
-    activeTaskId !== null
-      ? session.tasks.find((t) => t.taskId === activeTaskId) || null
+  const activeSlot =
+    activeSlotIndex !== null
+      ? session.slots.find((s) => s.slotIndex === activeSlotIndex) || null
       : null;
 
   return (
@@ -268,17 +261,25 @@ export function CustomerTaskUnlockPanel({
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-[0.06em] text-[#141413] dark:text-[#F5F3EE]">
-              ZENZE UNLOCK
+              ZENZE 3D MYSTERY UNLOCK
             </h2>
             <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              COMPLETE 6 CHALLENGES. UNLOCK SPECIAL PRICE.
+              COMPLETE 5 CONNECTED 3D CHAPTERS. UNLOCK SPECIAL PRICE.
+            </p>
+            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              {session.assignedGameTitle ? (
+                <>
+                  Assigned World: <strong className="text-[#141413] dark:text-[#F5F3EE]">{session.assignedGameTitle}</strong> ·{' '}
+                </>
+              ) : null}
+              Chapter 1 Easy 3D tutorial, Chapters 2–5 escalating Hard through Brutal / Master Mystery · 3 free hints per level.
             </p>
           </div>
           <button
             type="button"
             onClick={() => {
               playTapSound();
-              loadTasks();
+              loadMysterySession();
             }}
             aria-label="Refresh ZENZE UNLOCK progress"
             title="Refresh ZENZE UNLOCK progress"
@@ -288,7 +289,7 @@ export function CustomerTaskUnlockPanel({
           </button>
         </div>
 
-        {/* Normal vs Special Price Breakdown (hidden when parent renders the unified two-price header) */}
+        {/* Normal vs Special Price Breakdown */}
         {!hidePriceComparison && (
           <div className="grid grid-cols-2 gap-3 pt-2">
             <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
@@ -337,7 +338,7 @@ export function CustomerTaskUnlockPanel({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.1em] sm:tracking-[0.16em]">
           <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular min-w-0">
-            ZENZE UNLOCK · {session.approvedCount} / {session.totalRequired} CHALLENGES
+            ZENZE MYSTERY · {session.completedCount} / {session.totalRequired} LEVELS
           </span>
           <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
             {progressPct}%
@@ -357,7 +358,7 @@ export function CustomerTaskUnlockPanel({
           <Award className="w-5 h-5 text-[#B89B5E] shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D8BA73]">
-              ZENZE UNLOCK COMPLETED — SPECIAL PRICE UNLOCKED.
+              ALL 5 MYSTERY LEVELS COMPLETED — SPECIAL PRICE UNLOCKED.
             </div>
             <p className="text-xs text-[#D5D1C8]">
               {completionMessage || (
@@ -393,13 +394,13 @@ export function CustomerTaskUnlockPanel({
           <div
             onMouseDown={() => setDragging(true)}
             onTouchStart={() => setDragging(true)}
-            onClick={handleStartNextChallenge}
+            onClick={handleStartNextLevel}
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') handleStartNextChallenge();
+              if (e.key === 'Enter' || e.key === ' ') handleStartNextLevel();
             }}
-            aria-label="Swipe or press to start ZENZE UNLOCK"
+            aria-label="Swipe or press to start ZENZE Mystery Unlock"
             style={{
               transform: `translateX(${Math.round((dragPct / 100) * Math.max(40, (trackRef.current?.clientWidth || 240) - 52))}px)`,
             }}
@@ -409,103 +410,95 @@ export function CustomerTaskUnlockPanel({
           </div>
           <button
             type="button"
-            onClick={handleStartNextChallenge}
+            onClick={handleStartNextLevel}
             className="flex-1 min-w-0 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.16em] px-2 truncate cursor-pointer"
           >
-            SWIPE TO START ZENZE UNLOCK
+            SWIPE TO START NEXT MYSTERY LEVEL
           </button>
         </div>
       )}
 
-      {/* Curated 6-Challenge Session Ledger */}
+      {/* Shuffled 5-Level Mystery Ledger */}
       <div className="divide-y divide-[#E8E4DC] dark:divide-[#27272C] border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161B]">
-        {session.tasks.map((task, idx) => {
-          const isApproved = task.status === 'Approved';
-          const isInProgress = task.status === 'In Progress';
-          const isRejected = task.status === 'Rejected';
+        {session.slots.map((slot) => {
+          const isDone = slot.status === 'Completed';
+          const isInProgress = slot.status === 'In Progress';
           return (
             <div
-              key={task.taskId}
+              key={`${slot.slotIndex}-${slot.gameId}-${slot.levelNumber}`}
               className="p-3 sm:px-4 flex items-center justify-between gap-2.5 sm:gap-3 text-xs"
             >
               <div className="min-w-0 space-y-1 flex-1">
                 <div className="flex items-baseline gap-2 min-w-0">
                   <span className="font-mono-tabular text-[11px] text-[#8E8980] shrink-0">
-                    {String(idx + 1).padStart(2, '0')}
+                    {String(slot.slotIndex).padStart(2, '0')}
                   </span>
                   <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words">
-                    {task.title}
+                    {slot.gameTitle}
                   </span>
                 </div>
                 <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] flex flex-wrap items-center gap-x-1.5">
-                  <span>{formatDifficulty(task.difficulty)}</span>
+                  <span className="font-mono-tabular">Lvl {slot.levelNumber}/50</span>
                   <span>·</span>
-                  <span className="font-mono-tabular">~{task.estimatedTimeSec}s</span>
+                  <span className={tierTextTone(slot.difficultyTier)}>{slot.difficultyTier}</span>
                   <span>·</span>
-                  <span className={statusTextTone(task.status)}>{task.status}</span>
+                  <span className="inline-flex items-center gap-0.5 font-mono-tabular">
+                    <Lightbulb className="w-3 h-3 text-[#B45309] dark:text-[#FCD34D]" />
+                    {3 - slot.hintsUsed}/3 Free Hints
+                  </span>
+                  <span>·</span>
+                  <span className={statusTextTone(slot.status)}>{slot.status}</span>
                 </div>
-                {(task.adminReviewNotes || task.aiVerificationNotes) && task.status !== 'Not Started' && (
-                  <p className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] line-clamp-1">
-                    {task.adminReviewNotes || task.aiVerificationNotes}
+                {slot.feedbackNote && slot.status !== 'Not Started' && (
+                  <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] line-clamp-1">
+                    {slot.feedbackNote}
                   </p>
                 )}
               </div>
 
               <button
                 type="button"
-                onClick={() => handleOpenChallenge(task)}
+                onClick={() => handleOpenSlot(slot)}
                 className={`shrink-0 min-h-[40px] px-3 sm:px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold transition-colors cursor-pointer ${
-                  isApproved
+                  isDone
                     ? 'border border-[#166534]/40 text-[#166534] dark:text-[#6EE7B7]'
                     : 'bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white'
                 }`}
               >
-                {isApproved
-                  ? 'Verified'
-                  : isRejected
-                    ? 'Retry'
-                    : isInProgress
-                      ? 'Resume'
-                      : task.status === 'Admin Review'
-                        ? 'Inspect'
-                        : 'Play'}
+                {isDone ? 'Verified' : isInProgress ? 'Resume 3D' : 'Enter 3D'}
               </button>
             </div>
           );
         })}
       </div>
 
-      {/* Dedicated ZENZE Style Challenge Arena */}
-      {activeTask && (() => {
+      {/* First-Person 3D Mystery Viewport */}
+      {activeSlot && (() => {
         const nextRemaining =
-          session.tasks.find(
-            (t) => t.taskId !== activeTask.taskId && t.status !== 'Approved' && t.status !== 'Admin Review'
-          ) ||
-          session.tasks.find((t) => t.taskId !== activeTask.taskId && t.status !== 'Approved') ||
-          null;
+          session.slots.find(
+            (s) => s.slotIndex !== activeSlot.slotIndex && s.status !== 'Completed'
+          ) || null;
         return (
-          <ChallengeArenaModal
-            slug={slug}
-            taskApiBase={resolvedApiBase}
-            shareFallbackPath={shareFallbackPath}
+          <Mystery3DViewport
+            apiBasePath={resolvedApiBase}
             sessionKey={session.sessionKey}
             customerToken={customerToken}
-            task={activeTask}
+            slot={activeSlot}
             onSessionUpdate={syncSession}
-            nextChallengeTitle={nextRemaining ? nextRemaining.title : null}
-            onNextChallenge={
+            nextSlotTitle={nextRemaining ? `${nextRemaining.gameTitle} (Lvl ${nextRemaining.levelNumber})` : null}
+            onNextSlot={
               nextRemaining
                 ? () => {
                     playTapSound();
-                    setActiveTaskId(nextRemaining.taskId);
+                    setActiveSlotIndex(nextRemaining.slotIndex);
                   }
                 : undefined
             }
             sessionProgress={{
-              approvedCount: session.approvedCount,
+              completedCount: session.completedCount,
               totalRequired: session.totalRequired,
             }}
-            onClose={() => setActiveTaskId(null)}
+            onClose={() => setActiveSlotIndex(null)}
           />
         );
       })()}

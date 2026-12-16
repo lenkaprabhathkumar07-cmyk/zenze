@@ -424,7 +424,7 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
   let effectiveUnitDressCost = unitDressCost;
   let effectiveUnitDelivery = unitDeliveryCharge;
 
-  // Server-verified ZENZE UNLOCK Price (only when Admin enabled ZENZE UNLOCK for this product and all 6 challenges are verified)
+  // Server-verified ZENZE UNLOCK Price (only when Admin enabled ZENZE UNLOCK for this product and all 5 Mystery Levels are verified)
   if (opts.taskUnlockedSpecialPrice) {
     const prodSpecialRow = db
       .prepare(`SELECT tasks_enabled, task_completion_price FROM products WHERE id = ?`)

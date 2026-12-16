@@ -115,8 +115,8 @@ export function setManualOrderStatus(params: {
   const nextPaymentStatus = params.nextPaymentStatus || existing.payment_status;
 
   runSavepoint('manual_order_status', () => {
-    const syncPaidAmounts = nextPaymentStatus === 'paid';
-    const syncPendingAmounts = nextPaymentStatus === 'pending';
+    const syncPaidAmounts = nextPaymentStatus === 'paid' && existing.payment_status !== 'paid';
+    const syncPendingAmounts = nextPaymentStatus === 'pending' && existing.payment_status !== 'pending';
     if (cleanStatus === 'Delivered') {
       db.prepare(
         `UPDATE orders

@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Clock, ExternalLink, Loader2, MapPin, ShieldCheck } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, Clock, ExternalLink, Loader2, MapPin, ShieldCheck, Truck } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
 import { getGoogleMapsOpenUrl } from '../../shared/checkoutValidation';
+import {
+  formatGuaranteeDate,
+  formatGuaranteeDateTime,
+  type DeliveryGuaranteeSummary,
+} from '../../shared/deliveryGuarantee';
 import {
   MANUAL_ORDER_STATUSES,
   type OrderStatusHistoryItem,
@@ -41,6 +46,11 @@ interface SimpleOrderRecord {
   order_status: string;
   orderPricingType: string;
   created_at: string;
+  order_confirmed_at?: string | null;
+  promised_delivery_deadline?: string | null;
+  delivery_charge?: number;
+  original_delivery_charge?: number;
+  deliveryGuarantee?: DeliveryGuaranteeSummary | null;
   customerIpAddress?: string;
   pickupLocationCoordinates?: string;
   deliveryAddress?: {
@@ -125,6 +135,23 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
       await Promise.all([loadOrders(), onRefresh()]);
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Unable to update order status.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleMarkDeliveryRefunded = async (orderId: number) => {
+    setSavingId(orderId);
+    setToast(null);
+    try {
+      await apiRequest(`/api/admin/orders/${orderId}/mark-delivery-refunded`, {
+        method: 'POST',
+        token,
+      });
+      setToast('Delayed parcel delivery fee refund marked as Refunded.');
+      await Promise.all([loadOrders(), onRefresh()]);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Unable to mark delivery fee refund.');
     } finally {
       setSavingId(null);
     }
@@ -459,6 +486,91 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                     </div>
                   </div>
                 </div>
+
+                {(() => {
+                  const dg = ord.deliveryGuarantee;
+                  const confirmedAt = dg?.orderConfirmedAt || ord.order_confirmed_at || ord.created_at;
+                  const deadline = dg?.promisedDeliveryDeadline || ord.promised_delivery_deadline;
+                  const isEligible = dg ? dg.eligible : true;
+                  const isDelayed = Boolean(isEligible && dg?.isDelayed);
+
+                  let benefitLabel = 'On schedule';
+                  if (!isEligible) {
+                    benefitLabel = 'Not covered (Product unavailable for 4-day guarantee)';
+                  } else if (dg?.deliveryRefundStatus === 'waived_cod') {
+                    benefitLabel = `Free Delivery Applied — ${formatINR(dg.waivedDeliveryAmount)} waived on COD (₹0 Delivery)`;
+                  } else if (dg?.deliveryRefundStatus === 'eligible_for_refund') {
+                    benefitLabel = `Eligible for Delivery Refund (${formatINR(dg.deliveryRefundEligibleAmount)})`;
+                  } else if (dg?.deliveryRefundStatus === 'refunded') {
+                    benefitLabel = `Delivery Fee Refunded (${formatINR(dg.deliveryRefundEligibleAmount)})`;
+                  } else if (isDelayed) {
+                    benefitLabel = 'Free Parcel Benefit Applied (₹0 Delivery)';
+                  }
+
+                  return (
+                    <div
+                      className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+                        isDelayed
+                          ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626]/30'
+                          : 'bg-[#FAF9F7] dark:bg-[#111115] border-[#E8E4DC] dark:border-[#27272C]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          <Truck className={`w-3.5 h-3.5 shrink-0 ${isDelayed ? 'text-[#DC2626]' : 'text-[#8C1D2F]'}`} />
+                          <span>4-Day Delivery Guarantee (Read-Only)</span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            !isEligible
+                              ? 'bg-[#E5E7EB] text-[#374151] dark:bg-[#27272C] dark:text-[#D1D5DB]'
+                              : isDelayed
+                                ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                                : 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                          }`}
+                        >
+                          {dg?.statusLabel || 'On Time'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                        <div>
+                          <span className="block text-[10px] uppercase tracking-wider text-[#6B6862]">Confirmation Date</span>
+                          <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                            {formatGuaranteeDateTime(confirmedAt)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] uppercase tracking-wider text-[#6B6862]">Expected Delivery Date</span>
+                          <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                            {isEligible && deadline ? formatGuaranteeDate(deadline) : 'Not guaranteed'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] uppercase tracking-wider text-[#6B6862]">Current Delivery Status</span>
+                          <strong className="text-[#141413] dark:text-[#F5F3EE]">{ord.order_status}</strong>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] uppercase tracking-wider text-[#6B6862]">Free Delivery / Refund Status</span>
+                          <strong className={isDelayed ? 'text-[#15803D] dark:text-[#86EFAC]' : 'text-[#141413] dark:text-[#F5F3EE]'}>
+                            {benefitLabel}
+                          </strong>
+                        </div>
+                      </div>
+                      {dg?.deliveryRefundStatus === 'eligible_for_refund' && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            disabled={savingId === ord.id}
+                            onClick={() => handleMarkDeliveryRefunded(ord.id)}
+                            className="px-2.5 py-1 rounded bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Mark Delivery Refunded ({formatINR(dg.deliveryRefundEligibleAmount)})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {ord.returnSummary && (
                   <div className="p-3 rounded-lg bg-[#FFF8F8] dark:bg-[#231518] border border-[#8C1D2F]/30 text-xs flex flex-wrap items-center justify-between gap-2">

@@ -2006,3 +2006,435 @@ export interface ChallengeHubData {
   totalApprovedAcrossProducts: number;
   unlockedProductsCount: number;
 }
+
+export interface MysteryHubSessionSummary {
+  productId: number;
+  productSlug: string;
+  productName: string;
+  productImageUrl: string;
+  departmentGender: 'Mens' | 'Girls' | 'Kids';
+  normalPrice: number;
+  specialPrice: number | null;
+  totalRequired: number;
+  completedCount: number;
+  pendingCount: number;
+  unlockedSpecialPrice: boolean;
+  sessionKey: string;
+  updatedAt: string;
+}
+
+// ==================== ZENZE 3D MYSTERY ADVENTURE GAMES (50 GAMES x 50 LEVELS) ====================
+
+export type MysteryMechanicType =
+  | 'cipher_decode'
+  | 'code_cracker'
+  | 'grid_puzzle'
+  | 'logic_deduction'
+  | 'mines_deduction'
+  | 'sequence_vault'
+  | 'truth_tribunal'
+  | 'path_pattern';
+
+export type MysteryDifficultyTier =
+  | 'Easy'
+  | 'Hard'
+  | 'Very Hard'
+  | 'Extremely Hard'
+  | 'Brutal'
+  | 'Master Mystery';
+
+export type MysteryWorldBiome =
+  | 'manor'
+  | 'submarine'
+  | 'tomb'
+  | 'station'
+  | 'train'
+  | 'clocktower'
+  | 'apothecary'
+  | 'catacomb'
+  | 'palazzo'
+  | 'conservatory';
+
+export type Mystery3DFloorPattern = 'marble' | 'wood' | 'stone' | 'steel' | 'sandstone' | 'tile';
+export type Mystery3DMusicProfile = 'manor' | 'nautical' | 'ancient' | 'scifi' | 'clockwork';
+
+export interface Mystery3DRoomSpec {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  floorHex?: string;
+}
+
+export interface Mystery3DWallSpec {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  accent?: boolean;
+}
+
+export interface Mystery3DDoorSpec {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  width: number;
+  height: number;
+  lockedByItemId?: string | null;
+  lockedByItemLabel?: string | null;
+  lockedBySwitchId?: string | null;
+  lockedByMechanism?: boolean;
+  isOpen: boolean;
+}
+
+export interface Mystery3DSecretPassageSpec {
+  id: string;
+  label: string;
+  facadeType: 'bookcase' | 'tapestry' | 'brick_wall' | 'mirror';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  w: number;
+  h: number;
+  d: number;
+  triggerSwitchId?: string | null;
+  revealed: boolean;
+  clueText: string;
+}
+
+export interface Mystery3DContainerSpec {
+  id: string;
+  label: string;
+  containerType: 'drawer_desk' | 'cupboard' | 'chest' | 'safe_box';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  opened: boolean;
+  lockedByItemId?: string | null;
+  lockedByItemLabel?: string | null;
+  insideItemIds: string[];
+  insideDocIds: string[];
+}
+
+export interface Mystery3DItemSpec {
+  id: string;
+  label: string;
+  itemType: 'brass_key' | 'silver_key' | 'emerald_key' | 'master_key' | 'gear' | 'crystal' | 'seal' | 'keycard' | 'medallion';
+  x: number;
+  y: number;
+  z: number;
+  colorHex: string;
+  parentContainerId?: string | null;
+  collected: boolean;
+  loreNote: string;
+}
+
+export interface Mystery3DDocumentSpec {
+  id: string;
+  title: string;
+  docType: 'letter' | 'photo' | 'blueprint' | 'ledger' | 'telegram';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  parentContainerId?: string | null;
+  headline: string;
+  bodyLines: string[];
+  badgeCode?: string;
+  inspected: boolean;
+}
+
+export interface Mystery3DNpcSpec {
+  id: string;
+  name: string;
+  role: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  coatColor: string;
+  accentColor: string;
+  hatStyle: 'none' | 'fedora' | 'crown' | 'hood' | 'cap';
+  dialogueLines: string[];
+  suspiciousNote: string;
+  talked: boolean;
+}
+
+export interface Mystery3DSwitchSpec {
+  id: string;
+  label: string;
+  switchType: 'lever' | 'rune' | 'valve';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  colorHex: string;
+  toggled: boolean;
+  disarmsTrapId?: string | null;
+  revealsSecretId?: string | null;
+}
+
+export interface Mystery3DTrapSpec {
+  id: string;
+  label: string;
+  trapType: 'laser_sweep' | 'pendulum_blade' | 'spike_plate';
+  x: number;
+  y: number;
+  z: number;
+  axis: 'x' | 'z';
+  range: number;
+  speed: number;
+  phase: number;
+  active: boolean;
+}
+
+export interface Mystery3DLandmarkSpec {
+  id: string;
+  landmarkType:
+    | 'chandelier'
+    | 'fountain'
+    | 'sarcophagus'
+    | 'turbine'
+    | 'clock_pendulum'
+    | 'telescope'
+    | 'alembic'
+    | 'train_berth'
+    | 'vault_wheel'
+    | 'masquerade_mirror';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  scale: number;
+}
+
+export interface Mystery3DMechanismSpec {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  inputMode: 'code_digits' | 'code_word' | 'suspect_verdict' | 'switch_pattern';
+  prompt: string;
+  dialCount?: number;
+  wordLength?: number;
+  options?: Array<{ id: string; label: string }>;
+  solved: boolean;
+}
+
+export interface Mystery3DSceneConfig {
+  biome: MysteryWorldBiome;
+  worldTitle: string;
+  storyHook: string;
+  chapterObjective: string;
+  endingSummary: string;
+  musicProfile: Mystery3DMusicProfile;
+  theme: {
+    wallHex: string;
+    floorHex: string;
+    ceilingHex: string;
+    accentHex: string;
+    fogHex: string;
+    fogDensity: number;
+    ambientHex: string;
+    keyLightHex: string;
+    floorPattern: Mystery3DFloorPattern;
+  };
+  spawn: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+  };
+  checkpoint: {
+    x: number;
+    y: number;
+    z: number;
+  };
+  rooms: Mystery3DRoomSpec[];
+  walls: Mystery3DWallSpec[];
+  doors: Mystery3DDoorSpec[];
+  secretPassages: Mystery3DSecretPassageSpec[];
+  containers: Mystery3DContainerSpec[];
+  items: Mystery3DItemSpec[];
+  documents: Mystery3DDocumentSpec[];
+  npcs: Mystery3DNpcSpec[];
+  switches: Mystery3DSwitchSpec[];
+  traps: Mystery3DTrapSpec[];
+  landmarks: Mystery3DLandmarkSpec[];
+  mechanism: Mystery3DMechanismSpec;
+  exitPortal: {
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    unlocked: boolean;
+  };
+}
+
+export type MysteryLevelStatus = 'Not Started' | 'In Progress' | 'Completed';
+
+export interface MysteryLevelPublicConfig {
+  gameId: number;
+  gameSlug: string;
+  gameTitle: string;
+  category: string;
+  mechanic: MysteryMechanicType;
+  variantKey: string;
+  levelNumber: number;
+  difficultyTier: MysteryDifficultyTier;
+  promptTitle: string;
+  promptText: string;
+  rulesSummary: string;
+  scene3d?: Mystery3DSceneConfig;
+  // Runtime progress fields hydrated from server (never solutions)
+  collectedItemIds?: string[];
+  openedContainerIds?: string[];
+  openedDoorIds?: string[];
+  revealedSecretIds?: string[];
+  inspectedDocIds?: string[];
+  talkedNpcIds?: string[];
+  toggledSwitchIds?: string[];
+  disarmedTrapIds?: string[];
+  mechanismSolved?: boolean;
+  trapHits?: number;
+  // Common hints & attempt state
+  hintsTotal: 3;
+  hintsUsed: number;
+  hintsRevealed: string[];
+  attemptsUsed: number;
+  maxAttempts: number;
+  estimatedTimeSec: number;
+}
+
+export interface CustomerMysterySlotItem {
+  slotIndex: number; // 1..5
+  gameId: number;
+  gameSlug: string;
+  gameTitle: string;
+  category: string;
+  mechanic: MysteryMechanicType;
+  levelNumber: number; // 1..50
+  difficultyTier: MysteryDifficultyTier;
+  status: MysteryLevelStatus;
+  hintsUsed: number;
+  hintsTotal: 3;
+  attemptsUsed: number;
+  maxAttempts: number;
+  completedSummary: string;
+  feedbackNote: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  completionDurationSec: number | null;
+  publicConfig: MysteryLevelPublicConfig;
+}
+
+export interface CustomerMysterySession {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  productId: number;
+  tailorDesignId?: number;
+  productName: string;
+  productSlug: string;
+  productImageUrl: string;
+  tasksEnabled: boolean;
+  normalPrice: number;
+  specialPrice: number | null;
+  hasSpecialOffer: boolean;
+  unlockedSpecialPrice: boolean;
+  unlockedAt: string | null;
+  totalRequired: number;
+  completedCount: number;
+  assignedGameId?: number;
+  assignedGameTitle?: string;
+  slots: CustomerMysterySlotItem[];
+}
+
+export interface AdminMysteryGameRecord {
+  id: number;
+  slug: string;
+  title: string;
+  category: string;
+  mechanic: MysteryMechanicType;
+  variantKey: string;
+  biome: MysteryWorldBiome;
+  tagline: string;
+  rulesSummary: string;
+  isActive: boolean;
+  totalLevels: number;
+  activeLevelsCount: number;
+  totalStarted: number;
+  totalCompleted: number;
+  totalHintsUsed: number;
+  completionRate: number;
+  updatedAt: string;
+}
+
+export interface AdminMysteryLevelPreview {
+  gameId: number;
+  levelNumber: number;
+  difficultyTier: MysteryDifficultyTier;
+  isActive: boolean;
+  hasCustomHints: boolean;
+  promptTitle: string;
+  promptText: string;
+  missionSummary: string;
+  hints: [string, string, string];
+  solutionSummary: string;
+  publicConfig: MysteryLevelPublicConfig;
+}
+
+export interface AdminMysteryAssignmentRecord {
+  id: number;
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  targetName: string;
+  userId: number | null;
+  customerName: string;
+  customerEmail: string;
+  unlockedSpecialPrice: boolean;
+  unlockedAt: string | null;
+  completedCount: number;
+  totalSlots: number;
+  totalHintsUsed: number;
+  assignedGameId: number;
+  assignedGameTitle: string;
+  slots: Array<{
+    slotIndex: number;
+    gameId: number;
+    gameTitle: string;
+    levelNumber: number;
+    difficultyTier: string;
+    status: MysteryLevelStatus;
+    hintsUsed: number;
+  }>;
+  updatedAt: string;
+}
+
+export interface MysteryAnalyticsSummary {
+  totalAssignments: number;
+  unlockedAssignments: number;
+  unlockRate: number;
+  totalLevelStarts: number;
+  totalLevelCompletions: number;
+  totalHintsUsed: number;
+  averageHintsPerLevel: number;
+  games: AdminMysteryGameRecord[];
+}
+

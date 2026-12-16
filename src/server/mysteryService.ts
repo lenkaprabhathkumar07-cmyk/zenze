@@ -1,0 +1,1315 @@
+import crypto from 'node:crypto';
+import { db } from './db.ts';
+import { calculateCustomerPriceBreakdown } from './pricing.ts';
+import {
+  getLevelDifficultyTier,
+  MYSTERY_GAME_MAP,
+  MYSTERY_GAMES_CATALOG,
+  type MysteryMechanicFamily,
+} from '../shared/mysteryGames.ts';
+import {
+  applyMysteryHint,
+  applyMysteryInteractiveAction,
+  evaluateMysterySubmission,
+  generateMysteryLevel,
+  selectFiveShuffledMysteryLevels,
+  type ShuffledLevelAssignmentSlot,
+} from './mysteryGameEngine.ts';
+import type {
+  AdminMysteryAssignmentRecord,
+  AdminMysteryGameRecord,
+  AdminMysteryLevelPreview,
+  CustomerMysterySession,
+  CustomerMysterySlotItem,
+  MysteryDifficultyTier,
+  MysteryLevelPublicConfig,
+  MysteryLevelStatus,
+  ProductType,
+} from '../shared/types.ts';
+
+function parseSqlMs(ts: unknown): number | null {
+  if (!ts) return null;
+  const raw = String(ts).trim();
+  if (!raw) return null;
+  const normalized = raw.includes('T') ? (raw.endsWith('Z') ? raw : `${raw}Z`) : `${raw.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function elapsedSec(startedAt: unknown): number {
+  const ms = parseSqlMs(startedAt);
+  if (!ms) return 0;
+  return Math.max(0, Math.round((Date.now() - ms) / 1000));
+}
+
+function getGameOverrideHints(gameId: number, levelNumber: number): string[] | null {
+  const row = db
+    .prepare(
+      `SELECT custom_hints_json FROM mystery_game_level_overrides WHERE game_id = ? AND level_number = ?`
+    )
+    .get(gameId, levelNumber) as { custom_hints_json?: string } | undefined;
+  if (!row?.custom_hints_json) return null;
+  try {
+    const parsed = JSON.parse(String(row.custom_hints_json));
+    if (Array.isArray(parsed) && parsed.some((h) => String(h || '').trim().length > 0)) {
+      return parsed.map((h) => String(h || '').trim());
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function getActiveMysteryPool(): {
+  activeGameIds: number[];
+  disabledLevelsByGame: Map<number, Set<number>>;
+} {
+  const gameRows = db
+    .prepare(`SELECT id FROM mystery_games WHERE is_active = 1 ORDER BY id ASC`)
+    .all() as Array<{ id: number }>;
+  const activeGameIds =
+    gameRows.length > 0 ? gameRows.map((r) => Number(r.id)) : MYSTERY_GAMES_CATALOG.map((g) => g.id);
+
+  const overrideRows = db
+    .prepare(`SELECT game_id, level_number FROM mystery_game_level_overrides WHERE is_active = 0`)
+    .all() as Array<{ game_id: number; level_number: number }>;
+  const disabledLevelsByGame = new Map<number, Set<number>>();
+  for (const r of overrideRows) {
+    const gid = Number(r.game_id);
+    const set = disabledLevelsByGame.get(gid) || new Set<number>();
+    set.add(Number(r.level_number));
+    disabledLevelsByGame.set(gid, set);
+  }
+  return { activeGameIds, disabledLevelsByGame };
+}
+
+function hydrateSlotPublicConfig(params: {
+  gameId: number;
+  levelNumber: number;
+  basePublicJson: string;
+  runtimeJson: string;
+  attemptsUsed: number;
+  maxAttempts: number;
+}): MysteryLevelPublicConfig {
+  const gameMeta = MYSTERY_GAME_MAP.get(params.gameId) || MYSTERY_GAMES_CATALOG[0];
+  let pub: Partial<MysteryLevelPublicConfig> = {};
+  let rt: Record<string, unknown> = {};
+  try {
+    pub = JSON.parse(params.basePublicJson || '{}') as Partial<MysteryLevelPublicConfig>;
+  } catch {
+    pub = {};
+  }
+  try {
+    rt = JSON.parse(params.runtimeJson || '{}') as Record<string, unknown>;
+  } catch {
+    rt = {};
+  }
+
+  // Merge live DB game title / tagline updates
+  const dbGame = db
+    .prepare(`SELECT title, category, rules_summary FROM mystery_games WHERE id = ?`)
+    .get(params.gameId) as { title?: string; category?: string; rules_summary?: string } | undefined;
+
+  const toStrArray = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x)) : []);
+  const collectedItemIds = toStrArray(rt.collectedItemIds);
+  const openedContainerIds = toStrArray(rt.openedContainerIds);
+  const openedDoorIds = toStrArray(rt.openedDoorIds);
+  const revealedSecretIds = toStrArray(rt.revealedSecretIds);
+  const inspectedDocIds = toStrArray(rt.inspectedDocIds);
+  const talkedNpcIds = toStrArray(rt.talkedNpcIds);
+  const toggledSwitchIds = toStrArray(rt.toggledSwitchIds);
+  const disarmedTrapIds = toStrArray(rt.disarmedTrapIds);
+  const mechanismSolved = Boolean(rt.mechanismSolved);
+  const trapHits = typeof rt.trapHits === 'number' ? rt.trapHits : 0;
+
+  const hintsRevealed = Array.isArray(rt.hintsRevealed) ? (rt.hintsRevealed as string[]).slice(0, 3) : [];
+  const merged: MysteryLevelPublicConfig = {
+    gameId: params.gameId,
+    gameSlug: gameMeta.slug,
+    gameTitle: dbGame?.title ? String(dbGame.title) : gameMeta.title,
+    category: dbGame?.category ? String(dbGame.category) : gameMeta.category,
+    mechanic: gameMeta.mechanic,
+    variantKey: gameMeta.variantKey,
+    levelNumber: params.levelNumber,
+    difficultyTier: getLevelDifficultyTier(params.levelNumber),
+    promptTitle: String(pub.promptTitle || gameMeta.title),
+    promptText: String(pub.promptText || gameMeta.tagline),
+    rulesSummary: dbGame?.rules_summary ? String(dbGame.rules_summary) : gameMeta.rulesSummary,
+    ...pub,
+    collectedItemIds,
+    openedContainerIds,
+    openedDoorIds,
+    revealedSecretIds,
+    inspectedDocIds,
+    talkedNpcIds,
+    toggledSwitchIds,
+    disarmedTrapIds,
+    mechanismSolved,
+    trapHits,
+    hintsTotal: 3,
+    hintsUsed: hintsRevealed.length,
+    hintsRevealed,
+    attemptsUsed: params.attemptsUsed,
+    maxAttempts: params.maxAttempts,
+    estimatedTimeSec: Number(pub.estimatedTimeSec || 90),
+  };
+
+  if (merged.scene3d) {
+    const colSet = new Set(collectedItemIds);
+    const contSet = new Set(openedContainerIds);
+    const doorSet = new Set(openedDoorIds);
+    const secSet = new Set(revealedSecretIds);
+    const docSet = new Set(inspectedDocIds);
+    const npcSet = new Set(talkedNpcIds);
+    const swSet = new Set(toggledSwitchIds);
+    const trSet = new Set(disarmedTrapIds);
+    merged.scene3d = {
+      ...merged.scene3d,
+      items: merged.scene3d.items.map((it) => ({ ...it, collected: it.collected || colSet.has(it.id) })),
+      containers: merged.scene3d.containers.map((c) => ({ ...c, opened: c.opened || contSet.has(c.id) })),
+      doors: merged.scene3d.doors.map((d) => ({ ...d, isOpen: d.isOpen || doorSet.has(d.id) })),
+      secretPassages: merged.scene3d.secretPassages.map((s) => ({
+        ...s,
+        revealed: s.revealed || secSet.has(s.id),
+      })),
+      documents: merged.scene3d.documents.map((doc) => ({ ...doc, inspected: doc.inspected || docSet.has(doc.id) })),
+      npcs: merged.scene3d.npcs.map((n) => ({ ...n, talked: n.talked || npcSet.has(n.id) })),
+      switches: merged.scene3d.switches.map((sw) => ({ ...sw, toggled: sw.toggled || swSet.has(sw.id) })),
+      traps: merged.scene3d.traps.map((tr) => ({ ...tr, active: tr.active && !trSet.has(tr.id) })),
+      mechanism: {
+        ...merged.scene3d.mechanism,
+        solved: merged.scene3d.mechanism.solved || mechanismSolved,
+      },
+      exitPortal: {
+        ...merged.scene3d.exitPortal,
+        unlocked: merged.scene3d.exitPortal.unlocked || mechanismSolved,
+      },
+    };
+  }
+
+  return merged;
+}
+
+export function bindGuestMysterySessionToUser(sessionKey: string | undefined, userId: number): void {
+  const cleanKey = String(sessionKey || '').trim();
+  if (!cleanKey || !Number.isFinite(userId) || userId <= 0) return;
+
+  const guestAssignments = db
+    .prepare(
+      `SELECT * FROM customer_mystery_assignments
+       WHERE session_key = ? AND (user_id IS NULL OR user_id = ?)`
+    )
+    .all(cleanKey, userId) as Array<Record<string, unknown>>;
+
+  for (const ga of guestAssignments) {
+    const targetType = String(ga.target_type || 'product');
+    const targetId = Number(ga.target_id);
+    const existingUserAssign = db
+      .prepare(
+        `SELECT * FROM customer_mystery_assignments
+         WHERE user_id = ? AND target_type = ? AND target_id = ? AND session_key != ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(userId, targetType, targetId, cleanKey) as Record<string, unknown> | undefined;
+
+    if (!existingUserAssign) {
+      db.prepare(`UPDATE customer_mystery_assignments SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        userId,
+        Number(ga.id)
+      );
+    } else {
+      const guestCompleted = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status = 'Completed'`
+          )
+          .get(cleanKey, targetType, targetId) as { cnt: number }
+      ).cnt;
+      const userCompleted = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status = 'Completed'`
+          )
+          .get(String(existingUserAssign.session_key), targetType, targetId) as { cnt: number }
+      ).cnt;
+
+      if (guestCompleted > userCompleted && !existingUserAssign.unlocked_special_price) {
+        db.prepare(`UPDATE customer_mystery_assignments SET user_id = NULL WHERE id = ?`).run(
+          Number(existingUserAssign.id)
+        );
+        db.prepare(`UPDATE customer_mystery_assignments SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          userId,
+          Number(ga.id)
+        );
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE customer_mystery_level_states SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+  ).run(userId, cleanKey);
+}
+
+function getOrCreateMysteryAssignment(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  userId?: number | null;
+}): {
+  cleanKey: string;
+  assignmentRow: Record<string, unknown>;
+  slots: ShuffledLevelAssignmentSlot[];
+  slotStates: Map<number, Record<string, unknown>>;
+} {
+  let cleanKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+
+  let assignmentRow = db
+    .prepare(
+      `SELECT * FROM customer_mystery_assignments
+       WHERE session_key = ? AND target_type = ? AND target_id = ?`
+    )
+    .get(cleanKey, params.targetType, params.targetId) as Record<string, unknown> | undefined;
+
+  // Guard against cross-user contamination on shared devices
+  if (params.userId && assignmentRow && assignmentRow.user_id && Number(assignmentRow.user_id) !== params.userId) {
+    assignmentRow = undefined;
+    cleanKey = `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+  }
+
+  if (params.userId) {
+    const existingUserRow = db
+      .prepare(
+        `SELECT * FROM customer_mystery_assignments
+         WHERE user_id = ? AND target_type = ? AND target_id = ?
+         ORDER BY unlocked_special_price DESC, updated_at DESC LIMIT 1`
+      )
+      .get(params.userId, params.targetType, params.targetId) as Record<string, unknown> | undefined;
+
+    if (!assignmentRow && existingUserRow) {
+      assignmentRow = existingUserRow;
+      cleanKey = String(existingUserRow.session_key);
+    } else if (assignmentRow && existingUserRow && String(existingUserRow.session_key) !== cleanKey) {
+      const currProg = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status != 'Not Started'`
+          )
+          .get(cleanKey, params.targetType, params.targetId) as { cnt: number }
+      ).cnt;
+      const prevProg = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status != 'Not Started'`
+          )
+          .get(String(existingUserRow.session_key), params.targetType, params.targetId) as { cnt: number }
+      ).cnt;
+      if (currProg === 0 && (prevProg > 0 || Boolean(existingUserRow.unlocked_special_price))) {
+        assignmentRow = existingUserRow;
+        cleanKey = String(existingUserRow.session_key);
+      }
+    }
+  }
+
+  let slots: ShuffledLevelAssignmentSlot[] = [];
+  if (!assignmentRow) {
+    const { activeGameIds, disabledLevelsByGame } = getActiveMysteryPool();
+    // Avoid repeating games assigned on other dresses for the same visitor/customer recently
+    const recentRows = db
+      .prepare(
+        `SELECT game_id FROM customer_mystery_level_states
+         WHERE (session_key = ? OR (? IS NOT NULL AND user_id = ?))
+           AND NOT (target_type = ? AND target_id = ?)
+         ORDER BY id DESC LIMIT 15`
+      )
+      .all(cleanKey, params.userId ?? null, params.userId ?? null, params.targetType, params.targetId) as Array<{
+      game_id: number;
+    }>;
+    const recentGameIds = recentRows.map((r) => Number(r.game_id));
+
+    slots = selectFiveShuffledMysteryLevels({
+      activeGameIds,
+      recentGameIds,
+      levelOverridesByGame: disabledLevelsByGame,
+    });
+
+    db.prepare(
+      `INSERT INTO customer_mystery_assignments (session_key, target_type, target_id, user_id, slots_json, unlocked_special_price)
+       VALUES (?, ?, ?, ?, ?, 0)`
+    ).run(cleanKey, params.targetType, params.targetId, params.userId ?? null, JSON.stringify(slots));
+
+    assignmentRow = db
+      .prepare(
+        `SELECT * FROM customer_mystery_assignments WHERE session_key = ? AND target_type = ? AND target_id = ?`
+      )
+      .get(cleanKey, params.targetType, params.targetId) as Record<string, unknown>;
+  } else {
+    try {
+      const parsed = JSON.parse(String(assignmentRow.slots_json || '[]')) as ShuffledLevelAssignmentSlot[];
+      if (Array.isArray(parsed) && parsed.length === 5) {
+        slots = parsed;
+      }
+    } catch {
+      slots = [];
+    }
+    if (slots.length !== 5) {
+      const { activeGameIds, disabledLevelsByGame } = getActiveMysteryPool();
+      slots = selectFiveShuffledMysteryLevels({ activeGameIds, levelOverridesByGame: disabledLevelsByGame });
+      db.prepare(`UPDATE customer_mystery_assignments SET slots_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        JSON.stringify(slots),
+        Number(assignmentRow.id)
+      );
+    }
+    if (params.userId && !assignmentRow.user_id) {
+      db.prepare(`UPDATE customer_mystery_assignments SET user_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        params.userId,
+        Number(assignmentRow.id)
+      );
+    }
+  }
+
+  // Ensure all 5 customer_mystery_level_states rows exist
+  const existingStates = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ?
+       ORDER BY slot_index ASC`
+    )
+    .all(cleanKey, params.targetType, params.targetId) as Array<Record<string, unknown>>;
+
+  const stateBySlot = new Map<number, Record<string, unknown>>(
+    existingStates.map((s) => [Number(s.slot_index), s])
+  );
+
+  for (const slot of slots) {
+    if (!stateBySlot.has(slot.slotIndex)) {
+      const overrideHints = getGameOverrideHints(slot.gameId, slot.levelNumber);
+      const generated = generateMysteryLevel(slot.gameId, slot.levelNumber, overrideHints);
+      db.prepare(
+        `INSERT OR IGNORE INTO customer_mystery_level_states (
+          session_key, target_type, target_id, slot_index, game_id, level_number, user_id,
+          public_state_json, solution_json, runtime_state_json, hints_used, attempts_used, max_attempts, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'Not Started')`
+      ).run(
+        cleanKey,
+        params.targetType,
+        params.targetId,
+        slot.slotIndex,
+        slot.gameId,
+        slot.levelNumber,
+        params.userId ?? null,
+        JSON.stringify(generated.publicState),
+        JSON.stringify(generated.solution),
+        JSON.stringify(generated.runtimeState),
+        generated.publicState.maxAttempts
+      );
+      const inserted = db
+        .prepare(
+          `SELECT * FROM customer_mystery_level_states
+           WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+        )
+        .get(cleanKey, params.targetType, params.targetId, slot.slotIndex) as Record<string, unknown>;
+      stateBySlot.set(slot.slotIndex, inserted);
+    }
+  }
+
+  return { cleanKey, assignmentRow, slots, slotStates: stateBySlot };
+}
+
+export function buildCustomerMysterySessionResponse(params: {
+  productRow: Record<string, unknown>;
+  sessionKey: string;
+  userId?: number | null;
+}): CustomerMysterySession {
+  const productId = Number(params.productRow.id);
+  const incomingKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+
+  const normalBreakdown = calculateCustomerPriceBreakdown({
+    productId,
+    productType: params.productRow.product_type as ProductType,
+    categoryId: Number(params.productRow.category_id),
+    advancePercentage: Number(params.productRow.advance_percentage),
+    quantity: 1,
+    includeDelivery: false,
+    userId: params.userId ?? null,
+    taskUnlockedSpecialPrice: false,
+  });
+
+  const primaryImgRow = db
+    .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, sort_order ASC LIMIT 1`)
+    .get(productId) as { image_url: string } | undefined;
+  const primaryImageUrl = primaryImgRow ? String(primaryImgRow.image_url) : '';
+
+  const isTasksEnabled = Boolean(params.productRow.tasks_enabled);
+  const rawSpecial = params.productRow.task_completion_price;
+  const hasSpecialNum = isTasksEnabled && rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0;
+
+  if (!isTasksEnabled || !hasSpecialNum) {
+    return {
+      sessionKey: incomingKey,
+      targetType: 'product',
+      targetId: productId,
+      productId,
+      productName: String(params.productRow.name),
+      productSlug: String(params.productRow.slug || ''),
+      productImageUrl: primaryImageUrl,
+      tasksEnabled: isTasksEnabled,
+      normalPrice: normalBreakdown.unitTotal,
+      specialPrice: null,
+      hasSpecialOffer: false,
+      unlockedSpecialPrice: false,
+      unlockedAt: null,
+      totalRequired: 0,
+      completedCount: 0,
+      slots: [],
+    };
+  }
+
+  const { cleanKey, assignmentRow, slots, slotStates } = getOrCreateMysteryAssignment({
+    sessionKey: incomingKey,
+    targetType: 'product',
+    targetId: productId,
+    userId: params.userId ?? null,
+  });
+
+  const slotItems: CustomerMysterySlotItem[] = slots.map((s) => {
+    const row = slotStates.get(s.slotIndex)!;
+    const gameId = Number(row.game_id);
+    const levelNumber = Number(row.level_number);
+    const publicConfig = hydrateSlotPublicConfig({
+      gameId,
+      levelNumber,
+      basePublicJson: String(row.public_state_json || '{}'),
+      runtimeJson: String(row.runtime_state_json || '{}'),
+      attemptsUsed: Number(row.attempts_used || 0),
+      maxAttempts: Number(row.max_attempts || 6),
+    });
+
+    return {
+      slotIndex: Number(row.slot_index),
+      gameId,
+      gameSlug: publicConfig.gameSlug,
+      gameTitle: publicConfig.gameTitle,
+      category: publicConfig.category,
+      mechanic: publicConfig.mechanic,
+      levelNumber,
+      difficultyTier: publicConfig.difficultyTier,
+      status: String(row.status || 'Not Started') as MysteryLevelStatus,
+      hintsUsed: Number(row.hints_used || 0),
+      hintsTotal: 3,
+      attemptsUsed: Number(row.attempts_used || 0),
+      maxAttempts: Number(row.max_attempts || 6),
+      completedSummary: String(row.completed_summary || ''),
+      feedbackNote: String(row.feedback_note || ''),
+      startedAt: row.started_at ? String(row.started_at) : null,
+      completedAt: row.completed_at ? String(row.completed_at) : null,
+      completionDurationSec:
+        row.completion_duration_sec !== null && row.completion_duration_sec !== undefined
+          ? Number(row.completion_duration_sec)
+          : null,
+      publicConfig,
+    };
+  });
+
+  const completedCount = slotItems.filter((item) => item.status === 'Completed').length;
+  const allCompleted = slotItems.length === 5 && completedCount === 5;
+  const currentlyUnlocked = Boolean(assignmentRow.unlocked_special_price);
+
+  if (allCompleted !== currentlyUnlocked) {
+    db.prepare(
+      `UPDATE customer_mystery_assignments
+       SET unlocked_special_price = ?,
+           unlocked_at = CASE WHEN ? = 1 THEN COALESCE(unlocked_at, datetime('now')) ELSE NULL END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(allCompleted ? 1 : 0, allCompleted ? 1 : 0, Number(assignmentRow.id));
+  }
+
+  const specialBreakdown = calculateCustomerPriceBreakdown({
+    productId,
+    productType: params.productRow.product_type as ProductType,
+    categoryId: Number(params.productRow.category_id),
+    advancePercentage: Number(params.productRow.advance_percentage),
+    quantity: 1,
+    includeDelivery: false,
+    userId: params.userId ?? null,
+    taskUnlockedSpecialPrice: true,
+  });
+  const specialPrice = specialBreakdown.unitTotal;
+
+  return {
+    sessionKey: cleanKey,
+    targetType: 'product',
+    targetId: productId,
+    productId,
+    productName: String(params.productRow.name),
+    productSlug: String(params.productRow.slug || ''),
+    productImageUrl: primaryImageUrl,
+    tasksEnabled: true,
+    normalPrice: normalBreakdown.unitTotal,
+    specialPrice,
+    hasSpecialOffer: Boolean(specialPrice > 0 && specialPrice < normalBreakdown.unitTotal),
+    unlockedSpecialPrice: allCompleted,
+    unlockedAt: allCompleted
+      ? assignmentRow.unlocked_at
+        ? String(assignmentRow.unlocked_at)
+        : new Date().toISOString()
+      : null,
+    totalRequired: 5,
+    completedCount,
+    assignedGameId: slotItems[0]?.gameId,
+    assignedGameTitle: slotItems[0]?.gameTitle,
+    slots: slotItems,
+  };
+}
+
+export function buildTailorDesignMysterySessionResponse(params: {
+  designRow: Record<string, unknown>;
+  sessionKey: string;
+  userId?: number | null;
+}): CustomerMysterySession {
+  const tailorDesignId = Number(params.designRow.id);
+  const incomingKey = String(params.sessionKey || '').trim() || `zk_td_${crypto.randomBytes(8).toString('hex')}`;
+
+  const fabricPrice = Number(
+    params.designRow.fabric_price !== undefined && params.designRow.fabric_price !== null
+      ? params.designRow.fabric_price
+      : params.designRow.starting_price || 0
+  );
+  const stitchingCharges = Number(params.designRow.stitching_charges || 0);
+  const normalPrice =
+    Number(params.designRow.total_price || 0) > 0
+      ? Number(params.designRow.total_price)
+      : Math.max(0, fabricPrice + stitchingCharges);
+
+  let primaryImageUrl = '';
+  try {
+    const imgs = JSON.parse(String(params.designRow.images_json || '[]')) as string[];
+    if (Array.isArray(imgs) && imgs[0]) primaryImageUrl = String(imgs[0]);
+  } catch {
+    primaryImageUrl = '';
+  }
+
+  const isTasksEnabled = Boolean(params.designRow.tasks_enabled);
+  const rawSpecial = params.designRow.task_completion_price;
+  const parsedSpecial =
+    rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0 ? Number(rawSpecial) : null;
+  const hasValidSpecial = isTasksEnabled && parsedSpecial !== null && parsedSpecial < normalPrice;
+
+  if (!isTasksEnabled || !hasValidSpecial || parsedSpecial === null) {
+    return {
+      sessionKey: incomingKey,
+      targetType: 'tailor_design',
+      targetId: tailorDesignId,
+      productId: tailorDesignId,
+      tailorDesignId,
+      productName: String(params.designRow.title || 'Custom Tailor Design'),
+      productSlug: String(params.designRow.design_code || ''),
+      productImageUrl: primaryImageUrl,
+      tasksEnabled: isTasksEnabled,
+      normalPrice,
+      specialPrice: null,
+      hasSpecialOffer: false,
+      unlockedSpecialPrice: false,
+      unlockedAt: null,
+      totalRequired: 0,
+      completedCount: 0,
+      slots: [],
+    };
+  }
+
+  const { cleanKey, assignmentRow, slots, slotStates } = getOrCreateMysteryAssignment({
+    sessionKey: incomingKey,
+    targetType: 'tailor_design',
+    targetId: tailorDesignId,
+    userId: params.userId ?? null,
+  });
+
+  const slotItems: CustomerMysterySlotItem[] = slots.map((s) => {
+    const row = slotStates.get(s.slotIndex)!;
+    const gameId = Number(row.game_id);
+    const levelNumber = Number(row.level_number);
+    const publicConfig = hydrateSlotPublicConfig({
+      gameId,
+      levelNumber,
+      basePublicJson: String(row.public_state_json || '{}'),
+      runtimeJson: String(row.runtime_state_json || '{}'),
+      attemptsUsed: Number(row.attempts_used || 0),
+      maxAttempts: Number(row.max_attempts || 6),
+    });
+    return {
+      slotIndex: Number(row.slot_index),
+      gameId,
+      gameSlug: publicConfig.gameSlug,
+      gameTitle: publicConfig.gameTitle,
+      category: publicConfig.category,
+      mechanic: publicConfig.mechanic,
+      levelNumber,
+      difficultyTier: publicConfig.difficultyTier,
+      status: String(row.status || 'Not Started') as MysteryLevelStatus,
+      hintsUsed: Number(row.hints_used || 0),
+      hintsTotal: 3,
+      attemptsUsed: Number(row.attempts_used || 0),
+      maxAttempts: Number(row.max_attempts || 6),
+      completedSummary: String(row.completed_summary || ''),
+      feedbackNote: String(row.feedback_note || ''),
+      startedAt: row.started_at ? String(row.started_at) : null,
+      completedAt: row.completed_at ? String(row.completed_at) : null,
+      completionDurationSec:
+        row.completion_duration_sec !== null && row.completion_duration_sec !== undefined
+          ? Number(row.completion_duration_sec)
+          : null,
+      publicConfig,
+    };
+  });
+
+  const completedCount = slotItems.filter((item) => item.status === 'Completed').length;
+  const allCompleted = slotItems.length === 5 && completedCount === 5;
+  const currentlyUnlocked = Boolean(assignmentRow.unlocked_special_price);
+
+  if (allCompleted !== currentlyUnlocked) {
+    db.prepare(
+      `UPDATE customer_mystery_assignments
+       SET unlocked_special_price = ?,
+           unlocked_at = CASE WHEN ? = 1 THEN COALESCE(unlocked_at, datetime('now')) ELSE NULL END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(allCompleted ? 1 : 0, allCompleted ? 1 : 0, Number(assignmentRow.id));
+  }
+
+  return {
+    sessionKey: cleanKey,
+    targetType: 'tailor_design',
+    targetId: tailorDesignId,
+    productId: tailorDesignId,
+    tailorDesignId,
+    productName: String(params.designRow.title || 'Custom Tailor Design'),
+    productSlug: String(params.designRow.design_code || ''),
+    productImageUrl: primaryImageUrl,
+    tasksEnabled: true,
+    normalPrice,
+    specialPrice: parsedSpecial,
+    hasSpecialOffer: true,
+    unlockedSpecialPrice: allCompleted,
+    unlockedAt: allCompleted
+      ? assignmentRow.unlocked_at
+        ? String(assignmentRow.unlocked_at)
+        : new Date().toISOString()
+      : null,
+    totalRequired: 5,
+    completedCount,
+    assignedGameId: slotItems[0]?.gameId,
+    assignedGameTitle: slotItems[0]?.gameTitle,
+    slots: slotItems,
+  };
+}
+
+// ==================== SLOT GAMEPLAY MUTATIONS ====================
+
+export function startMysterySlot(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  userId?: number | null;
+}): void {
+  getOrCreateMysteryAssignment({
+    sessionKey: params.sessionKey,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    userId: params.userId,
+  });
+
+  db.prepare(
+    `UPDATE customer_mystery_level_states
+     SET status = CASE WHEN status = 'Not Started' THEN 'In Progress' ELSE status END,
+         started_at = COALESCE(started_at, datetime('now')),
+         user_id = COALESCE(user_id, ?),
+         updated_at = datetime('now')
+     WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+  ).run(params.userId ?? null, params.sessionKey, params.targetType, params.targetId, params.slotIndex);
+}
+
+export function revealMysterySlotHint(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  userId?: number | null;
+}): {
+  revealedNow: string | null;
+  hintsUsed: number;
+  hintsRevealed: string[];
+  error?: string;
+} {
+  startMysterySlot(params);
+  const row = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+  if (!row) {
+    return { revealedNow: null, hintsUsed: 0, hintsRevealed: [], error: 'Level slot not found.' };
+  }
+
+  const gameId = Number(row.game_id);
+  const levelNumber = Number(row.level_number);
+  const overrideHints = getGameOverrideHints(gameId, levelNumber);
+  const levelData = generateMysteryLevel(gameId, levelNumber, overrideHints);
+  const runtime = JSON.parse(String(row.runtime_state_json || '{}')) as Record<string, unknown>;
+
+  const hintOutcome = applyMysteryHint({ levelData, runtimeState: runtime });
+  if (hintOutcome.error) {
+    return {
+      revealedNow: null,
+      hintsUsed: hintOutcome.hintsUsed,
+      hintsRevealed: hintOutcome.hintsRevealed,
+      error: hintOutcome.error,
+    };
+  }
+
+  db.prepare(
+    `UPDATE customer_mystery_level_states
+     SET runtime_state_json = ?,
+         hints_used = ?,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(JSON.stringify(hintOutcome.runtimeState), hintOutcome.hintsUsed, Number(row.id));
+
+  return {
+    revealedNow: hintOutcome.revealedNow,
+    hintsUsed: hintOutcome.hintsUsed,
+    hintsRevealed: hintOutcome.hintsRevealed,
+  };
+}
+
+export function performMysterySlotAction(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  action: string;
+  payload: Record<string, unknown>;
+  userId?: number | null;
+}): {
+  ok: boolean;
+  solved: boolean;
+  feedback: string;
+  error?: string;
+} {
+  startMysterySlot(params);
+  const row = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    return { ok: false, solved: false, feedback: '', error: 'Level slot not found.' };
+  }
+
+  const gameId = Number(row.game_id);
+  const levelNumber = Number(row.level_number);
+  const overrideHints = getGameOverrideHints(gameId, levelNumber);
+  const levelData = generateMysteryLevel(gameId, levelNumber, overrideHints);
+  const runtime = JSON.parse(String(row.runtime_state_json || '{}')) as Record<string, unknown>;
+
+  const result = applyMysteryInteractiveAction({
+    levelData,
+    runtimeState: runtime,
+    action: params.action,
+    payload: params.payload,
+  });
+  if (!result.ok) {
+    return { ok: false, solved: false, feedback: '', error: result.error };
+  }
+
+  if (result.solved && String(row.status) !== 'Completed') {
+    const dur = Math.max(1, elapsedSec(row.started_at));
+    db.prepare(
+      `UPDATE customer_mystery_level_states
+       SET runtime_state_json = ?,
+           status = 'Completed',
+           completed_summary = ?,
+           feedback_note = ?,
+           completed_at = COALESCE(completed_at, datetime('now')),
+           completion_duration_sec = COALESCE(completion_duration_sec, ?),
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      JSON.stringify(result.runtimeState),
+      result.feedback,
+      result.feedback,
+      dur,
+      Number(row.id)
+    );
+  } else {
+    db.prepare(
+      `UPDATE customer_mystery_level_states
+       SET runtime_state_json = ?,
+           feedback_note = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(JSON.stringify(result.runtimeState), result.feedback, Number(row.id));
+  }
+
+  return {
+    ok: true,
+    solved: result.solved,
+    feedback: result.feedback,
+  };
+}
+
+export function submitMysterySlotAnswer(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  body: Record<string, unknown>;
+  userId?: number | null;
+}): {
+  passed: boolean;
+  mechanismUnlocked?: boolean;
+  feedback: string;
+} {
+  startMysterySlot(params);
+  const row = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    return { passed: false, feedback: 'Level slot not found.' };
+  }
+
+  if (String(row.status) === 'Completed') {
+    return { passed: true, mechanismUnlocked: true, feedback: String(row.completed_summary || 'Already completed.') };
+  }
+
+  const gameId = Number(row.game_id);
+  const levelNumber = Number(row.level_number);
+  const overrideHints = getGameOverrideHints(gameId, levelNumber);
+  const levelData = generateMysteryLevel(gameId, levelNumber, overrideHints);
+  const runtime = JSON.parse(String(row.runtime_state_json || '{}')) as Record<string, unknown>;
+
+  const evaluation = evaluateMysterySubmission({
+    levelData,
+    runtimeState: runtime,
+    body: params.body,
+  });
+
+  if (evaluation.passed) {
+    const dur = Math.max(1, elapsedSec(row.started_at));
+    db.prepare(
+      `UPDATE customer_mystery_level_states
+       SET runtime_state_json = ?,
+           status = 'Completed',
+           completed_summary = ?,
+           feedback_note = ?,
+           completed_at = COALESCE(completed_at, datetime('now')),
+           completion_duration_sec = COALESCE(completion_duration_sec, ?),
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      JSON.stringify(evaluation.runtimeState),
+      evaluation.summary,
+      evaluation.feedback,
+      dur,
+      Number(row.id)
+    );
+    return { passed: true, mechanismUnlocked: true, feedback: evaluation.feedback };
+  }
+
+  if (evaluation.mechanismUnlocked) {
+    db.prepare(
+      `UPDATE customer_mystery_level_states
+       SET runtime_state_json = ?,
+           feedback_note = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(JSON.stringify(evaluation.runtimeState), evaluation.feedback, Number(row.id));
+    return { passed: false, mechanismUnlocked: true, feedback: evaluation.feedback };
+  }
+
+  const nextAttempts = Number(row.attempts_used || 0) + 1;
+  db.prepare(
+    `UPDATE customer_mystery_level_states
+     SET runtime_state_json = ?,
+         attempts_used = ?,
+         feedback_note = ?,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(JSON.stringify(evaluation.runtimeState), nextAttempts, evaluation.feedback, Number(row.id));
+
+  return { passed: false, mechanismUnlocked: false, feedback: evaluation.feedback };
+}
+
+export function resetMysterySlot(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+}): void {
+  const row = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+  if (!row || String(row.status) === 'Completed') return;
+
+  const gameId = Number(row.game_id);
+  const levelNumber = Number(row.level_number);
+  const overrideHints = getGameOverrideHints(gameId, levelNumber);
+  const fresh = generateMysteryLevel(gameId, levelNumber, overrideHints);
+  const prevRt = JSON.parse(String(row.runtime_state_json || '{}')) as Record<string, unknown>;
+  const preservedHints = Array.isArray(prevRt.hintsRevealed) ? prevRt.hintsRevealed : [];
+
+  const nextRt = {
+    ...fresh.runtimeState,
+    hintsUsed: preservedHints.length,
+    hintsRevealed: preservedHints,
+  };
+
+  db.prepare(
+    `UPDATE customer_mystery_level_states
+     SET runtime_state_json = ?,
+         attempts_used = 0,
+         feedback_note = 'Board reset cleanly.',
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(JSON.stringify(nextRt), Number(row.id));
+}
+
+// ==================== ADMIN MYSTERY GAME MANAGEMENT ====================
+
+export function listAdminMysteryGames(): AdminMysteryGameRecord[] {
+  const gameRows = db.prepare(`SELECT * FROM mystery_games ORDER BY id ASC`).all() as Array<Record<string, unknown>>;
+
+  const overrideCounts = db
+    .prepare(
+      `SELECT game_id, COUNT(*) AS disabled_cnt
+       FROM mystery_game_level_overrides WHERE is_active = 0 GROUP BY game_id`
+    )
+    .all() as Array<{ game_id: number; disabled_cnt: number }>;
+  const disabledByGame = new Map(overrideCounts.map((r) => [Number(r.game_id), Number(r.disabled_cnt)]));
+
+  const statRows = db
+    .prepare(
+      `SELECT game_id,
+              COUNT(*) AS total_assigned,
+              SUM(CASE WHEN started_at IS NOT NULL OR status != 'Not Started' THEN 1 ELSE 0 END) AS started_cnt,
+              SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_cnt,
+              COALESCE(SUM(hints_used), 0) AS hints_cnt
+       FROM customer_mystery_level_states
+       GROUP BY game_id`
+    )
+    .all() as Array<{
+    game_id: number;
+    total_assigned: number;
+    started_cnt: number;
+    completed_cnt: number;
+    hints_cnt: number;
+  }>;
+  const statsMap = new Map(statRows.map((s) => [Number(s.game_id), s]));
+
+  return gameRows.map((g) => {
+    const id = Number(g.id);
+    const catalogMeta = MYSTERY_GAME_MAP.get(id) || MYSTERY_GAMES_CATALOG[0];
+    const disabled = disabledByGame.get(id) || 0;
+    const st = statsMap.get(id);
+    const started = Number(st?.started_cnt || 0);
+    const completed = Number(st?.completed_cnt || 0);
+    return {
+      id,
+      slug: String(g.slug),
+      title: String(g.title),
+      category: String(g.category),
+      mechanic: String(g.mechanic) as MysteryMechanicFamily,
+      variantKey: String(g.variant_key),
+      biome: catalogMeta.biome,
+      tagline: String(g.tagline || ''),
+      rulesSummary: String(g.rules_summary || ''),
+      isActive: Boolean(g.is_active),
+      totalLevels: 50,
+      activeLevelsCount: Math.max(0, 50 - disabled),
+      totalStarted: started,
+      totalCompleted: completed,
+      totalHintsUsed: Number(st?.hints_cnt || 0),
+      completionRate: started > 0 ? Math.round((completed / started) * 100) : 0,
+      updatedAt: String(g.updated_at || ''),
+    };
+  });
+}
+
+export function getAdminMysteryGameLevels(gameId: number): AdminMysteryLevelPreview[] {
+  const overrideRows = db
+    .prepare(`SELECT * FROM mystery_game_level_overrides WHERE game_id = ?`)
+    .all(gameId) as Array<{
+    level_number: number;
+    is_active: number;
+    custom_hints_json: string;
+  }>;
+  const overrideMap = new Map(overrideRows.map((r) => [Number(r.level_number), r]));
+
+  const levels: AdminMysteryLevelPreview[] = [];
+  for (let lvl = 1; lvl <= 50; lvl++) {
+    const ov = overrideMap.get(lvl);
+    let customHints: string[] | null = null;
+    let hasCustomHints = false;
+    if (ov?.custom_hints_json) {
+      try {
+        const parsed = JSON.parse(String(ov.custom_hints_json));
+        if (Array.isArray(parsed) && parsed.some((h) => String(h || '').trim().length > 0)) {
+          customHints = parsed.map((h) => String(h || '').trim());
+          hasCustomHints = true;
+        }
+      } catch {
+        customHints = null;
+      }
+    }
+
+    const generated = generateMysteryLevel(gameId, lvl, customHints);
+
+    levels.push({
+      gameId,
+      levelNumber: lvl,
+      difficultyTier: getLevelDifficultyTier(lvl) as MysteryDifficultyTier,
+      isActive: ov ? Boolean(ov.is_active) : true,
+      hasCustomHints,
+      promptTitle: generated.publicState.promptTitle,
+      promptText: generated.publicState.promptText,
+      missionSummary: generated.missionSummary,
+      hints: generated.hints,
+      solutionSummary: generated.solutionSummary,
+      publicConfig: generated.publicState,
+    });
+  }
+  return levels;
+}
+
+export function updateAdminMysteryGame(
+  gameId: number,
+  input: { title?: string; tagline?: string; rulesSummary?: string; isActive?: boolean }
+): AdminMysteryGameRecord | null {
+  const existing = db.prepare(`SELECT * FROM mystery_games WHERE id = ?`).get(gameId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) return null;
+
+  db.prepare(
+    `UPDATE mystery_games
+     SET title = ?, tagline = ?, rules_summary = ?, is_active = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(
+    input.title !== undefined ? String(input.title).trim() || String(existing.title) : String(existing.title),
+    input.tagline !== undefined ? String(input.tagline).trim() : String(existing.tagline),
+    input.rulesSummary !== undefined ? String(input.rulesSummary).trim() : String(existing.rules_summary),
+    input.isActive !== undefined ? (input.isActive ? 1 : 0) : Number(existing.is_active),
+    gameId
+  );
+
+  return listAdminMysteryGames().find((g) => g.id === gameId) || null;
+}
+
+export function updateAdminMysteryLevelOverride(params: {
+  gameId: number;
+  levelNumber: number;
+  isActive?: boolean;
+  hints?: string[];
+}): AdminMysteryLevelPreview | null {
+  if (params.levelNumber < 1 || params.levelNumber > 50) return null;
+  const existing = db
+    .prepare(`SELECT * FROM mystery_game_level_overrides WHERE game_id = ? AND level_number = ?`)
+    .get(params.gameId, params.levelNumber) as Record<string, unknown> | undefined;
+
+  const nextActive =
+    params.isActive !== undefined ? (params.isActive ? 1 : 0) : existing ? Number(existing.is_active) : 1;
+  const nextHintsJson = Array.isArray(params.hints)
+    ? JSON.stringify(params.hints.slice(0, 3).map((h) => String(h || '').trim()))
+    : existing
+      ? String(existing.custom_hints_json || '[]')
+      : '[]';
+
+  db.prepare(
+    `INSERT INTO mystery_game_level_overrides (game_id, level_number, is_active, custom_hints_json, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(game_id, level_number) DO UPDATE SET
+       is_active = excluded.is_active,
+       custom_hints_json = excluded.custom_hints_json,
+       updated_at = datetime('now')`
+  ).run(params.gameId, params.levelNumber, nextActive, nextHintsJson);
+
+  return getAdminMysteryGameLevels(params.gameId).find((l) => l.levelNumber === params.levelNumber) || null;
+}
+
+export function listAdminMysteryAssignments(): AdminMysteryAssignmentRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT cma.*,
+              u.name AS customer_name, u.email AS customer_email,
+              p.name AS product_name,
+              td.title AS tailor_design_title
+       FROM customer_mystery_assignments cma
+       LEFT JOIN users u ON u.id = cma.user_id
+       LEFT JOIN products p ON cma.target_type = 'product' AND p.id = cma.target_id
+       LEFT JOIN tailor_designs td ON cma.target_type = 'tailor_design' AND td.id = cma.target_id
+       ORDER BY cma.updated_at DESC
+       LIMIT 100`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  return rows.map((r) => {
+    const sessKey = String(r.session_key);
+    const targetType = String(r.target_type || 'product') as 'product' | 'tailor_design';
+    const targetId = Number(r.target_id);
+    const levelRows = db
+      .prepare(
+        `SELECT ls.*, mg.title AS game_title
+         FROM customer_mystery_level_states ls
+         LEFT JOIN mystery_games mg ON mg.id = ls.game_id
+         WHERE ls.session_key = ? AND ls.target_type = ? AND ls.target_id = ?
+         ORDER BY ls.slot_index ASC`
+      )
+      .all(sessKey, targetType, targetId) as Array<Record<string, unknown>>;
+
+    const slots = levelRows.map((lr) => ({
+      slotIndex: Number(lr.slot_index),
+      gameId: Number(lr.game_id),
+      gameTitle: String(lr.game_title || `Mystery Game #${lr.game_id}`),
+      levelNumber: Number(lr.level_number),
+      difficultyTier: getLevelDifficultyTier(Number(lr.level_number)),
+      status: String(lr.status || 'Not Started') as MysteryLevelStatus,
+      hintsUsed: Number(lr.hints_used || 0),
+    }));
+
+    return {
+      id: Number(r.id),
+      sessionKey: sessKey,
+      targetType,
+      targetId,
+      targetName:
+        targetType === 'tailor_design'
+          ? String(r.tailor_design_title || `Tailor Design #${targetId}`)
+          : String(r.product_name || `Product #${targetId}`),
+      userId: r.user_id ? Number(r.user_id) : null,
+      customerName: String(r.customer_name || 'Guest Visitor'),
+      customerEmail: String(r.customer_email || 'Guest Session'),
+      unlockedSpecialPrice: Boolean(r.unlocked_special_price),
+      unlockedAt: r.unlocked_at ? String(r.unlocked_at) : null,
+      completedCount: slots.filter((s) => s.status === 'Completed').length,
+      totalSlots: slots.length,
+      totalHintsUsed: slots.reduce((sum, s) => sum + s.hintsUsed, 0),
+      assignedGameId: slots[0]?.gameId || 1,
+      assignedGameTitle: slots[0]?.gameTitle || 'Mystery Game',
+      slots,
+      updatedAt: String(r.updated_at || ''),
+    };
+  });
+}
+
+export function reshuffleAdminMysteryAssignment(assignmentId: number): {
+  ok: boolean;
+  error?: string;
+} {
+  const row = db.prepare(`SELECT * FROM customer_mystery_assignments WHERE id = ?`).get(assignmentId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return { ok: false, error: 'Assignment not found.' };
+  if (Boolean(row.unlocked_special_price)) {
+    return { ok: false, error: 'Cannot reshuffle an assignment that has already unlocked the special price.' };
+  }
+
+  const sessKey = String(row.session_key);
+  const targetType = String(row.target_type || 'product') as 'product' | 'tailor_design';
+  const targetId = Number(row.target_id);
+  const userId = row.user_id ? Number(row.user_id) : null;
+
+  const { activeGameIds, disabledLevelsByGame } = getActiveMysteryPool();
+  const nextSlots = selectFiveShuffledMysteryLevels({
+    activeGameIds,
+    levelOverridesByGame: disabledLevelsByGame,
+  });
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare(
+      `DELETE FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ?`
+    ).run(sessKey, targetType, targetId);
+
+    db.prepare(
+      `UPDATE customer_mystery_assignments
+       SET slots_json = ?, unlocked_special_price = 0, unlocked_at = NULL, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(JSON.stringify(nextSlots), assignmentId);
+
+    for (const s of nextSlots) {
+      const overrideHints = getGameOverrideHints(s.gameId, s.levelNumber);
+      const gen = generateMysteryLevel(s.gameId, s.levelNumber, overrideHints);
+      db.prepare(
+        `INSERT INTO customer_mystery_level_states (
+          session_key, target_type, target_id, slot_index, game_id, level_number, user_id,
+          public_state_json, solution_json, runtime_state_json, hints_used, attempts_used, max_attempts, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'Not Started')`
+      ).run(
+        sessKey,
+        targetType,
+        targetId,
+        s.slotIndex,
+        s.gameId,
+        s.levelNumber,
+        userId,
+        JSON.stringify(gen.publicState),
+        JSON.stringify(gen.solution),
+        JSON.stringify(gen.runtimeState),
+        gen.publicState.maxAttempts
+      );
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to reshuffle.' };
+  }
+  return { ok: true };
+}
+
+export function computeMysteryAnalytics() {
+  const assignAgg = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN unlocked_special_price = 1 THEN 1 ELSE 0 END) AS unlocked
+       FROM customer_mystery_assignments`
+    )
+    .get() as { total: number; unlocked: number | null };
+
+  const games = listAdminMysteryGames();
+  const totalAssignments = Number(assignAgg?.total || 0);
+  const unlockedAssignments = Number(assignAgg?.unlocked || 0);
+  const totalLevelStarts = games.reduce((s, g) => s + g.totalStarted, 0);
+  const totalLevelCompletions = games.reduce((s, g) => s + g.totalCompleted, 0);
+  const totalHintsUsed = games.reduce((s, g) => s + g.totalHintsUsed, 0);
+
+  return {
+    totalAssignments,
+    unlockedAssignments,
+    unlockRate: totalAssignments > 0 ? Math.round((unlockedAssignments / totalAssignments) * 100) : 0,
+    totalLevelStarts,
+    totalLevelCompletions,
+    totalHintsUsed,
+    averageHintsPerLevel:
+      totalLevelStarts > 0 ? Number((totalHintsUsed / totalLevelStarts).toFixed(2)) : 0,
+    games,
+  };
+}

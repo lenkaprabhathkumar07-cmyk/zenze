@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Play, RotateCcw, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -10,6 +11,10 @@ import {
   validateCheckoutAddress,
   validatePickupLocationCoordinates,
 } from '../shared/checkoutValidation';
+import {
+  calculatePromisedDeliveryDeadline,
+  type DeliveryGuaranteeSummary,
+} from '../shared/deliveryGuarantee';
 import { CUSTOMER_RETURN_POLICY_PARAGRAPHS } from '../shared/types';
 
 interface PricingPreviewResponse {
@@ -42,6 +47,8 @@ interface PricingPreviewResponse {
   grandTotal: number;
   dueNow: number;
   remainingBalance: number;
+  fourDayGuaranteeEligible?: boolean;
+  estimatedDeliveryDeadline?: string | null;
 }
 
 interface ConfirmedOrderItemSummary {
@@ -65,6 +72,10 @@ interface OrderConfirmationState {
   paymentStatus: string;
   amountPaid: number;
   remainingBalance: number;
+  orderConfirmedAt?: string | null;
+  promisedDeliveryDeadline?: string | null;
+  fourDayGuaranteeEligible?: boolean;
+  deliveryGuarantee?: DeliveryGuaranteeSummary | null;
   items?: ConfirmedOrderItemSummary[];
   whatsapp: {
     apiStatus: string;
@@ -223,6 +234,10 @@ export function CartCheckoutPage() {
         paymentMethod?: string;
         paymentStatus?: string;
         codConfirmed?: boolean;
+        orderConfirmedAt?: string | null;
+        promisedDeliveryDeadline?: string | null;
+        fourDayGuaranteeEligible?: boolean;
+        deliveryGuarantee?: DeliveryGuaranteeSummary | null;
         items?: ConfirmedOrderItemSummary[];
         whatsapp?: OrderConfirmationState['whatsapp'];
       }>('/api/orders/checkout', {
@@ -261,6 +276,10 @@ export function CartCheckoutPage() {
         paymentStatus: checkoutRes.paymentStatus || 'pending',
         amountPaid: 0,
         remainingBalance: Number(checkoutRes.remainingBalance ?? checkoutRes.totalAmount ?? 0),
+        orderConfirmedAt: checkoutRes.orderConfirmedAt ?? null,
+        promisedDeliveryDeadline: checkoutRes.promisedDeliveryDeadline ?? null,
+        fourDayGuaranteeEligible: checkoutRes.fourDayGuaranteeEligible,
+        deliveryGuarantee: checkoutRes.deliveryGuarantee ?? null,
         items: checkoutRes.items,
         whatsapp: checkoutRes.whatsapp ?? null,
       });
@@ -293,6 +312,20 @@ export function CartCheckoutPage() {
               </p>
             </div>
           </div>
+
+          <DeliveryGuaranteeBadge
+            eligible={
+              confirmation.deliveryGuarantee
+                ? confirmation.deliveryGuarantee.eligible
+                : confirmation.fourDayGuaranteeEligible !== false
+            }
+            variant="detailed"
+            expectedDeliveryDate={
+              confirmation.deliveryGuarantee?.promisedDeliveryDeadline ||
+              confirmation.promisedDeliveryDeadline ||
+              calculatePromisedDeliveryDeadline(confirmation.orderConfirmedAt)
+            }
+          />
 
           {confirmation.items && confirmation.items.length > 0 && (
             <div className="p-4 sm:p-5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3">
@@ -562,6 +595,12 @@ export function CartCheckoutPage() {
                     )}
                     <span>Size: <strong className="text-[#141413] dark:text-[#F5F3EE]">{item.sizeCode}</strong></span>
                   </div>
+
+                  <DeliveryGuaranteeBadge
+                    eligible={item.product.fourDayGuaranteeEnabled !== false}
+                    variant="inline"
+                    className="pt-1"
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <div className="inline-flex items-center border border-[#E8E4DC] dark:border-[#27272C] rounded-md">
@@ -903,6 +942,17 @@ export function CartCheckoutPage() {
                   <span className="font-mono-tabular font-semibold shrink-0">{formatINR(preview.grandTotal)}</span>
                 </div>
               </div>
+
+              <DeliveryGuaranteeBadge
+                eligible={
+                  preview.fourDayGuaranteeEligible ??
+                  cart.every((c) => c.product.fourDayGuaranteeEnabled !== false)
+                }
+                variant="detailed"
+                expectedDeliveryDate={
+                  preview.estimatedDeliveryDeadline || calculatePromisedDeliveryDeadline()
+                }
+              />
             </div>
           ) : (
             <div className="text-xs text-[#6B6862]">Calculating exact total...</div>

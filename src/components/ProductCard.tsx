@@ -3,6 +3,7 @@ import { GitCompareArrows, Heart, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
+import { DeliveryGuaranteeBadge } from './DeliveryGuaranteeBadge';
 import { SmartImage } from './SmartImage';
 
 export function ProductCard({ product }: { product: Product }) {
@@ -250,6 +251,11 @@ export function ProductCard({ product }: { product: Product }) {
               </span>
             </div>
           )}
+          <DeliveryGuaranteeBadge
+            eligible={product.fourDayGuaranteeEnabled !== false}
+            variant="compact"
+          />
+
           <div className="flex items-center gap-2">
             <button
               type="button"

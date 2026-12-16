@@ -41,7 +41,22 @@ export function getUnlockedProductIdsForCustomerOrSession(params: {
   if (!userId && !cleanKey) return ids;
 
   if (userId) {
-    const userRows = db
+    const mysteryUserRows = db
+      .prepare(
+        `SELECT DISTINCT cma.target_id AS product_id
+         FROM customer_mystery_assignments cma
+         JOIN products p ON p.id = cma.target_id
+         WHERE cma.target_type = 'product'
+           AND cma.user_id = ?
+           AND cma.unlocked_special_price = 1
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(userId) as Array<{ product_id: number }>;
+    for (const r of mysteryUserRows) ids.add(Number(r.product_id));
+
+    const legacyUserRows = db
       .prepare(
         `SELECT DISTINCT cts.product_id
          FROM customer_task_sessions cts
@@ -53,11 +68,27 @@ export function getUnlockedProductIdsForCustomerOrSession(params: {
            AND p.task_completion_price > 0`
       )
       .all(userId) as Array<{ product_id: number }>;
-    for (const r of userRows) ids.add(Number(r.product_id));
+    for (const r of legacyUserRows) ids.add(Number(r.product_id));
   }
 
   if (cleanKey) {
-    const sessRows = db
+    const mysterySessRows = db
+      .prepare(
+        `SELECT DISTINCT cma.target_id AS product_id
+         FROM customer_mystery_assignments cma
+         JOIN products p ON p.id = cma.target_id
+         WHERE cma.target_type = 'product'
+           AND cma.session_key = ?
+           AND cma.unlocked_special_price = 1
+           AND (cma.user_id IS NULL OR (? IS NOT NULL AND cma.user_id = ?))
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(cleanKey, userId, userId) as Array<{ product_id: number }>;
+    for (const r of mysterySessRows) ids.add(Number(r.product_id));
+
+    const legacySessRows = db
       .prepare(
         `SELECT DISTINCT cts.product_id
          FROM customer_task_sessions cts
@@ -70,7 +101,7 @@ export function getUnlockedProductIdsForCustomerOrSession(params: {
            AND p.task_completion_price > 0`
       )
       .all(cleanKey, userId, userId) as Array<{ product_id: number }>;
-    for (const r of sessRows) ids.add(Number(r.product_id));
+    for (const r of legacySessRows) ids.add(Number(r.product_id));
   }
 
   return ids;

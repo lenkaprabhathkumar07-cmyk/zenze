@@ -4,6 +4,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import { db, initDatabase } from './src/server/db.ts';
+import { startDeliveryGuaranteeScheduler } from './src/server/deliveryGuaranteeService.ts';
 import { registerApiRoutes } from './src/server/routes.ts';
 
 dotenv.config({ quiet: true });
@@ -29,6 +30,7 @@ const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer(): Promise<void> {
   initDatabase();
+  startDeliveryGuaranteeScheduler();
 
   const app = express();
   app.set('trust proxy', true);

@@ -16,11 +16,13 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
+import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
+import { calculatePromisedDeliveryDeadline } from '../shared/deliveryGuarantee';
 import type {
   CustomerPriceBreakdown,
   Product,
@@ -697,7 +699,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     ) : (
                       <>
                         <Lock className="w-3 h-3 shrink-0" />
-                        <span>Locked · Complete 6 challenges</span>
+                        <span>Locked · Complete 5 Mystery Levels</span>
                       </>
                     )}
                   </div>
@@ -737,7 +739,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               productId={product.id}
               customerToken={customerToken}
               hidePriceComparison
-              completionMessage="All 6 challenges verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
+              completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
               onUnlockStateChange={handleTaskUnlockChange}
             />
           )}
@@ -1065,7 +1067,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3 text-xs text-[#6B6862] dark:text-[#A39F97] pt-2">
+          <DeliveryGuaranteeBadge
+            eligible={product.fourDayGuaranteeEnabled !== false}
+            variant="detailed"
+            expectedDeliveryDate={calculatePromisedDeliveryDeadline()}
+          />
+
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3 text-xs text-[#6B6862] dark:text-[#A39F97] pt-1">
             <div className="flex items-center gap-2">
               <Truck className="w-4 h-4 shrink-0" />
               <span>{product.preparationOrStitchingTime}</span>

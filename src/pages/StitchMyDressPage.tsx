@@ -1397,8 +1397,8 @@ export function StitchMyDressPage() {
                             </div>
                             <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
                               {isSpecialUnlocked
-                                ? 'All 6 challenges verified. Submit your request at the unlocked ZENZE UNLOCK price.'
-                                : 'Complete 6 ZENZE UNLOCK challenges to unlock this price.'}
+                                ? 'All 5 Mystery Levels verified. Submit your request at the unlocked ZENZE UNLOCK price.'
+                                : 'Complete 5 shuffled ZENZE Mystery Levels to unlock this price.'}
                             </p>
                           </div>
                         )}

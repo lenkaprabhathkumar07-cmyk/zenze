@@ -50,12 +50,9 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
 
   const loadSession = useCallback(async () => {
     try {
-      const [sessRes, taskRes] = await Promise.all([
-        apiRequest<{ session: AiAdminSessionState }>('/api/admin/ai/session', { token }),
-        apiRequest<{ tasks: TaskGameRecord[] }>('/api/admin/tasks-games', { token }),
-      ]);
+      const sessRes = await apiRequest<{ session: AiAdminSessionState }>('/api/admin/ai/session', { token });
       setSession(sessRes.session);
-      setTasksList(taskRes.tasks);
+      setTasksList([]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load AI session.');
     } finally {
@@ -183,9 +180,6 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
           setSession(parsed.session as AiAdminSessionState);
           setPendingUserMsg(null);
           setStreamingReply('');
-          apiRequest<{ tasks: TaskGameRecord[] }>('/api/admin/tasks-games', { token })
-            .then((tRes) => setTasksList(tRes.tasks))
-            .catch(() => {});
         } else if (eventName === 'error') {
           throw new Error(String(parsed.error || 'Gemini AI request failed.'));
         }

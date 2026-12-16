@@ -44,6 +44,13 @@ import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
 import {
+  DELIVERY_DELAYED_CUSTOMER_MESSAGE,
+  DELIVERY_GUARANTEE_TITLE,
+  formatGuaranteeDate,
+  formatGuaranteeDateTime,
+  type DeliveryGuaranteeSummary,
+} from '../shared/deliveryGuarantee';
+import {
   CUSTOMER_RETURN_POLICY_PARAGRAPHS,
   POLICY_RETURN_STATUSES,
   type Address,
@@ -86,6 +93,12 @@ interface CustomerOrder {
   order_status: string;
   created_at: string;
   delivered_at?: string | null;
+  order_confirmed_at?: string | null;
+  promised_delivery_deadline?: string | null;
+  four_day_guarantee_eligible?: number | boolean;
+  delivery_charge?: number;
+  original_delivery_charge?: number;
+  deliveryGuarantee?: DeliveryGuaranteeSummary | null;
   statusHistory?: OrderStatusHistoryItem[];
   items: CustomerOrderItem[];
   measurements: Array<{ status: string }>;
@@ -1888,28 +1901,60 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       ) : (
         <div className="space-y-6">
           {orders.map((order) => {
+            const dg = order.deliveryGuarantee;
+            const guaranteeEligible = dg
+              ? dg.eligible
+              : order.four_day_guarantee_eligible !== 0 &&
+                order.four_day_guarantee_eligible !== false;
+            const confirmedAtStr =
+              dg?.orderConfirmedAt || order.order_confirmed_at || order.created_at;
+            const deadlineStr =
+              dg?.promisedDeliveryDeadline || order.promised_delivery_deadline || null;
+            const isDelayed = Boolean(guaranteeEligible && dg?.isDelayed);
             return (
               <div
                 key={order.id}
                 className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-1">
                     <div className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
                       Order{' '}
                       <span className="font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE]">
                         {order.order_number}
                       </span>{' '}
-                      · {formatDate(order.created_at)}
+                      · Confirmed {formatGuaranteeDateTime(confirmedAtStr)}
                     </div>
-                    <div className="text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E] mt-0.5">
-                      Status: {order.order_status}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                        Status: {order.order_status}
+                      </span>
                       {order.delivered_at && order.order_status === 'Delivered' && (
-                        <span className="ml-2 text-xs font-normal text-[#6B6862] dark:text-[#A39F97]">
+                        <span className="text-xs font-normal text-[#6B6862] dark:text-[#A39F97]">
                           · Delivered on {formatDate(order.delivered_at)}
                         </span>
                       )}
+                      {guaranteeEligible && dg && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            isDelayed
+                              ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                              : 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                          }`}
+                        >
+                          <Truck className="w-3 h-3 shrink-0" />
+                          <span>{dg.statusLabel}</span>
+                        </span>
+                      )}
                     </div>
+                    {guaranteeEligible && deadlineStr && (
+                      <div className="text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                        {DELIVERY_GUARANTEE_TITLE} · Expected Delivery Date:{' '}
+                        <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                          {formatGuaranteeDate(deadlineStr)}
+                        </strong>
+                      </div>
+                    )}
                   </div>
                   <div className="text-left sm:text-right text-xs space-y-0.5">
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 mb-0.5 rounded bg-[#FAF9F7] dark:bg-[#1E1E24] border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
@@ -1925,6 +1970,11 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       Total: <strong>{formatINR(order.total_amount)}</strong> · Paid:{' '}
                       <strong>{formatINR(order.amount_paid)}</strong>
                     </div>
+                    {isDelayed && (
+                      <div className="font-mono-tabular text-[#15803D] dark:text-[#86EFAC] font-semibold">
+                        Parcel Delivery: FREE (₹0)
+                      </div>
+                    )}
                     {order.remaining_balance > 0 && (
                       <div className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
                         Payable on Delivery:{' '}
@@ -1934,18 +1984,51 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                   </div>
                 </div>
 
+                {isDelayed && (
+                  <div className="p-3.5 rounded-lg border border-[#16A34A]/35 bg-[#DCFCE7]/70 dark:bg-[#14532D]/40 text-xs space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-[#166534] dark:text-[#BBF7D0]">
+                      <Truck className="w-4 h-4 shrink-0" />
+                      <span>{dg?.customerMessage || DELIVERY_DELAYED_CUSTOMER_MESSAGE}</span>
+                    </div>
+                    {dg && dg.waivedDeliveryAmount > 0 && dg.deliveryRefundStatus === 'waived_cod' && (
+                      <p className="text-[#166534]/90 dark:text-[#BBF7D0]/90">
+                        Your delivery charge of {formatINR(dg.waivedDeliveryAmount)} has been automatically waived from your COD payable total.
+                      </p>
+                    )}
+                    {dg && dg.deliveryRefundEligibleAmount > 0 && (
+                      <p className="text-[#166534]/90 dark:text-[#BBF7D0]/90">
+                        Delivery charge of {formatINR(dg.deliveryRefundEligibleAmount)} is{' '}
+                        <strong>
+                          {dg.deliveryRefundStatus === 'refunded'
+                            ? 'Refunded'
+                            : 'Eligible for Refund'}
+                        </strong>
+                        .
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Manual Admin Order Status Timeline */}
                 {order.statusHistory && order.statusHistory.length > 0 && (
                   <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
                       <span>Order Status Timeline</span>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/contact')}
-                        className="text-[#8C1D2F] dark:text-[#E06D7E] hover:underline normal-case font-medium cursor-pointer"
-                      >
-                        Need Help? Support Center
-                      </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        {guaranteeEligible && deadlineStr && (
+                          <span className="normal-case font-medium text-[#141413] dark:text-[#F5F3EE]">
+                            Expected Delivery: <strong>{formatGuaranteeDate(deadlineStr)}</strong>
+                            {dg ? ` · ${dg.statusLabel}` : ''}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => navigate('/contact')}
+                          className="text-[#8C1D2F] dark:text-[#E06D7E] hover:underline normal-case font-medium cursor-pointer"
+                        >
+                          Need Help? Support Center
+                        </button>
+                      </div>
                     </div>
                     <ol className="space-y-1.5 text-xs">
                       {order.statusHistory.map((step, sIdx) => {

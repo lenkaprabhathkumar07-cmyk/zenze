@@ -64,7 +64,7 @@ const NAV_ITEMS: Array<{
   { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
   { id: 'support_settings', label: 'Support Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
-  { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
+  { id: 'tasks_games', label: 'Mystery Games', icon: Gamepad2 },
 ];
 
 interface AdminOverviewData {

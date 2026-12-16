@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
 import { normalizePhoneNumber } from './smsOtp.ts';
+import { MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -4027,6 +4028,134 @@ function seedInitialData(): void {
       }
       throw err;
     }
+  }
+
+  // 27. ZENZE Mystery Games System (50 Unique Mystery Games x 50 Playable Levels Each)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mystery_games (
+      id INTEGER PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      mechanic TEXT NOT NULL,
+      variant_key TEXT NOT NULL,
+      tagline TEXT NOT NULL DEFAULT '',
+      rules_summary TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS mystery_game_level_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      game_id INTEGER NOT NULL REFERENCES mystery_games(id) ON DELETE CASCADE,
+      level_number INTEGER NOT NULL CHECK (level_number >= 1 AND level_number <= 50),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      custom_hints_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(game_id, level_number)
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_mystery_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      target_type TEXT NOT NULL CHECK (target_type IN ('product', 'tailor_design')) DEFAULT 'product',
+      target_id INTEGER NOT NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      slots_json TEXT NOT NULL DEFAULT '[]',
+      unlocked_special_price INTEGER NOT NULL DEFAULT 0,
+      unlocked_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_key, target_type, target_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_mystery_level_states (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      target_type TEXT NOT NULL CHECK (target_type IN ('product', 'tailor_design')) DEFAULT 'product',
+      target_id INTEGER NOT NULL,
+      slot_index INTEGER NOT NULL CHECK (slot_index >= 1 AND slot_index <= 5),
+      game_id INTEGER NOT NULL REFERENCES mystery_games(id) ON DELETE CASCADE,
+      level_number INTEGER NOT NULL CHECK (level_number >= 1 AND level_number <= 50),
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      public_state_json TEXT NOT NULL DEFAULT '{}',
+      solution_json TEXT NOT NULL DEFAULT '{}',
+      runtime_state_json TEXT NOT NULL DEFAULT '{}',
+      hints_used INTEGER NOT NULL DEFAULT 0,
+      attempts_used INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 6,
+      status TEXT NOT NULL CHECK (status IN ('Not Started', 'In Progress', 'Completed')) DEFAULT 'Not Started',
+      completed_summary TEXT NOT NULL DEFAULT '',
+      feedback_note TEXT NOT NULL DEFAULT '',
+      started_at TEXT,
+      completed_at TEXT,
+      completion_duration_sec INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_key, target_type, target_id, slot_index)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cma_lookup ON customer_mystery_assignments(session_key, target_type, target_id);
+    CREATE INDEX IF NOT EXISTS idx_cma_user ON customer_mystery_assignments(user_id, target_type, target_id);
+    CREATE INDEX IF NOT EXISTS idx_cmls_lookup ON customer_mystery_level_states(session_key, target_type, target_id, slot_index);
+    CREATE INDEX IF NOT EXISTS idx_cmls_game ON customer_mystery_level_states(game_id, status);
+  `);
+
+  const upsertMysteryGame = db.prepare(`
+    INSERT INTO mystery_games (id, slug, title, category, mechanic, variant_key, tagline, rules_summary, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ON CONFLICT(id) DO UPDATE SET
+      slug = excluded.slug,
+      title = excluded.title,
+      category = excluded.category,
+      mechanic = excluded.mechanic,
+      variant_key = excluded.variant_key,
+      tagline = excluded.tagline,
+      rules_summary = excluded.rules_summary,
+      updated_at = datetime('now')
+  `);
+
+  const mysteryCountRow = db.prepare(`SELECT COUNT(*) AS cnt FROM mystery_games`).get() as { cnt: number };
+  const mystery3dMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_mystery_3d_v2_migrated'`)
+    .get();
+
+  if (Number(mysteryCountRow?.cnt || 0) < MYSTERY_GAMES_CATALOG.length || !mystery3dMigrated) {
+    for (const g of MYSTERY_GAMES_CATALOG) {
+      upsertMysteryGame.run(g.id, g.slug, g.title, g.category, g.mechanic, g.variantKey, g.tagline, g.rulesSummary);
+    }
+  }
+
+  const mysteryMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_mystery_games_v1_migrated'`)
+    .get();
+  if (!mysteryMigrated) {
+    // Retire all old 9-game tasks_and_games entries and remove uncompleted old challenge instances
+    db.prepare(`UPDATE tasks_and_games SET is_active = 0, updated_at = datetime('now') WHERE is_active != 0`).run();
+    db.prepare(`DELETE FROM session_challenge_instances WHERE completed_at IS NULL`).run();
+    db.prepare(`DELETE FROM tailor_design_challenge_instances WHERE completed_at IS NULL`).run();
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_mystery_games_v1_migrated', ?)`).run(
+      JSON.stringify({ migratedAt: new Date().toISOString(), mysteryGamesCount: MYSTERY_GAMES_CATALOG.length })
+    );
+  }
+
+  if (!mystery3dMigrated) {
+    // Clean any uncompleted 2D mystery assignments so customers get connected 5-chapter 3D mystery worlds
+    db.prepare(
+      `DELETE FROM customer_mystery_level_states
+       WHERE EXISTS (
+         SELECT 1 FROM customer_mystery_assignments cma
+         WHERE cma.session_key = customer_mystery_level_states.session_key
+           AND cma.target_type = customer_mystery_level_states.target_type
+           AND cma.target_id = customer_mystery_level_states.target_id
+           AND cma.unlocked_special_price = 0
+       )`
+    ).run();
+    db.prepare(`DELETE FROM customer_mystery_assignments WHERE unlocked_special_price = 0`).run();
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_mystery_3d_v2_migrated', ?)`).run(
+      JSON.stringify({ migratedAt: new Date().toISOString(), engine: 'threejs-3d', mysteryGamesCount: MYSTERY_GAMES_CATALOG.length })
+    );
   }
 }
 

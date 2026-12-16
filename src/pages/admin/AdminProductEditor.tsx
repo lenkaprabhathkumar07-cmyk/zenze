@@ -120,6 +120,9 @@ export function AdminProductEditor({
   const [isTrending, setIsTrending] = useState(initialProduct?.isTrending ?? false);
   const [isNewArrival, setIsNewArrival] = useState(initialProduct?.isNewArrival ?? true);
   const [isBestSeller, setIsBestSeller] = useState(initialProduct?.isBestSeller ?? false);
+  const [fourDayGuaranteeEnabled, setFourDayGuaranteeEnabled] = useState<boolean>(
+    initialProduct?.fourDayGuaranteeEnabled ?? true
+  );
   const [styleTags, setStyleTags] = useState<string[]>(initialProduct?.styleTags || []);
   const [estimatedStitchingDays, setEstimatedStitchingDays] = useState<number>(
     initialProduct?.estimatedStitchingDays ??
@@ -453,6 +456,7 @@ export function AdminProductEditor({
         isTrending,
         isNewArrival,
         isBestSeller,
+        fourDayGuaranteeEnabled,
         styleTags,
         estimatedStitchingDays: Math.max(1, Math.min(60, Math.round(Number(estimatedStitchingDays) || 5))),
         advancePercentage: Math.min(40, Math.max(20, Number(advancePercentage) || 30)),
@@ -708,6 +712,15 @@ export function AdminProductEditor({
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input type="checkbox" checked={isBestSeller} onChange={(e) => setIsBestSeller(e.target.checked)} className="accent-[#141413]" />
             <span>Best Seller</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer" title="Uncheck if this product is unavailable for the 4-Day Delivery Guarantee">
+            <input
+              type="checkbox"
+              checked={fourDayGuaranteeEnabled}
+              onChange={(e) => setFourDayGuaranteeEnabled(e.target.checked)}
+              className="accent-[#8C1D2F]"
+            />
+            <span>4-Day Delivery Guarantee</span>
           </label>
           <label className="inline-flex items-center gap-2">
             <span className="text-[#57544F] dark:text-[#B5B0A8]">Est. Prep / Stitching Days:</span>

@@ -39,8 +39,13 @@ import {
   slugify,
 } from './catalog.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
+import { calculatePromisedDeliveryDeadline } from '../shared/deliveryGuarantee.ts';
 import { validateCheckoutAddress } from '../shared/checkoutValidation.ts';
 import { extractPublicClientIp, normalizePublicIp } from './ipUtils.ts';
+import {
+  buildDeliveryGuaranteeOrderSummary,
+  evaluateAndApplyDelayedDeliveryBenefits,
+} from './deliveryGuaranteeService.ts';
 import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
@@ -51,14 +56,19 @@ import {
   getTaxRegistrationConfig,
   saveTaxRegistrationConfig,
 } from './pricing.ts';
-import { hashSignal } from './gameEngine.ts';
 import {
-  bindGuestTaskSessionToUser,
-  buildCustomerTaskSessionResponse,
-  buildTailorDesignTaskSessionResponse,
+  bindGuestMysterySessionToUser,
+  buildCustomerMysterySessionResponse,
+  buildTailorDesignMysterySessionResponse,
+} from './mysteryService.ts';
+import {
   qualifyReferralVisitOrSignup,
   registerSmartAdminAndTaskRoutes,
 } from './smartRoutes.ts';
+
+function hashSignal(raw: string): string {
+  return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 16);
+}
 import {
   addSalaryAdjustment,
   ALLOWED_JOB_ROLES,
@@ -534,7 +544,7 @@ export function registerApiRoutes(app: Express): void {
     const salesMap = getProductSalesCountsMap();
     const taskSessionKey = getRequestTaskSessionKey(req);
     if (req.user?.id && taskSessionKey) {
-      bindGuestTaskSessionToUser(taskSessionKey, req.user.id);
+      bindGuestMysterySessionToUser(taskSessionKey, req.user.id);
     }
     const unlockedProductIds = getUnlockedProductIdsForCustomerOrSession({
       userId: req.user?.id ?? null,
@@ -962,7 +972,7 @@ export function registerApiRoutes(app: Express): void {
         }) ||
           (Boolean(taskKey) &&
             Boolean(
-              buildCustomerTaskSessionResponse({
+              buildCustomerMysterySessionResponse({
                 productRow: prod,
                 sessionKey: taskKey,
                 userId: req.user?.id ?? null,
@@ -1011,6 +1021,14 @@ export function registerApiRoutes(app: Express): void {
     const appliedCouponCode = '';
     const couponTitle = '';
     const couponError = '';
+    const allItemsGuaranteeEligible = itemBreakdowns.every((ib) => {
+      const prodRow = db
+        .prepare(`SELECT four_day_guarantee_enabled FROM products WHERE id = ?`)
+        .get(ib.productId) as { four_day_guarantee_enabled?: number | null } | undefined;
+      return prodRow?.four_day_guarantee_enabled === undefined ||
+        prodRow?.four_day_guarantee_enabled === null ||
+        Number(prodRow.four_day_guarantee_enabled) === 1;
+    });
 
     res.json({
       items: itemBreakdowns,
@@ -1029,6 +1047,8 @@ export function registerApiRoutes(app: Express): void {
       dueNow: 0,
       remainingBalance: grandTotal,
       paymentMethod: 'COD',
+      fourDayGuaranteeEligible: allItemsGuaranteeEligible,
+      estimatedDeliveryDeadline: allItemsGuaranteeEligible ? calculatePromisedDeliveryDeadline() : null,
     });
   });
 
@@ -1198,7 +1218,7 @@ export function registerApiRoutes(app: Express): void {
 
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
-      bindGuestTaskSessionToUser(incomingTaskKey, userId);
+      bindGuestMysterySessionToUser(incomingTaskKey, userId);
     }
 
     if (inviteReferralCode && String(inviteReferralCode).trim()) {
@@ -1296,7 +1316,7 @@ export function registerApiRoutes(app: Express): void {
 
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
-      bindGuestTaskSessionToUser(incomingTaskKey, userId);
+      bindGuestMysterySessionToUser(incomingTaskKey, userId);
     }
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
     setCustomerSessionCookie(req, res, token);
@@ -2672,7 +2692,7 @@ export function registerApiRoutes(app: Express): void {
           }) ||
             (Boolean(taskKey) &&
               Boolean(
-                buildCustomerTaskSessionResponse({
+                buildCustomerMysterySessionResponse({
                   productRow: prod,
                   sessionKey: taskKey,
                   userId: req.user!.id,
@@ -2680,7 +2700,7 @@ export function registerApiRoutes(app: Express): void {
               )));
         if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
           res.status(403).json({
-            error: `Complete all 6 ZENZE UNLOCK challenges before ordering ${String(prod.name)} at the special price.`,
+            error: `Complete all 5 ZENZE Mystery Game levels before ordering ${String(prod.name)} at the special price.`,
           });
           return;
         }
@@ -2774,6 +2794,17 @@ export function registerApiRoutes(app: Express): void {
       const overallAdvPct = 0;
       const effectiveDueNow = 0;
       const effectiveRemainingBalance = totalAmount;
+      const allItemsGuaranteeEligible = extendedPrepared.every(
+        (pi) =>
+          pi.product.four_day_guarantee_enabled === undefined ||
+          pi.product.four_day_guarantee_enabled === null ||
+          Number(pi.product.four_day_guarantee_enabled) === 1
+      );
+      const orderConfirmedAt = new Date().toISOString();
+      const promisedDeliveryDeadline = allItemsGuaranteeEligible
+        ? calculatePromisedDeliveryDeadline(orderConfirmedAt)
+        : null;
+      const initialDeliveryDelayStatus = allItemsGuaranteeEligible ? 'on_time' : 'not_guaranteed';
 
       let orderId = 0;
       let confirmedItems: Array<{
@@ -2801,8 +2832,9 @@ export function registerApiRoutes(app: Express): void {
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
               order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
-              order_pricing_type, task_session_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+              order_pricing_type, task_session_key,
+              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             orderNumber,
@@ -2830,7 +2862,12 @@ export function registerApiRoutes(app: Express): void {
             appliedCouponCode,
             couponDiscountAmount,
             anyTaskCompleted ? 'task_completion' : 'normal',
-            firstTaskKey
+            firstTaskKey,
+            orderConfirmedAt,
+            allItemsGuaranteeEligible ? 1 : 0,
+            promisedDeliveryDeadline,
+            deliveryCharge,
+            initialDeliveryDelayStatus
           );
 
         if (appliedCouponId) {
@@ -3010,6 +3047,9 @@ export function registerApiRoutes(app: Express): void {
         eventContext: `New Cash on Delivery (COD) order placed · Payable on Delivery: INR ${totalAmount} (${deliveryMode} delivery).`,
       });
 
+      const createdOrderRow = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as
+        | Record<string, unknown>
+        | undefined;
       res.status(201).json({
         orderId,
         orderNumber,
@@ -3020,6 +3060,10 @@ export function registerApiRoutes(app: Express): void {
         paymentStatus: 'pending',
         amountPaid: 0,
         codConfirmed: true,
+        orderConfirmedAt,
+        promisedDeliveryDeadline,
+        fourDayGuaranteeEligible: allItemsGuaranteeEligible,
+        deliveryGuarantee: createdOrderRow ? buildDeliveryGuaranteeOrderSummary(createdOrderRow) : null,
         paymentId: Number(payRes.lastInsertRowid),
         whatsapp: whatsappResult,
         items: confirmedItems,
@@ -3044,6 +3088,7 @@ export function registerApiRoutes(app: Express): void {
 
   // ==================== CUSTOMER ORDERS & MEASUREMENTS ====================
   app.get('/api/orders', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    evaluateAndApplyDelayedDeliveryBenefits();
     const orders = db
       .prepare(`SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC`)
       .all(req.user!.id) as Array<Record<string, unknown>>;
@@ -3102,6 +3147,7 @@ export function registerApiRoutes(app: Express): void {
         ...o,
         paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(o.delivery_address_json),
+        deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
         items,
         measurements,
         payments,
@@ -3119,9 +3165,17 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.get('/api/orders/:orderNumber', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const initialOrder = db
+      .prepare(`SELECT id FROM orders WHERE order_number = ? AND user_id = ?`)
+      .get(String(req.params.orderNumber || ''), req.user!.id) as { id: number } | undefined;
+    if (!initialOrder) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    evaluateAndApplyDelayedDeliveryBenefits({ orderId: Number(initialOrder.id) });
     const order = db
-      .prepare(`SELECT * FROM orders WHERE order_number = ? AND user_id = ?`)
-      .get(String(req.params.orderNumber || ''), req.user!.id) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM orders WHERE id = ? AND user_id = ?`)
+      .get(Number(initialOrder.id), req.user!.id) as Record<string, unknown> | undefined;
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
       return;
@@ -3149,6 +3203,7 @@ export function registerApiRoutes(app: Express): void {
         ...order,
         paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
         items,
         measurements,
         customizations,
@@ -4065,14 +4120,14 @@ export function registerApiRoutes(app: Express): void {
             slug, product_code, supplier_id, supplier_name, supplier_contact,
             name, product_type, category_id, collection_name, description,
             tasks_enabled, task_completion_price,
-            is_published, is_trending, is_new_arrival, is_best_seller, style_tags_json, estimated_stitching_days,
+            is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
             fabric_name, fabric_composition, fabric_quality, dress_material,
             dress_length, neck_design, sleeve_type, sleeve_length, fit_type, pattern,
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -4091,6 +4146,7 @@ export function registerApiRoutes(app: Express): void {
           b.isTrending ? 1 : 0,
           b.isNewArrival ? 1 : 0,
           b.isBestSeller ? 1 : 0,
+          b.fourDayGuaranteeEnabled === false ? 0 : 1,
           JSON.stringify(cleanStyleTags),
           estStitchingDays,
           approvalStatus,
@@ -4302,17 +4358,7 @@ export function registerApiRoutes(app: Express): void {
         }
       });
 
-      if (requestedTasksEnabled) {
-        const activeFlagships = db
-          .prepare(`SELECT id FROM tasks_and_games WHERE is_active = 1 ORDER BY id ASC`)
-          .all() as Array<{ id: number }>;
-        const linkTaskStmt = db.prepare(
-          `INSERT OR IGNORE INTO product_tasks (product_id, task_id, is_required, display_order) VALUES (?, ?, 1, ?)`
-        );
-        activeFlagships.forEach((t, tIdx) => {
-          linkTaskStmt.run(productId, Number(t.id), tIdx);
-        });
-      }
+      // Mystery Game assignments are generated & shuffled dynamically per customer/dress from active 50 Mystery Games.
 
       logBusinessAudit({
         entityType: 'product',
@@ -4449,12 +4495,19 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
+    const nextFourDayGuaranteeEnabled =
+      b.fourDayGuaranteeEnabled === undefined
+        ? Number(existing.four_day_guarantee_enabled ?? 1)
+        : b.fourDayGuaranteeEnabled
+          ? 1
+          : 0;
+
     db.prepare(
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
         tasks_enabled = ?, task_completion_price = ?,
         supplier_id = ?, supplier_name = ?, supplier_contact = ?,
-        is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, style_tags_json = ?, estimated_stitching_days = ?,
+        is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, four_day_guarantee_enabled = ?, style_tags_json = ?, estimated_stitching_days = ?,
         approval_status = ?,
         submitted_by_staff_id = COALESCE(submitted_by_staff_id, ?),
         submitted_at = CASE WHEN ? = 'pending_approval' THEN COALESCE(submitted_at, datetime('now')) ELSE submitted_at END,
@@ -4480,6 +4533,7 @@ export function registerApiRoutes(app: Express): void {
       b.isTrending === undefined ? Number(existing.is_trending) : b.isTrending ? 1 : 0,
       b.isNewArrival === undefined ? Number(existing.is_new_arrival) : b.isNewArrival ? 1 : 0,
       nextIsBestSeller,
+      nextFourDayGuaranteeEnabled,
       nextStyleTagsJson,
       nextEstStitchingDays,
       nextApprovalStatus,
@@ -5328,6 +5382,7 @@ export function registerApiRoutes(app: Express): void {
       'support.cancellations',
     ]),
     (_req: AuthenticatedRequest, res: Response) => {
+      evaluateAndApplyDelayedDeliveryBenefits();
       const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
       const hydrated = orders.map((o) => {
         const parsedAddr = parseJsonObject(o.delivery_address_json);
@@ -5339,6 +5394,7 @@ export function registerApiRoutes(app: Express): void {
             o.pickup_location_coordinates || parsedAddr.pickupLocationCoordinates || ''
           ),
           customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+          deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
           items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
           measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
           customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
@@ -5362,7 +5418,19 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const { orderStatus, paymentStatus, statusNote } = req.body as {
+    const rawBody = (req.body || {}) as Record<string, unknown>;
+    if (
+      rawBody.promisedDeliveryDeadline !== undefined ||
+      rawBody.promised_delivery_deadline !== undefined ||
+      rawBody.orderConfirmedAt !== undefined ||
+      rawBody.order_confirmed_at !== undefined
+    ) {
+      res.status(400).json({
+        error: 'Original order confirmation date and 4-day promised delivery deadline cannot be modified.',
+      });
+      return;
+    }
+    const { orderStatus, paymentStatus, statusNote } = rawBody as {
       orderStatus?: string;
       paymentStatus?: string;
       statusNote?: string;
@@ -10017,11 +10085,11 @@ export function registerApiRoutes(app: Express): void {
     if (isDesignTasksEnabled && requestedPricingMode === 'task_completion') {
       if (!taskSessionKeyInput) {
         res.status(403).json({
-          error: 'Complete all 6 assigned challenges before requesting this design at the special price.',
+          error: 'Complete all 5 assigned Mystery Game levels before requesting this design at the special price.',
         });
         return;
       }
-      const taskSess = buildTailorDesignTaskSessionResponse({
+      const taskSess = buildTailorDesignMysterySessionResponse({
         designRow,
         sessionKey: taskSessionKeyInput,
         userId: req.user!.id,
@@ -10033,7 +10101,7 @@ export function registerApiRoutes(app: Express): void {
         taskSess.specialPrice >= quotedTotal
       ) {
         res.status(403).json({
-          error: 'Special challenge price has not been unlocked yet. Complete all 6 assigned challenges first.',
+          error: 'Special Mystery Game price has not been unlocked yet. Complete all 5 assigned Mystery Game levels first.',
         });
         return;
       }
@@ -11282,6 +11350,7 @@ export function registerApiRoutes(app: Express): void {
           ? Number(reqRow.special_price_snapshot || agreedPrice)
           : null;
 
+      const stitchOrderConfirmedAt = new Date().toISOString();
       const orderRes = db
         .prepare(
           `INSERT INTO orders (
@@ -11289,8 +11358,9 @@ export function registerApiRoutes(app: Express): void {
             delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
             discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
             advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
-            order_status, delivery_mode, whatsapp_dispatch_status, order_pricing_type, task_session_key
-          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', ?, ?)`
+            order_status, delivery_mode, whatsapp_dispatch_status, order_pricing_type, task_session_key,
+            order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status
+          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', ?, ?, ?, 0, NULL, 0, 'not_guaranteed')`
         )
         .run(
           orderNumber,
@@ -11304,7 +11374,8 @@ export function registerApiRoutes(app: Express): void {
           agreedPrice,
           agreedPrice,
           reqPricingMode,
-          reqTaskSessionKey
+          reqTaskSessionKey,
+          stitchOrderConfirmedAt
         );
       orderId = Number(orderRes.lastInsertRowid);
       recordOrderStatusHistory(
