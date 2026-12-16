@@ -1254,7 +1254,7 @@ function runSchemaMigrations(): void {
     db.exec(`ALTER TABLE customers ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en';`);
   }
   if (!custColNames.has('preferred_payment_method')) {
-    db.exec(`ALTER TABLE customers ADD COLUMN preferred_payment_method TEXT NOT NULL DEFAULT 'upi';`);
+    db.exec(`ALTER TABLE customers ADD COLUMN preferred_payment_method TEXT NOT NULL DEFAULT 'cod';`);
   }
   if (!custColNames.has('notify_order_updates')) {
     db.exec(`ALTER TABLE customers ADD COLUMN notify_order_updates INTEGER NOT NULL DEFAULT 1;`);
@@ -2932,6 +2932,159 @@ function runSchemaMigrations(): void {
   if (!orderColSet29.has('payment_method')) {
     db.exec(`ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'COD';`);
   }
+  if (!orderColSet29.has('customer_ip_address')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN customer_ip_address TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!orderColSet29.has('pickup_location_coordinates')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN pickup_location_coordinates TEXT NOT NULL DEFAULT '';`);
+  }
+
+  // 30. 4-Day Delivery Guarantee columns on products & orders + delivery_delayed email event
+  const prodCols30 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
+  const prodColSet30 = new Set(prodCols30.map((c) => c.name));
+  if (!prodColSet30.has('four_day_guarantee_enabled')) {
+    db.exec(`ALTER TABLE products ADD COLUMN four_day_guarantee_enabled INTEGER NOT NULL DEFAULT 1;`);
+  }
+
+  const orderCols30 = db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>;
+  const orderColSet30 = new Set(orderCols30.map((c) => c.name));
+  if (!orderColSet30.has('order_confirmed_at')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN order_confirmed_at TEXT;`);
+  }
+  if (!orderColSet30.has('four_day_guarantee_eligible')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN four_day_guarantee_eligible INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!orderColSet30.has('promised_delivery_deadline')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN promised_delivery_deadline TEXT;`);
+  }
+  if (!orderColSet30.has('original_delivery_charge')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN original_delivery_charge REAL NOT NULL DEFAULT 0;`);
+  }
+  if (!orderColSet30.has('delivery_delay_status')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_delay_status TEXT NOT NULL DEFAULT 'on_time';`);
+  }
+  if (!orderColSet30.has('is_delivery_delayed')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN is_delivery_delayed INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!orderColSet30.has('delivery_delayed_at')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_delayed_at TEXT;`);
+  }
+  if (!orderColSet30.has('free_delivery_benefit_applied')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN free_delivery_benefit_applied INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!orderColSet30.has('delivery_refund_eligible_amount')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_refund_eligible_amount REAL NOT NULL DEFAULT 0;`);
+  }
+  if (!orderColSet30.has('delivery_refund_status')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_refund_status TEXT NOT NULL DEFAULT 'none';`);
+  }
+  if (!orderColSet30.has('delay_admin_notified_at')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delay_admin_notified_at TEXT;`);
+  }
+
+  // Safe one-time backfill for any existing orders missing confirmation/deadline/original delivery charge
+  const ordersToBackfill = db
+    .prepare(
+      `SELECT id, created_at, order_confirmed_at, promised_delivery_deadline, delivery_charge, original_delivery_charge, free_delivery_benefit_applied
+       FROM orders
+       WHERE order_confirmed_at IS NULL OR order_confirmed_at = ''
+          OR promised_delivery_deadline IS NULL OR promised_delivery_deadline = ''
+          OR (original_delivery_charge = 0 AND delivery_charge > 0 AND free_delivery_benefit_applied = 0)`
+    )
+    .all() as Array<{
+    id: number;
+    created_at: string;
+    order_confirmed_at: string | null;
+    promised_delivery_deadline: string | null;
+    delivery_charge: number;
+    original_delivery_charge: number;
+    free_delivery_benefit_applied: number;
+  }>;
+
+  if (ordersToBackfill.length > 0) {
+    const updateBackfill = db.prepare(
+      `UPDATE orders
+       SET order_confirmed_at = ?,
+           promised_delivery_deadline = ?,
+           original_delivery_charge = ?
+       WHERE id = ?`
+    );
+    for (const row of ordersToBackfill) {
+      const confirmedRaw = row.order_confirmed_at && row.order_confirmed_at.trim()
+        ? row.order_confirmed_at
+        : row.created_at;
+      const confirmedMs = Date.parse(
+        confirmedRaw.includes('T') ? confirmedRaw : `${confirmedRaw.replace(' ', 'T')}Z`
+      );
+      const confirmedIso = Number.isFinite(confirmedMs)
+        ? new Date(confirmedMs).toISOString()
+        : new Date().toISOString();
+      const deadlineDate = new Date(confirmedIso);
+      deadlineDate.setUTCDate(deadlineDate.getUTCDate() + 4);
+      const deadlineIso =
+        row.promised_delivery_deadline && row.promised_delivery_deadline.trim()
+          ? row.promised_delivery_deadline
+          : deadlineDate.toISOString();
+      const origDelivery =
+        Number(row.original_delivery_charge || 0) > 0
+          ? Number(row.original_delivery_charge)
+          : Number(row.free_delivery_benefit_applied) === 1
+            ? 0
+            : Number(row.delivery_charge || 0);
+      updateBackfill.run(confirmedIso, deadlineIso, origDelivery, row.id);
+    }
+  }
+
+  // Allow 'delivery_delayed' event_type in email_notifications
+  const emailNotifSchema = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_notifications'`)
+    .get() as { sql?: string } | undefined;
+  if (emailNotifSchema?.sql && !emailNotifSchema.sql.includes("'delivery_delayed'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN;
+        CREATE TABLE email_notifications_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+          order_number TEXT NOT NULL DEFAULT '',
+          event_type TEXT NOT NULL CHECK (event_type IN ('new_order', 'payment_update', 'order_cancellation', 'delivery_delayed')),
+          recipient_email TEXT NOT NULL DEFAULT '',
+          from_email TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL,
+          payload_summary_json TEXT NOT NULL DEFAULT '{}',
+          delivery_status TEXT NOT NULL CHECK (delivery_status IN ('pending', 'sent', 'failed', 'not_configured', 'blocked')) DEFAULT 'pending',
+          provider_message_id TEXT NOT NULL DEFAULT '',
+          http_status INTEGER,
+          error_detail TEXT NOT NULL DEFAULT '',
+          sent_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO email_notifications_migrated (
+          id, order_id, order_number, event_type, recipient_email, from_email,
+          subject, payload_summary_json, delivery_status, provider_message_id,
+          http_status, error_detail, sent_at, created_at
+        )
+        SELECT
+          id, order_id, order_number, event_type, recipient_email, from_email,
+          subject, payload_summary_json, delivery_status, provider_message_id,
+          http_status, error_detail, sent_at, created_at
+        FROM email_notifications;
+        DROP TABLE email_notifications;
+        ALTER TABLE email_notifications_migrated RENAME TO email_notifications;
+        COMMIT;
+      `);
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
 }
 
 function seedInitialData(): void {
@@ -2969,7 +3122,7 @@ function seedInitialData(): void {
     [
       'payment_manager',
       'Payment Manager',
-      'Review customer payments & Razorpay references, manage supplier & tailor payouts, view refunds, and prepare payment reports.',
+      'Review customer Cash on Delivery (COD) records, manage supplier & tailor payouts, view refunds, and prepare payment reports.',
       [
         'payments.view',
         'payments.supplier_records',

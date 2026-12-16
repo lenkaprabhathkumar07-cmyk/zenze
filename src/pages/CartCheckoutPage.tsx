@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, Minus, Plus, Phone, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Play, RotateCcw, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
+import {
+  ALLOWED_DELIVERY_STATE,
+  validateCheckoutAddress,
+  validatePickupLocationCoordinates,
+} from '../shared/checkoutValidation';
 import { CUSTOMER_RETURN_POLICY_PARAGRAPHS } from '../shared/types';
 
 interface PricingPreviewResponse {
@@ -88,11 +93,25 @@ export function CartCheckoutPage() {
 
   const [fullName, setFullName] = useState(customerUser?.name || '');
   const [phone, setPhone] = useState(customerUser?.phone || '');
-  const [line1, setLine1] = useState('');
-  const [line2, setLine2] = useState('');
+  const [email, setEmail] = useState(customerUser?.email || '');
+  const [houseFlatNumber, setHouseFlatNumber] = useState('');
+  const [streetArea, setStreetArea] = useState('');
   const [city, setCity] = useState('');
-  const [stateName, setStateName] = useState('');
   const [postalCode, setPostalCode] = useState('');
+  const [stateName, setStateName] = useState<string>(ALLOWED_DELIVERY_STATE);
+  const [pickupLocationCoordinates, setPickupLocationCoordinates] = useState('');
+  const [tutorialVideoStatus, setTutorialVideoStatus] = useState<{
+    checked: boolean;
+    available: boolean;
+    videoUrl: string | null;
+  }>({
+    checked: false,
+    available: false,
+    videoUrl: null,
+  });
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [videoEnded, setVideoEnded] = useState(false);
+  const tutorialVideoRef = useRef<HTMLVideoElement | null>(null);
   const [distanceKm] = useState(12);
 
   const [submitting, setSubmitting] = useState(false);
@@ -103,8 +122,35 @@ export function CartCheckoutPage() {
     if (customerUser) {
       setFullName((prev) => prev || customerUser.name);
       setPhone((prev) => prev || customerUser.phone);
+      setEmail((prev) => prev || customerUser.email);
     }
   }, [customerUser]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/checkout/pickup-tutorial-video/status', {
+      cache: 'no-store',
+      headers: { 'X-Requested-With': 'fetch' },
+    })
+      .then((r) => r.json())
+      .then((res: { available?: boolean; videoUrl?: string | null }) => {
+        if (!active) return;
+        setTutorialVideoStatus({
+          checked: true,
+          available: Boolean(res?.available && res?.videoUrl),
+          videoUrl: res?.videoUrl || null,
+        });
+        setVideoPlaying(false);
+        setVideoEnded(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setTutorialVideoStatus({ checked: true, available: false, videoUrl: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (cart.length === 0) {
@@ -149,6 +195,24 @@ export function CartCheckoutPage() {
       showToast('Please sign in or create an account to complete checkout.');
       return;
     }
+    const validation = validateCheckoutAddress({
+      fullName,
+      phone,
+      email,
+      houseFlatNumber,
+      streetArea,
+      city,
+      postalCode,
+      state: stateName,
+      pickupLocationCoordinates,
+    });
+    if (!validation.address) {
+      const msg = validation.error || 'Please enter a complete delivery address.';
+      setError(msg);
+      showToast(msg);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const checkoutRes = await apiRequest<{
@@ -181,14 +245,7 @@ export function CartCheckoutPage() {
                 : 'normal',
           })),
           address: {
-            fullName,
-            phone,
-            line1,
-            line2,
-            city,
-            state: stateName,
-            postalCode,
-            country: 'India',
+            ...validation.address,
             distanceKm,
           },
           deliveryMode,
@@ -542,89 +599,135 @@ export function CartCheckoutPage() {
           </div>
 
           <form id="checkout-form" onSubmit={handleCheckout} className="space-y-6 pt-4 border-t border-[#E8E4DC] dark:border-[#27272C]">
-            <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-              Delivery Details
-            </h2>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  Delivery Address Details
+                </h2>
+              </div>
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                Please enter your complete delivery address manually. Currently delivering across Telangana only.
+              </p>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  Recipient Full Name
+                <label htmlFor="checkout-full-name" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  1. Full Name <span className="text-[#8C1D2F]">*</span>
                 </label>
                 <input
+                  id="checkout-full-name"
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Enter recipient full name"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  Phone / WhatsApp Number
+                <label htmlFor="checkout-phone" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  2. Phone Number <span className="text-[#8C1D2F]">*</span>
                 </label>
                 <input
+                  id="checkout-phone"
                   type="tel"
                   required
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 98200 11223"
+                  placeholder="+91 98765 43210"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  Address Line 1
+                <label htmlFor="checkout-email" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  3. Email Address <span className="text-[#8C1D2F]">*</span>
                 </label>
                 <input
+                  id="checkout-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="checkout-house-flat" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  4. House / Flat Number <span className="text-[#8C1D2F]">*</span>
+                </label>
+                <input
+                  id="checkout-house-flat"
                   type="text"
                   required
-                  value={line1}
-                  onChange={(e) => setLine1(e.target.value)}
-                  placeholder="House / Flat No., Building, Street"
+                  value={houseFlatNumber}
+                  onChange={(e) => setHouseFlatNumber(e.target.value)}
+                  placeholder="House No., Flat / Apartment, Building Name"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  Landmark / Apartment (Optional)
+                <label htmlFor="checkout-street-area" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  5. Street / Area <span className="text-[#8C1D2F]">*</span>
                 </label>
                 <input
+                  id="checkout-street-area"
                   type="text"
-                  value={line2}
-                  onChange={(e) => setLine2(e.target.value)}
+                  required
+                  value={streetArea}
+                  onChange={(e) => setStreetArea(e.target.value)}
+                  placeholder="Street Name, Colony, Locality / Landmark"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">City</label>
+                <label htmlFor="checkout-city" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  6. City <span className="text-[#8C1D2F]">*</span>
+                </label>
                 <input
+                  id="checkout-city"
                   type="text"
                   required
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Hyderabad, Warangal"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">State</label>
+                <label htmlFor="checkout-pincode" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  7. PIN Code <span className="text-[#8C1D2F]">*</span>
+                </label>
                 <input
+                  id="checkout-pincode"
                   type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit PIN Code (e.g. 500001)"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                />
+              </div>
+              <div>
+                <label htmlFor="checkout-state" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  State <span className="text-[#8C1D2F]">*</span>
+                </label>
+                <select
+                  id="checkout-state"
                   required
                   value={stateName}
                   onChange={(e) => setStateName(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">PIN Code</label>
-                <input
-                  type="text"
-                  required
-                  value={postalCode}
-                  onChange={(e) => setPostalCode(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                />
+                >
+                  <option value={ALLOWED_DELIVERY_STATE}>{ALLOWED_DELIVERY_STATE}</option>
+                </select>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+                  Delivering across Telangana only.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
@@ -638,6 +741,109 @@ export function CartCheckoutPage() {
                   <option value="standard">Standard Delivery</option>
                   <option value="express">Express Priority Courier</option>
                 </select>
+              </div>
+
+              {/* Point 8: Pickup Location Coordinates + Global Tutorial Video directly below */}
+              <div className="sm:col-span-2 space-y-3 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                <div>
+                  <label
+                    htmlFor="checkout-pickup-coordinates"
+                    className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] mb-1"
+                  >
+                    8. Pickup Location Coordinates <span className="text-[#8C1D2F]">*</span>
+                  </label>
+                  <input
+                    id="checkout-pickup-coordinates"
+                    type="text"
+                    required
+                    value={pickupLocationCoordinates}
+                    onChange={(e) => setPickupLocationCoordinates(e.target.value)}
+                    placeholder="Paste your Google Maps coordinates here"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  />
+                  <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1.5">
+                    Open Google Maps, find your home location, long-press the exact spot, copy the coordinates and paste them here.
+                  </p>
+                  {pickupLocationCoordinates.trim() !== '' &&
+                    validatePickupLocationCoordinates(pickupLocationCoordinates).error && (
+                      <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] mt-1">
+                        {validatePickupLocationCoordinates(pickupLocationCoordinates).error}
+                      </p>
+                    )}
+                </div>
+
+                {/* Instructional Video directly below the Pickup Location Coordinates input */}
+                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      How to Find Location Coordinates &amp; Copy-Paste in ZENZE
+                    </h3>
+                    {tutorialVideoStatus.available && (
+                      <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                        Play, pause, or replay with audio
+                      </span>
+                    )}
+                  </div>
+
+                  {tutorialVideoStatus.available && tutorialVideoStatus.videoUrl ? (
+                    <div className="relative w-full aspect-video rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-black">
+                      <video
+                        key={tutorialVideoStatus.videoUrl}
+                        ref={tutorialVideoRef}
+                        src={tutorialVideoStatus.videoUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        onPlay={() => {
+                          setVideoPlaying(true);
+                          setVideoEnded(false);
+                        }}
+                        onPause={() => setVideoPlaying(false)}
+                        onEnded={() => {
+                          setVideoPlaying(false);
+                          setVideoEnded(true);
+                        }}
+                        className="w-full h-full object-contain"
+                      />
+                      {!videoPlaying && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const vid = tutorialVideoRef.current;
+                            if (!vid) return;
+                            if (videoEnded) vid.currentTime = 0;
+                            vid.muted = false;
+                            vid.play().catch(() => {});
+                          }}
+                          aria-label={videoEnded ? 'Replay instructional video' : 'Play instructional video'}
+                          className="absolute inset-0 flex items-center justify-center bg-black/35 hover:bg-black/45 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#8C1D2F] text-white text-xs font-semibold shadow-lg">
+                            {videoEnded ? (
+                              <>
+                                <RotateCcw className="w-4 h-4" />
+                                <span>Replay Tutorial Video</span>
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-4 h-4 fill-current" />
+                                <span>Play Tutorial Video</span>
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="w-full rounded-lg border border-dashed border-[#D8D1C5] dark:border-[#303038] bg-[#FFFFFF] dark:bg-[#16161A] px-4 py-5 text-center">
+                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                        {tutorialVideoStatus.checked
+                          ? 'Pickup location tutorial video will be available soon.'
+                          : 'Loading tutorial video...'}
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

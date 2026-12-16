@@ -5,6 +5,7 @@ import type { Express, Request, Response } from 'express';
 import { db, UPLOAD_ROOT } from './db.ts';
 import { optionalAuth, requireAdmin, type AuthenticatedRequest } from './auth.ts';
 import { hydrateProduct, slugify } from './catalog.ts';
+import { normalizePublicIp } from './ipUtils.ts';
 import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
@@ -3859,17 +3860,23 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         .prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
         .get(orderId) as { method: string } | undefined;
 
+      const parsedDeliveryAddress = (() => {
+        try {
+          return JSON.parse(String(o.delivery_address_json || '{}')) as Record<string, unknown>;
+        } catch {
+          return {} as Record<string, unknown>;
+        }
+      })();
+
       return {
         ...o,
         paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
         orderPricingType: String(o.order_pricing_type || 'normal'),
-        deliveryAddress: (() => {
-          try {
-            return JSON.parse(String(o.delivery_address_json || '{}'));
-          } catch {
-            return {};
-          }
-        })(),
+        customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+        pickupLocationCoordinates: String(
+          o.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
+        ),
+        deliveryAddress: parsedDeliveryAddress,
         items,
         statusHistory: listOrderStatusHistory(orderId),
         returnSummary: returnReq
@@ -3903,11 +3910,20 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     };
 
     const nextOrderStatus = body.orderStatus ? String(body.orderStatus).trim() : String(existing.order_status);
-    const validPaymentStatuses = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+    const isCodOrder = String(existing.payment_method || 'COD').toUpperCase() === 'COD';
+    const validPaymentStatuses = isCodOrder
+      ? ['pending', 'paid', 'partially_refunded', 'refunded', 'failed']
+      : ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+    if (body.paymentStatus !== undefined && !validPaymentStatuses.includes(body.paymentStatus)) {
+      res.status(400).json({
+        error: isCodOrder
+          ? `Invalid COD payment status "${body.paymentStatus}". Allowed: ${validPaymentStatuses.join(', ')}.`
+          : `Invalid payment status "${body.paymentStatus}".`,
+      });
+      return;
+    }
     const nextPaymentStatus =
-      body.paymentStatus && validPaymentStatuses.includes(body.paymentStatus)
-        ? body.paymentStatus
-        : String(existing.payment_status);
+      body.paymentStatus !== undefined ? body.paymentStatus : String(existing.payment_status);
 
     if (body.orderStatus !== undefined) {
       const result = setManualOrderStatus({

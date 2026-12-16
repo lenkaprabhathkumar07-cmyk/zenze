@@ -39,6 +39,8 @@ import {
   slugify,
 } from './catalog.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
+import { validateCheckoutAddress } from '../shared/checkoutValidation.ts';
+import { extractPublicClientIp, normalizePublicIp } from './ipUtils.ts';
 import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
@@ -2298,18 +2300,220 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // ==================== CHECKOUT & PAYMENTS ====================
+  const PICKUP_TUTORIAL_VIDEO_SETTING_KEY = 'pickup_tutorial_video';
+  const MAX_PICKUP_TUTORIAL_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+
+  interface PickupTutorialVideoConfig {
+    storedFilename: string;
+    originalName: string;
+    mimeType: string;
+    fileSize: number;
+    updatedAt: string;
+    updatedBy: string;
+  }
+
+  const resolveSafeUploadFile = (storedFilename: string): string | null => {
+    const base = path.basename(String(storedFilename || '').trim());
+    if (!base || base === '.' || base === '..') return null;
+    const resolved = path.resolve(UPLOAD_ROOT, base);
+    if (!resolved.startsWith(UPLOAD_ROOT + path.sep)) return null;
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const getPickupTutorialVideoConfig = (): {
+    config: PickupTutorialVideoConfig;
+    filePath: string;
+  } | null => {
+    const row = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
+      .get(PICKUP_TUTORIAL_VIDEO_SETTING_KEY) as { value_json?: string } | undefined;
+    if (!row?.value_json) return null;
+    try {
+      const parsed = JSON.parse(row.value_json) as Partial<PickupTutorialVideoConfig>;
+      if (!parsed.storedFilename || !parsed.mimeType) return null;
+      const filePath = resolveSafeUploadFile(parsed.storedFilename);
+      if (!filePath) return null;
+      return {
+        config: {
+          storedFilename: path.basename(parsed.storedFilename),
+          originalName: String(parsed.originalName || parsed.storedFilename),
+          mimeType: String(parsed.mimeType),
+          fileSize: Number(parsed.fileSize) || fs.statSync(filePath).size,
+          updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+          updatedBy: String(parsed.updatedBy || ''),
+        },
+        filePath,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const detectValidatedVideoUpload = (
+    buffer: Buffer,
+    rawFileName: string,
+    rawContentType: string
+  ): { ext: 'mp4' | 'webm' | 'mov'; mimeType: string; originalName: string } | { error: string } => {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return { error: 'Please select a non-empty video file to upload.' };
+    }
+    if (buffer.length > MAX_PICKUP_TUTORIAL_VIDEO_BYTES) {
+      return { error: 'Video file exceeds the 100 MB maximum upload size.' };
+    }
+
+    let decodedName = 'pickup-tutorial.mp4';
+    try {
+      decodedName = decodeURIComponent(String(rawFileName || 'pickup-tutorial.mp4'));
+    } catch {
+      decodedName = String(rawFileName || 'pickup-tutorial.mp4');
+    }
+    const cleanOriginalName = path.basename(decodedName).replace(/[\r\n\0]/g, '').slice(0, 140) || 'pickup-tutorial.mp4';
+    const extLower = path.extname(cleanOriginalName).toLowerCase().replace('.', '');
+    const contentMime = String(rawContentType || '').split(';')[0].trim().toLowerCase();
+
+    const allowedExts = ['mp4', 'webm', 'mov'] as const;
+    let resolvedExt: 'mp4' | 'webm' | 'mov' | null = allowedExts.includes(extLower as 'mp4' | 'webm' | 'mov')
+      ? (extLower as 'mp4' | 'webm' | 'mov')
+      : null;
+    if (!resolvedExt) {
+      if (contentMime === 'video/mp4') resolvedExt = 'mp4';
+      else if (contentMime === 'video/webm') resolvedExt = 'webm';
+      else if (contentMime === 'video/quicktime') resolvedExt = 'mov';
+    }
+    if (!resolvedExt) {
+      return { error: 'Only MP4, WebM, or MOV video files are supported.' };
+    }
+
+    const allowedMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream', '']);
+    if (!allowedMimes.has(contentMime)) {
+      return { error: 'Invalid video content type. Upload an MP4, WebM, or MOV file.' };
+    }
+
+    if (resolvedExt === 'webm') {
+      const isWebmMagic =
+        buffer.length >= 4 &&
+        buffer[0] === 0x1a &&
+        buffer[1] === 0x45 &&
+        buffer[2] === 0xdf &&
+        buffer[3] === 0xa3;
+      if (!isWebmMagic) {
+        return { error: 'Uploaded WebM file header is invalid or corrupted.' };
+      }
+      return { ext: 'webm', mimeType: 'video/webm', originalName: cleanOriginalName };
+    }
+
+    const boxType = buffer.length >= 12 ? buffer.subarray(4, 8).toString('ascii') : '';
+    const validIsoBmffBoxes = new Set(['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot']);
+    if (!validIsoBmffBoxes.has(boxType)) {
+      return { error: 'Uploaded video file does not have a valid MP4/MOV header.' };
+    }
+    return {
+      ext: resolvedExt,
+      mimeType: resolvedExt === 'mov' ? 'video/quicktime' : 'video/mp4',
+      originalName: cleanOriginalName,
+    };
+  };
+
+  const buildPublicVideoPayload = (
+    resolved: { config: PickupTutorialVideoConfig; filePath: string } | null
+  ) => {
+    if (!resolved) {
+      return {
+        available: false,
+        originalName: '',
+        mimeType: '',
+        fileSize: 0,
+        updatedAt: null as string | null,
+        updatedBy: '',
+        videoUrl: null as string | null,
+      };
+    }
+    return {
+      available: true,
+      originalName: resolved.config.originalName,
+      mimeType: resolved.config.mimeType,
+      fileSize: resolved.config.fileSize,
+      updatedAt: resolved.config.updatedAt,
+      updatedBy: resolved.config.updatedBy,
+      videoUrl: `/api/checkout/pickup-tutorial-video?v=${encodeURIComponent(resolved.config.updatedAt)}`,
+    };
+  };
+
+  app.get('/api/checkout/pickup-tutorial-video/status', (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const resolved = getPickupTutorialVideoConfig();
+    res.json(buildPublicVideoPayload(resolved));
+  });
+
+  app.get('/api/checkout/pickup-tutorial-video', (req: Request, res: Response) => {
+    const resolved = getPickupTutorialVideoConfig();
+    if (!resolved) {
+      res.status(404).json({ error: 'Pickup location tutorial video will be available soon.' });
+      return;
+    }
+    const { config, filePath } = resolved;
+    const stat = fs.statSync(filePath);
+    const fileSize = stat.size;
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = Math.max(0, parseInt(parts[0] || '0', 10) || 0);
+      const end = parts[1] ? Math.min(fileSize - 1, parseInt(parts[1], 10)) : fileSize - 1;
+      if (start >= fileSize || end < start) {
+        res.status(416).set('Content-Range', `bytes */${fileSize}`).end();
+        return;
+      }
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': config.mimeType,
+        'Cache-Control': 'no-store',
+      });
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      stream.pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Length': fileSize,
+      'Content-Type': config.mimeType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+    });
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+    });
+    stream.pipe(res);
+  });
+
   app.post('/api/orders/checkout', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const body = req.body as {
         items: CartItemInput[];
         address: {
-          fullName: string;
-          phone: string;
-          line1: string;
+          fullName?: string;
+          phone?: string;
+          email?: string;
+          houseFlatNumber?: string;
+          streetArea?: string;
+          line1?: string;
           line2?: string;
-          city: string;
-          state: string;
-          postalCode: string;
+          city?: string;
+          state?: string;
+          postalCode?: string;
+          pickupLocationCoordinates?: string;
           country?: string;
           distanceKm?: number;
         };
@@ -2321,10 +2525,18 @@ export function registerApiRoutes(app: Express): void {
         res.status(400).json({ error: 'Your shopping cart is empty.' });
         return;
       }
-      if (!body.address?.fullName || !body.address?.phone || !body.address?.line1 || !body.address?.city || !body.address?.postalCode) {
-        res.status(400).json({ error: 'Complete delivery address and phone number are required.' });
+
+      const addressValidation = validateCheckoutAddress(
+        body.address as Record<string, unknown> | undefined
+      );
+      if (!addressValidation.address) {
+        res.status(400).json({
+          error: addressValidation.error || 'Complete delivery address and phone number are required.',
+        });
         return;
       }
+      const validatedAddress = addressValidation.address;
+      const detectedPublicIp = extractPublicClientIp(req) || '';
 
       if (
         body.paymentMethod !== undefined &&
@@ -2339,7 +2551,7 @@ export function registerApiRoutes(app: Express): void {
       const paymentMethod = 'cod';
       const orderPaymentMethod = 'COD';
       const isCodOrder = true;
-      const distanceKm = Number(body.address.distanceKm) || 12;
+      const distanceKm = Number(body.address?.distanceKm) || 12;
 
       let subtotal = 0;
       let discountTotal = 0;
@@ -2584,20 +2796,23 @@ export function registerApiRoutes(app: Express): void {
           .prepare(
             `INSERT INTO orders (
               order_number, user_id, customer_name, customer_email, customer_phone,
-              delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
+              delivery_address_json, customer_ip_address, pickup_location_coordinates,
+              product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
               order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
               order_pricing_type, task_session_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             orderNumber,
             req.user!.id,
-            body.address.fullName,
-            req.user!.email,
-            body.address.phone,
-            JSON.stringify(body.address),
+            validatedAddress.fullName,
+            validatedAddress.email,
+            validatedAddress.phone,
+            JSON.stringify(validatedAddress),
+            detectedPublicIp,
+            validatedAddress.pickupLocationCoordinates,
             summaryType,
             subtotal,
             JSON.stringify(preparedItems.map((i) => i.breakdown)),
@@ -2704,9 +2919,9 @@ export function registerApiRoutes(app: Express): void {
             item.input.fabricSelected || String(item.product.fabric_name),
             item.input.quantity,
             item.breakdown.unitTotal,
-            item.breakdown.advancePercentage,
-            item.breakdown.advanceAmount,
-            item.breakdown.remainingBalance,
+            isCodOrder ? 0 : item.breakdown.advancePercentage,
+            isCodOrder ? 0 : item.breakdown.advanceAmount,
+            isCodOrder ? item.breakdown.lineTotal : item.breakdown.remainingBalance,
             JSON.stringify(item.breakdown),
             item.input.customizationNotes || '',
             item.pricingMode,
@@ -2768,8 +2983,8 @@ export function registerApiRoutes(app: Express): void {
             orderId,
             orderNumber,
             userId: req.user!.id,
-            customerPhone: body.address.phone,
-            customerName: body.address.fullName,
+            customerPhone: validatedAddress.phone,
+            customerName: validatedAddress.fullName,
             designName: String(customItem.product_name),
             colorName: String(customItem.color_name),
             fabricSelected: String(customItem.fabric_selected),
@@ -5114,16 +5329,23 @@ export function registerApiRoutes(app: Express): void {
     ]),
     (_req: AuthenticatedRequest, res: Response) => {
       const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
-      const hydrated = orders.map((o) => ({
-        ...o,
-        paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
-        deliveryAddress: parseJsonObject(o.delivery_address_json),
-        items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
-        measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
-        customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
-        payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
-        statusHistory: listOrderStatusHistory(Number(o.id)),
-      }));
+      const hydrated = orders.map((o) => {
+        const parsedAddr = parseJsonObject(o.delivery_address_json);
+        return {
+          ...o,
+          paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
+          deliveryAddress: parsedAddr,
+          pickupLocationCoordinates: String(
+            o.pickup_location_coordinates || parsedAddr.pickupLocationCoordinates || ''
+          ),
+          customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+          items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
+          measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
+          customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
+          payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
+          statusHistory: listOrderStatusHistory(Number(o.id)),
+        };
+      });
       res.json({ orders: hydrated });
     }
   );
@@ -11066,9 +11288,9 @@ export function registerApiRoutes(app: Express): void {
             order_number, user_id, customer_name, customer_email, customer_phone,
             delivery_address_json, product_type_summary, subtotal, charges_breakdown_json,
             discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
-            advance_percentage, amount_paid, remaining_balance, payment_status,
+            advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
             order_status, delivery_mode, whatsapp_dispatch_status, order_pricing_type, task_session_key
-          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 100, 0, ?, 'pending', 'Order Received', 'standard', 'not_applicable', ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'custom_stitching', ?, ?, 0, 0, 0, 0, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', ?, ?)`
         )
         .run(
           orderNumber,
@@ -11088,9 +11310,16 @@ export function registerApiRoutes(app: Express): void {
       recordOrderStatusHistory(
         orderId,
         'Order Received',
-        `Order received from Stitch My Dress request ${String(reqRow.booking_number)}.`,
+        `Cash on Delivery Stitch My Dress order received from request ${String(reqRow.booking_number)}. Payment pending until cash collection.`,
         req.user!.email
       );
+
+      const codReferenceId = `cod_${crypto.randomBytes(6).toString('hex')}`;
+      db.prepare(
+        `INSERT INTO payments (
+          order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status
+        ) VALUES (?, ?, 'demo_verified', ?, 'cod', 'full', ?, 'INR', 'created')`
+      ).run(orderId, Number(reqRow.user_id), codReferenceId, agreedPrice);
 
       const itemRes = db
         .prepare(
@@ -11099,7 +11328,7 @@ export function registerApiRoutes(app: Express): void {
             product_name, product_type, color_name, color_image_url, size_code, fabric_selected,
             quantity, unit_price, advance_percentage, advance_amount, remaining_amount,
             price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
-          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 100, ?, 0, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, NULL, NULL, ?, ?, ?, ?, 'custom_stitching', ?, ?, 'Custom', ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           orderId,
@@ -11328,6 +11557,102 @@ export function registerApiRoutes(app: Express): void {
       actorEmail: req.user!.email,
     });
     res.json({ supportSettings: result.settings });
+  });
+
+  app.get('/api/admin/pickup-tutorial-video', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const resolved = getPickupTutorialVideoConfig();
+    res.json({ video: buildPublicVideoPayload(resolved) });
+  });
+
+  app.post(
+    '/api/admin/pickup-tutorial-video',
+    requireAdmin,
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
+      limit: '100mb',
+    }),
+    (req: AuthenticatedRequest, res: Response) => {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const rawFileName = String(req.headers['x-file-name'] || 'pickup-tutorial.mp4');
+      const rawContentType = String(req.headers['content-type'] || '');
+      const validated = detectValidatedVideoUpload(buffer, rawFileName, rawContentType);
+      if ('error' in validated) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const previous = getPickupTutorialVideoConfig();
+      const storedFilename = `pickup-tutorial-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${validated.ext}`;
+      const targetPath = path.resolve(UPLOAD_ROOT, storedFilename);
+      if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload storage path.' });
+        return;
+      }
+
+      fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+      fs.writeFileSync(targetPath, buffer);
+
+      const newConfig: PickupTutorialVideoConfig = {
+        storedFilename,
+        originalName: validated.originalName,
+        mimeType: validated.mimeType,
+        fileSize: buffer.length,
+        updatedAt: new Date().toISOString(),
+        updatedBy: req.user!.email,
+      };
+
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
+      ).run(PICKUP_TUTORIAL_VIDEO_SETTING_KEY, JSON.stringify(newConfig));
+
+      if (previous && previous.config.storedFilename !== storedFilename) {
+        const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
+        if (oldPath) {
+          try {
+            fs.unlinkSync(oldPath);
+          } catch {
+            // ignore cleanup failure on replaced file
+          }
+        }
+      }
+
+      logBusinessAudit({
+        entityType: 'pickup_tutorial_video',
+        entityId: PICKUP_TUTORIAL_VIDEO_SETTING_KEY,
+        action: previous ? 'replace' : 'upload',
+        summary: `${previous ? 'Replaced' : 'Uploaded'} global checkout Pickup Location Tutorial Video (${newConfig.originalName}, ${(newConfig.fileSize / (1024 * 1024)).toFixed(2)} MB)`,
+        after: newConfig,
+        actorEmail: req.user!.email,
+      });
+
+      const resolved = getPickupTutorialVideoConfig();
+      res.status(201).json({ video: buildPublicVideoPayload(resolved) });
+    }
+  );
+
+  app.delete('/api/admin/pickup-tutorial-video', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const previous = getPickupTutorialVideoConfig();
+    db.prepare(`DELETE FROM admin_settings WHERE key = ?`).run(PICKUP_TUTORIAL_VIDEO_SETTING_KEY);
+    if (previous) {
+      const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
+      if (oldPath) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore unlink errors
+        }
+      }
+      logBusinessAudit({
+        entityType: 'pickup_tutorial_video',
+        entityId: PICKUP_TUTORIAL_VIDEO_SETTING_KEY,
+        action: 'delete',
+        summary: `Deleted global checkout Pickup Location Tutorial Video (${previous.config.originalName})`,
+        before: previous.config,
+        actorEmail: req.user!.email,
+      });
+    }
+    res.json({ deleted: true, video: buildPublicVideoPayload(null) });
   });
 
   registerSmartAdminAndTaskRoutes(app);

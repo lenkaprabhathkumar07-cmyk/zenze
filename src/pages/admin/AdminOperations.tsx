@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
+import { getGoogleMapsOpenUrl } from '../../shared/checkoutValidation';
 import { MANUAL_ORDER_STATUSES, type Category, type Product } from '../../shared/types';
 
 export type AdminOperationsSection =
@@ -256,14 +257,14 @@ export function AdminOperations({
         ? orders.filter((o) => Number(o.remaining_balance) > 0)
         : orders;
 
-    const handleStatusChange = async (orderId: number, orderStatus: string) => {
+    const handleStatusChange = async (orderId: number, orderStatus: string, paymentStatus?: string) => {
       await apiRequest(`/api/admin/orders/${orderId}/status`, {
         method: 'PUT',
         token: adminToken,
-        body: { orderStatus },
+        body: { orderStatus, paymentStatus },
       });
       await loadSectionData();
-      flash('Order status updated.');
+      flash(paymentStatus ? 'Order & payment status updated.' : 'Order status updated.');
     };
 
     return (
@@ -302,6 +303,56 @@ export function AdminOperations({
                       <td className="py-3 pr-4">
                         <div className="font-medium">{String(o.customer_name)}</div>
                         <div className="text-[11px] text-[#6B6862]">{String(o.customer_phone)}</div>
+                        {Boolean(o.deliveryAddress && typeof o.deliveryAddress === 'object') && (() => {
+                          const addr = o.deliveryAddress as Record<string, unknown>;
+                          const line = [
+                            addr.houseFlatNumber || addr.line1,
+                            addr.streetArea || addr.line2,
+                            addr.city,
+                            addr.state,
+                            addr.postalCode,
+                          ]
+                            .map((v) => String(v || '').trim())
+                            .filter(Boolean)
+                            .join(', ');
+                          return line ? (
+                            <div className="text-[10px] text-[#6B6862] max-w-[220px] mt-0.5 break-words">
+                              {line}
+                            </div>
+                          ) : null;
+                        })()}
+                        {Boolean(
+                          o.pickupLocationCoordinates ||
+                            (o.deliveryAddress as Record<string, unknown> | undefined)?.pickupLocationCoordinates
+                        ) && (() => {
+                          const coords = String(
+                            o.pickupLocationCoordinates ||
+                              (o.deliveryAddress as Record<string, unknown> | undefined)
+                                ?.pickupLocationCoordinates ||
+                              ''
+                          ).trim();
+                          const mapsUrl = getGoogleMapsOpenUrl(coords);
+                          return (
+                            <div className="text-[10px] text-[#8C1D2F] dark:text-[#E06D7E] max-w-[220px] mt-0.5 break-all">
+                              Pickup: {coords}{' '}
+                              {mapsUrl && (
+                                <a
+                                  href={mapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="underline font-medium"
+                                >
+                                  (Map)
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {Boolean(o.customerIpAddress) && (
+                          <div className="text-[10px] font-mono-tabular text-[#6B6862] mt-0.5">
+                            Security IP: {String(o.customerIpAddress)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 pr-4">
                         <div className="space-y-1.5">
@@ -340,7 +391,40 @@ export function AdminOperations({
                       <td className="py-3 pr-4 font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
                         {formatINR(Number(o.remaining_balance))}
                       </td>
-                      <td className="py-3 pr-4">{String(o.payment_status)}</td>
+                      <td className="py-3 pr-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={`Payment status for ${String(o.order_number)}`}
+                            value={String(o.payment_status)}
+                            onChange={(e) =>
+                              handleStatusChange(Number(o.id), String(o.order_status), e.target.value)
+                            }
+                            className="px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          >
+                            {!['pending', 'paid', 'partially_refunded', 'refunded', 'failed'].includes(
+                              String(o.payment_status)
+                            ) && (
+                              <option value={String(o.payment_status)}>{String(o.payment_status)}</option>
+                            )}
+                            {['pending', 'paid', 'partially_refunded', 'refunded', 'failed'].map((ps) => (
+                              <option key={ps} value={ps}>
+                                COD · {ps}
+                              </option>
+                            ))}
+                          </select>
+                          {String(o.payment_status) === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleStatusChange(Number(o.id), String(o.order_status), 'paid')
+                              }
+                              className="px-2 py-1 rounded bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-medium cursor-pointer"
+                            >
+                              Mark Paid
+                            </button>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3">
                         <select
                           value={String(o.order_status)}
@@ -573,7 +657,7 @@ export function AdminOperations({
     return (
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]">
         <h2 className="font-display text-xl sm:text-2xl font-semibold mb-4">
-          {section === 'advance_payments' ? 'Custom-Stitching Advance Payments' : 'Payment Ledger'}
+          {section === 'advance_payments' ? 'Legacy Advance Records' : 'Cash on Delivery (COD) Payment Ledger'}
         </h2>
         {list.length === 0 ? (
           <p className="text-xs text-[#6B6862]">No payment transactions recorded yet.</p>
@@ -584,7 +668,7 @@ export function AdminOperations({
               <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
                 <th className="py-2 pr-4">Order</th>
                 <th className="py-2 pr-4">Customer</th>
-                <th className="py-2 pr-4">Gateway / Method</th>
+                <th className="py-2 pr-4">Payment Method</th>
                 <th className="py-2 pr-4">Stage</th>
                 <th className="py-2 pr-4">Amount</th>
                 <th className="py-2 pr-4">Status</th>
@@ -597,7 +681,9 @@ export function AdminOperations({
                   <td className="py-3 pr-4 font-mono-tabular font-semibold">{String(p.order_number)}</td>
                   <td className="py-3 pr-4">{String(p.customer_name)}</td>
                   <td className="py-3 pr-4">
-                    {String(p.gateway)} · {String(p.method).toUpperCase()}
+                    {String(p.method || 'cod').toLowerCase() === 'cod'
+                      ? 'Cash on Delivery (COD)'
+                      : `${String(p.gateway)} · ${String(p.method).toUpperCase()}`}
                   </td>
                   <td className="py-3 pr-4">{String(p.payment_stage)}</td>
                   <td className="py-3 pr-4 font-mono-tabular font-semibold">{formatINR(Number(p.amount))}</td>

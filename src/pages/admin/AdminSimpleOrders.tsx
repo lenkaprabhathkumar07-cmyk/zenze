@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Clock, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, Clock, ExternalLink, Loader2, MapPin, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
+import { getGoogleMapsOpenUrl } from '../../shared/checkoutValidation';
 import {
   MANUAL_ORDER_STATUSES,
   type OrderStatusHistoryItem,
@@ -40,6 +41,21 @@ interface SimpleOrderRecord {
   order_status: string;
   orderPricingType: string;
   created_at: string;
+  customerIpAddress?: string;
+  pickupLocationCoordinates?: string;
+  deliveryAddress?: {
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    houseFlatNumber?: string;
+    streetArea?: string;
+    line1?: string;
+    line2?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    pickupLocationCoordinates?: string;
+  };
   items: SimpleOrderItem[];
   statusHistory?: OrderStatusHistoryItem[];
   returnSummary: {
@@ -62,7 +78,7 @@ interface SimpleOrderRecord {
 
 const ORDER_STATUS_OPTIONS: readonly string[] = MANUAL_ORDER_STATUSES;
 
-const PAYMENT_STATUS_OPTIONS = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+const PAYMENT_STATUS_OPTIONS = ['pending', 'paid', 'partially_refunded', 'refunded', 'failed'];
 
 export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const [subTab, setSubTab] = useState<'orders' | 'returns' | 'policy'>('orders');
@@ -321,15 +337,73 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                           : 'Normal Dress Price'}
                       </span>
                       <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[#FAF9F7] dark:bg-[#23232A] text-[#141413] dark:text-[#F5F3EE] border border-[#E8E4DC] dark:border-[#27272C]">
-                        {ord.paymentMethod === 'cod'
-                          ? 'COD'
-                          : (ord.paymentMethod || 'online').toUpperCase()}
+                        {String(ord.paymentMethod || 'COD').toUpperCase()} ·{' '}
+                        {ord.payment_status === 'paid'
+                          ? 'Paid'
+                          : ord.payment_status === 'pending'
+                            ? 'Pending Collection'
+                            : ord.payment_status}
                       </span>
                       <span className="text-[11px] text-[#6B6862]">{formatDate(ord.created_at)}</span>
                     </div>
                     <div className="text-xs text-[#4B4843] dark:text-[#C5C1B9]">
                       <strong>{ord.customer_name}</strong> · {ord.customer_phone} · {ord.customer_email}
                     </div>
+                    {ord.deliveryAddress && (
+                      <div className="p-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px] text-[#4B4843] dark:text-[#C5C1B9] space-y-0.5">
+                        <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          Delivery Address
+                        </div>
+                        <div>
+                          {[
+                            ord.deliveryAddress.houseFlatNumber || ord.deliveryAddress.line1,
+                            ord.deliveryAddress.streetArea || ord.deliveryAddress.line2,
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                        </div>
+                        <div>
+                          {[
+                            ord.deliveryAddress.city,
+                            ord.deliveryAddress.state,
+                            ord.deliveryAddress.postalCode,
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                        </div>
+                        {(ord.pickupLocationCoordinates || ord.deliveryAddress.pickupLocationCoordinates) && (() => {
+                          const coords = String(
+                            ord.pickupLocationCoordinates || ord.deliveryAddress?.pickupLocationCoordinates || ''
+                          ).trim();
+                          const mapsUrl = getGoogleMapsOpenUrl(coords);
+                          return (
+                            <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <MapPin className="w-3 h-3 text-[#8C1D2F] shrink-0" />
+                              <span className="font-medium text-[#141413] dark:text-[#F5F3EE]">
+                                Pickup Location Coordinates:
+                              </span>
+                              <span className="font-mono-tabular break-all">{coords}</span>
+                              {mapsUrl && (
+                                <a
+                                  href={mapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[#8C1D2F] dark:text-[#E06D7E] hover:underline font-medium"
+                                >
+                                  <span>Open in Google Maps</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {ord.customerIpAddress && (
+                          <div className="pt-0.5 text-[10px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
+                            Order Security IP: {ord.customerIpAddress}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-2 pt-1.5">
                       {ord.items.map((item) => (
                         <div
@@ -378,8 +452,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   </div>
 
                   <div className="text-right">
-                    <div className="text-xs text-[#6B6862]">Final Order Price</div>
+                    <div className="text-xs text-[#6B6862]">Final Order Price (COD)</div>
                     <div className="font-mono-tabular font-semibold text-base">{formatINR(ord.total_amount)}</div>
+                    <div className="text-[11px] text-[#6B6862] font-mono-tabular">
+                      Collected: {formatINR(ord.amount_paid)}
+                    </div>
                   </div>
                 </div>
 
@@ -465,6 +542,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                       }
                       className="px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     >
+                      {!PAYMENT_STATUS_OPTIONS.includes(draftPaymentById[ord.id] ?? ord.payment_status) && (
+                        <option value={draftPaymentById[ord.id] ?? ord.payment_status}>
+                          Payment: {draftPaymentById[ord.id] ?? ord.payment_status}
+                        </option>
+                      )}
                       {PAYMENT_STATUS_OPTIONS.map((ps) => (
                         <option key={ps} value={ps}>
                           Payment: {ps}
@@ -481,6 +563,24 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                       placeholder="Optional status note (e.g. Packed & checked)"
                       className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     />
+
+                    {ord.payment_status === 'pending' && (
+                      <button
+                        type="button"
+                        disabled={savingId === ord.id}
+                        onClick={() => {
+                          setDraftPaymentById((prev) => ({ ...prev, [ord.id]: 'paid' }));
+                          handleManualUpdate(
+                            ord.id,
+                            draftStatusById[ord.id] ?? ord.order_status,
+                            'paid'
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded bg-[#15803D] hover:bg-[#166534] text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Mark Cash Paid
+                      </button>
+                    )}
 
                     <button
                       type="button"

@@ -287,9 +287,9 @@ export function AdminPricingDelivery({
 
           {/* Product-Specific Live Price & Advance Table */}
           <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4">
-            <h3 className="text-sm font-semibold">Product-Specific Selling Prices & Advance Percentages</h3>
+            <h3 className="text-sm font-semibold">Product-Specific Selling Prices</h3>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[660px] text-left text-xs">
+              <table className="w-full min-w-[580px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] text-[#6B6862]">
                     <th className="py-2 pr-4">Dress</th>
@@ -297,7 +297,6 @@ export function AdminPricingDelivery({
                     <th className="py-2 pr-4">Internal Cost</th>
                     <th className="py-2 pr-4">Selling Price (₹)</th>
                     <th className="py-2 pr-4">Final Customer Total</th>
-                    <th className="py-2 pr-4">Advance %</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E8E4DC]/60 dark:divide-[#27272C]/60 font-mono-tabular">
@@ -322,25 +321,6 @@ export function AdminPricingDelivery({
                         />
                       </td>
                       <td className="py-3 pr-4 font-semibold">{formatINR(p.priceBreakdown.unitTotal)}</td>
-                      <td className="py-3 pr-4">
-                        {p.productType === 'custom_stitching' ? (
-                          <input
-                            type="number"
-                            min={20}
-                            max={40}
-                            defaultValue={p.advancePercentage}
-                            onBlur={(e) => {
-                              const val = Math.min(40, Math.max(20, Number(e.target.value)));
-                              if (val !== p.advancePercentage) {
-                                handleQuickProductPriceUpdate(p, p.adminPricing?.sellingPrice || 0, val);
-                              }
-                            }}
-                            className="w-16 px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                          />
-                        ) : (
-                          '100%'
-                        )}
-                      </td>
                     </tr>
                   ))}
                 </tbody>

@@ -79,7 +79,7 @@ export function PaymentManagerPanel({
         <div>
           <h2 className="font-display text-2xl font-semibold">Payments, Payables & Financial Reports</h2>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Monitor customer Razorpay transactions, supplier & tailor payables, refund queues, and reconciliation reports.
+            Monitor customer Cash on Delivery (COD) collections, supplier &amp; tailor payables, refund queues, and reconciliation reports.
           </p>
         </div>
 
@@ -175,7 +175,7 @@ export function PaymentManagerPanel({
                   <th className="py-2 pr-3">Customer</th>
                   <th className="py-2 pr-3">Stage</th>
                   <th className="py-2 pr-3">Method</th>
-                  <th className="py-2 pr-3">Razorpay / Tx Ref</th>
+                  <th className="py-2 pr-3">Payment / Tx Ref</th>
                   <th className="py-2 pr-3">Amount</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2">Date</th>

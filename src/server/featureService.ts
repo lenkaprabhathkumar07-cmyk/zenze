@@ -4,6 +4,7 @@ import {
   getUnlockedProductIdsForCustomerOrSession,
   hydrateProduct,
 } from './catalog.ts';
+import { evaluateAndApplyDelayedDeliveryBenefits } from './deliveryGuaranteeService.ts';
 import { resolveDepartmentGender, type DepartmentGender } from '../shared/gender.ts';
 import {
   MANUAL_ORDER_STATUSES,
@@ -91,19 +92,27 @@ export function setManualOrderStatus(params: {
   }
 
   const existing = db
-    .prepare(`SELECT id, order_status, payment_status, delivered_at FROM orders WHERE id = ?`)
+    .prepare(`SELECT id, order_status, payment_status, payment_method, delivered_at FROM orders WHERE id = ?`)
     .get(params.orderId) as
-    | { id: number; order_status: string; payment_status: string; delivered_at: string | null }
+    | { id: number; order_status: string; payment_status: string; payment_method: string; delivered_at: string | null }
     | undefined;
   if (!existing) {
     return { error: 'Order not found.', statusCode: 404 };
   }
 
-  const validPaymentStatuses = ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
-  const nextPaymentStatus =
-    params.nextPaymentStatus && validPaymentStatuses.includes(params.nextPaymentStatus)
-      ? params.nextPaymentStatus
-      : existing.payment_status;
+  const isCodOrder = String(existing.payment_method || 'COD').toUpperCase() === 'COD';
+  const validPaymentStatuses = isCodOrder
+    ? ['pending', 'paid', 'partially_refunded', 'refunded', 'failed']
+    : ['pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed'];
+  if (params.nextPaymentStatus && !validPaymentStatuses.includes(params.nextPaymentStatus)) {
+    return {
+      error: isCodOrder
+        ? `Invalid COD payment status "${params.nextPaymentStatus}". Allowed statuses: ${validPaymentStatuses.join(', ')}.`
+        : `Invalid payment status "${params.nextPaymentStatus}".`,
+      statusCode: 400,
+    };
+  }
+  const nextPaymentStatus = params.nextPaymentStatus || existing.payment_status;
 
   runSavepoint('manual_order_status', () => {
     const syncPaidAmounts = nextPaymentStatus === 'paid';
@@ -171,6 +180,8 @@ export function setManualOrderStatus(params: {
 
     evaluateOrderReferralReward(params.orderId);
   });
+
+  evaluateAndApplyDelayedDeliveryBenefits({ orderId: params.orderId });
 
   return {
     orderStatus: cleanStatus,

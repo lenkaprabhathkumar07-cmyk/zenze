@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Banknote,
   Camera,
   Check,
   CheckCircle2,
@@ -8,7 +9,6 @@ import {
   Lock,
   RotateCw,
   Ruler,
-  ShieldCheck,
   ShoppingBag,
   Star,
   Truck,
@@ -728,11 +728,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
             )}
 
-            {isCustom && !hasTasksOffer && (
-              <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] tabular-nums">
-                Pay <strong className="text-[#8C1D2F] dark:text-[#E06D7E]">{breakdown.advancePercentage}% advance ({formatINR(breakdown.advanceAmount)})</strong> now · Remaining balance {formatINR(breakdown.remainingBalance)} prior to dispatch
-              </p>
-            )}
           </div>
 
           {/* ONE ZENZE UNLOCK Challenge Section directly under the two-price section */}
@@ -923,7 +918,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     ? `Available sizes${activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''}: ${availableVariantSizes.map((i) => i.sizeCode).join(', ')}. Choose one to continue.`
                     : 'Choose an option above.'
                   : isCustom
-                    ? `Tailored to order${activeColorDisplayName ? ` in ${activeColorDisplayName}` : ''} (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after advance payment.`
+                    ? `Tailored to order${activeColorDisplayName ? ` in ${activeColorDisplayName}` : ''} (${product.preparationOrStitchingTime}). Exact measurements collected via WhatsApp link after placing your order.`
                     : `${stockCount} pieces in stock${activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''} (Size ${selectedSize})`}
             </p>
 
@@ -998,7 +993,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             {isCustom && (
               <div>
                 <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  Preliminary Design Notes (optional — full form sent after advance)
+                  Preliminary Design Notes (optional — full measurement form sent after placing order)
                 </label>
                 <textarea
                   rows={2}
@@ -1034,9 +1029,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     ? isSpecialUnlocked
                       ? 'BUY AT UNLOCKED PRICE'
                       : 'ORDER NOW'
-                    : isCustom
-                      ? `ORDER AT ${formatINR(breakdown.advanceAmount)} ADV`
-                      : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
+                    : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
                 </span>
               </button>
             </div>
@@ -1077,9 +1070,9 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               <Truck className="w-4 h-4 shrink-0" />
               <span>{product.preparationOrStitchingTime}</span>
             </div>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Verified Payment & Fit Care</span>
+            <div className="flex items-center gap-2 text-[#15803D] dark:text-[#86EFAC] font-medium">
+              <Banknote className="w-4 h-4 shrink-0" />
+              <span>Cash on Delivery Available</span>
             </div>
           </div>
         </div>

@@ -238,7 +238,7 @@ export function AdminReturnManagement({
     | 'razorpay_manual'
     | 'bank_transfer'
     | 'upi_refund'
-  >('original_payment_method');
+  >('manual_confirmation');
   const [refundTxRef, setRefundTxRef] = useState('');
   const [refundNotes, setRefundNotes] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(true);
@@ -277,7 +277,7 @@ export function AdminReturnManagement({
   const [wfRejectionReason, setWfRejectionReason] = useState<string>('');
   const [wfRefundMode, setWfRefundMode] = useState<
     'original_payment_method' | 'manual_confirmation' | 'razorpay_manual' | 'bank_transfer' | 'upi_refund'
-  >('original_payment_method');
+  >('manual_confirmation');
   const [wfTxRef, setWfTxRef] = useState<string>('');
   const [wfNotes, setWfNotes] = useState<string>('');
 
@@ -1278,11 +1278,9 @@ export function AdminReturnManagement({
                           onChange={(e) => setWfRefundMode(e.target.value as typeof wfRefundMode)}
                           className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                         >
-                          <option value="original_payment_method">Original Payment Method</option>
-                          <option value="upi_refund">UPI Refund</option>
+                          <option value="manual_confirmation">Cash Refund / Manual Confirmation</option>
                           <option value="bank_transfer">Bank Transfer (NEFT/IMPS)</option>
-                          <option value="razorpay_manual">Razorpay Dashboard Refund</option>
-                          <option value="manual_confirmation">Manual Admin Confirmation</option>
+                          <option value="original_payment_method">Original Payment Method (COD)</option>
                         </select>
                       </div>
                       <div>
@@ -1293,7 +1291,7 @@ export function AdminReturnManagement({
                           type="text"
                           value={wfTxRef}
                           onChange={(e) => setWfTxRef(e.target.value)}
-                          placeholder="rfnd_... / UTR..."
+                          placeholder="Cash receipt / UTR / Bank Ref..."
                           className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                         />
                       </div>
@@ -1948,11 +1946,9 @@ export function AdminReturnManagement({
                           onChange={(e) => setRefundMode(e.target.value as typeof refundMode)}
                           className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                         >
-                          <option value="original_payment_method">Original Payment Method</option>
-                          <option value="upi_refund">UPI Refund</option>
+                          <option value="manual_confirmation">Cash Refund / Manual Confirmation</option>
                           <option value="bank_transfer">Bank Transfer (NEFT/IMPS)</option>
-                          <option value="razorpay_manual">Razorpay Dashboard Refund</option>
-                          <option value="manual_confirmation">Manual Admin Confirmation</option>
+                          <option value="original_payment_method">Original Payment Method (COD)</option>
                         </select>
                       </div>
                       <div>
@@ -1963,7 +1959,7 @@ export function AdminReturnManagement({
                           type="text"
                           value={refundTxRef}
                           onChange={(e) => setRefundTxRef(e.target.value)}
-                          placeholder="rfnd_... / UTR..."
+                          placeholder="Cash receipt / UTR / Bank Ref..."
                           className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                         />
                       </div>

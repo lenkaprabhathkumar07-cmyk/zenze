@@ -19,6 +19,7 @@ import {
   Sun,
   Trash2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
@@ -27,6 +28,7 @@ import { useStore } from '../../context/StoreContext';
 import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import type { Category, Product, UserProfile } from '../../shared/types';
+import { AdminPickupTutorialVideo } from './AdminPickupTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReferralsRewards } from './AdminReferralsRewards';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
@@ -45,6 +47,7 @@ type AdminNavId =
   | 'orders'
   | 'reviews'
   | 'referrals_rewards'
+  | 'pickup_video'
   | 'support_settings';
 
 const NAV_ITEMS: Array<{
@@ -58,6 +61,7 @@ const NAV_ITEMS: Array<{
   { id: 'orders', label: 'Orders', icon: Package },
   { id: 'reviews', label: 'Reviews Moderation', icon: Star },
   { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
+  { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
   { id: 'support_settings', label: 'Support Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
   { id: 'tasks_games', label: 'Tasks & Games', icon: Gamepad2 },
@@ -689,7 +693,7 @@ export function AdminPanel() {
                           </td>
                           <td className="py-3 pr-4">
                             {p.productType === 'custom_stitching'
-                              ? `Custom (${p.advancePercentage}% adv)`
+                              ? 'Custom Stitching'
                               : 'Ready-to-Ship'}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular">
@@ -813,6 +817,10 @@ export function AdminPanel() {
 
             {activeNav === 'referrals_rewards' && (
               <AdminReferralsRewards token={adminToken} />
+            )}
+
+            {activeNav === 'pickup_video' && (
+              <AdminPickupTutorialVideo token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'support_settings' && (

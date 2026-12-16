@@ -76,7 +76,7 @@ export const PERMISSION_METADATA: Record<
   'stitching.update_progress': { label: 'Update Progress & Mark Completed', group: 'Stitching Manager' },
   'stitching.report_problem': { label: 'Report Stitching Problems', group: 'Stitching Manager' },
 
-  'payments.view': { label: 'View Customer Payments & Razorpay Refs', group: 'Payment Manager' },
+  'payments.view': { label: 'View Customer COD & Payment Records', group: 'Payment Manager' },
   'payments.supplier_records': { label: 'Maintain Supplier Payment Records', group: 'Payment Manager' },
   'payments.tailor_records': { label: 'Maintain Tailor Payment Records', group: 'Payment Manager' },
   'payments.view_refunds': { label: 'View Refund Requests', group: 'Payment Manager' },

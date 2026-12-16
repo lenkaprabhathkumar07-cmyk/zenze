@@ -231,6 +231,9 @@ export function ProductCard({ product }: { product: Product }) {
                   {formatINR(specialDisplayPrice)} {isTaskSpecialApplied ? '· Unlocked' : '· Locked'}
                 </span>
               </div>
+              <span className="col-span-2 text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
+                Cash on Delivery Available
+              </span>
             </div>
           ) : (
             <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">

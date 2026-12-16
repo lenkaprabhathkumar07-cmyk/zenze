@@ -311,6 +311,11 @@ export function hydrateProduct(
     isTrending: Boolean(productRow.is_trending),
     isNewArrival: Boolean(productRow.is_new_arrival),
     isBestSeller: Boolean(productRow.is_best_seller),
+    fourDayGuaranteeEnabled:
+      productRow.four_day_guarantee_enabled === undefined ||
+      productRow.four_day_guarantee_enabled === null
+        ? true
+        : Boolean(productRow.four_day_guarantee_enabled),
     styleTags,
     estimatedStitchingDays: Number(productRow.estimated_stitching_days || 7),
     fabricName: String(productRow.fabric_name),

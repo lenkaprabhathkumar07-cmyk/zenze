@@ -129,29 +129,21 @@ export function MensFashionPage() {
 
   const heroTitle = mensHeroBanner?.title || fashionConfig.mensHeroTitle;
   const heroSubtitle = mensHeroBanner?.subtitle || fashionConfig.mensHeroSubtitle;
-  const heroImage = mensHeroBanner?.bannerImage || fashionConfig.mensHeroImage;
 
   return (
     <div className="bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
-      {/* 1. MEN'S HERO BANNER */}
-      <section className="relative min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] flex items-end overflow-hidden bg-[#141413] text-white border-b border-[#27272C]">
-        <SmartImage
-          src={heroImage}
-          alt={heroTitle}
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-80"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10] via-[#0E0E10]/55 to-transparent" />
-
-        <div className="relative z-10 max-w-7xl 2xl:max-w-[1440px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-12 lg:py-14 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+      {/* 1. MEN'S HERO BANNER (Clean text-only editorial surface) */}
+      <section className="bg-[#FFFFFF] dark:bg-[#121216] text-[#141413] dark:text-[#F5F3EE] border-b border-[#E8E4DC] dark:border-[#27272C]">
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-12 lg:py-14 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="max-w-2xl space-y-3">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#E6DFD3]">
-              <BrandLogo variant="submark" tone="dark" imgClassName="h-4" />
-              <span>ZENZE · MEN'S FASHION</span>
+            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              <BrandLogo variant="submark" imgClassName="h-4" />
+              <span>ZENZE · MEN&apos;S FASHION</span>
             </div>
-            <h1 className="font-display text-[clamp(1.85rem,4.5vw,3rem)] font-semibold text-white text-balance leading-[1.1]">
+            <h1 className="font-display text-[clamp(1.85rem,4.5vw,3rem)] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance leading-[1.1]">
               {heroTitle}
             </h1>
-            <p className="text-sm sm:text-base text-[#D6D1C7] max-w-xl leading-relaxed">
+            <p className="text-sm sm:text-base text-[#57544F] dark:text-[#B5B0A8] max-w-xl leading-relaxed">
               {heroSubtitle}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-1.5">
@@ -159,7 +151,7 @@ export function MensFashionPage() {
                 <button
                   type="button"
                   onClick={() => navigateBannerDestination(mensHeroBanner)}
-                  className="inline-flex items-center gap-2 min-h-[42px] px-4 sm:px-5 py-2.5 rounded-lg bg-[#FAF9F7] text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 sm:px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <span>{mensHeroBanner.buttonText || 'Explore Featured'}</span>
                   <ArrowRight className="w-4 h-4" />
@@ -168,7 +160,7 @@ export function MensFashionPage() {
                 <button
                   type="button"
                   onClick={() => navigate('/shop?section=Mens')}
-                  className="inline-flex items-center gap-2 min-h-[42px] px-4 sm:px-5 py-2.5 rounded-lg bg-[#FAF9F7] text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 sm:px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <span>Shop All Menswear ({mensProducts.length})</span>
                   <ArrowRight className="w-4 h-4" />
@@ -177,22 +169,22 @@ export function MensFashionPage() {
               <button
                 type="button"
                 onClick={() => navigate('/style-select')}
-                className="min-h-[42px] px-3.5 sm:px-4 py-2.5 rounded-lg border border-white/30 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                className="min-h-[42px] px-3.5 sm:px-4 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#18181D] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F] transition-colors cursor-pointer"
               >
                 Change Style (Boy / Girl)
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/womens')}
-                className="min-h-[42px] px-3.5 sm:px-4 py-2.5 rounded-lg border border-white/30 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                className="min-h-[42px] px-3.5 sm:px-4 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#18181D] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F] transition-colors cursor-pointer"
               >
                 Switch to Girls&apos; Fashion
               </button>
             </div>
           </div>
 
-          <div className="text-xs font-mono-tabular text-[#D6D1C7] shrink-0">
-            {mensProducts.length} Live Men's Pieces · {activeSections.length} Curated Edits
+          <div className="text-xs font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
+            {mensProducts.length} Live Men&apos;s Pieces · {activeSections.length} Curated Edits
           </div>
         </div>
       </section>

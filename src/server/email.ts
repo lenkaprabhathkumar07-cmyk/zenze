@@ -1,7 +1,11 @@
 import { db } from './db.ts';
 import { normalizeEnvEmail } from './auth.ts';
 
-export type AdminEmailEventType = 'new_order' | 'payment_update' | 'order_cancellation';
+export type AdminEmailEventType =
+  | 'new_order'
+  | 'payment_update'
+  | 'order_cancellation'
+  | 'delivery_delayed';
 
 export type EmailDeliveryStatus = 'pending' | 'sent' | 'failed' | 'not_configured' | 'blocked';
 
@@ -123,7 +127,9 @@ function buildEmailContent(params: {
       ? 'New Order Placed'
       : eventType === 'payment_update'
         ? 'Payment Update'
-        : 'Order Cancelled';
+        : eventType === 'delivery_delayed'
+          ? 'Order Delayed — 4-Day Guarantee Exceeded'
+          : 'Order Cancelled';
 
   const subject = `[ZENZE] ${eventLabel} — ${order.order_number} (${formatINR(Number(order.total_amount))})`;
 

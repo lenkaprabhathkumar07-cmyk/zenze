@@ -113,9 +113,7 @@ export function AdminProductEditor({
   const [productType, setProductType] = useState<ProductType>(
     initialProduct?.productType || 'ready_to_ship'
   );
-  const [advancePercentage, setAdvancePercentage] = useState(
-    initialProduct?.advancePercentage || 30
-  );
+  const advancePercentage = initialProduct?.advancePercentage || 30;
   const [isPublished, setIsPublished] = useState(
     canPublishDirect ? (initialProduct?.isPublished ?? true) : false
   );
@@ -683,22 +681,6 @@ export function AdminProductEditor({
               </div>
             )}
           </div>
-
-          {productType === 'custom_stitching' && (
-            <div>
-              <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                Advance Percentage (20%–40%)
-              </label>
-              <input
-                type="number"
-                min={20}
-                max={40}
-                value={advancePercentage}
-                onChange={(e) => setAdvancePercentage(Number(e.target.value))}
-                className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-          )}
 
           <div className="md:col-span-3">
             <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">

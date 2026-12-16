@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
-import { initDatabase } from './src/server/db.ts';
+import { db, initDatabase } from './src/server/db.ts';
 import { registerApiRoutes } from './src/server/routes.ts';
 
 dotenv.config({ quiet: true });
@@ -38,6 +39,7 @@ async function startServer(): Promise<void> {
 
   registerApiRoutes(app);
 
+  const server = http.createServer(app);
   let viteInstance: { close: () => Promise<void> } | null = null;
 
   if (!isProd) {
@@ -47,9 +49,11 @@ async function startServer(): Promise<void> {
         server: {
           middlewareMode: true,
           allowedHosts: true,
-          hmr: hmrEnabled,
+          hmr: hmrEnabled ? { server } : false,
           ws: hmrEnabled ? undefined : false,
-          watch: hmrEnabled ? {} : null,
+          watch: hmrEnabled
+            ? { ignored: ['**/data/**', '**/uploads/**', '**/dist/**', '**/node_modules/**'] }
+            : null,
         },
         appType: 'spa',
       })
@@ -103,7 +107,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  const server = app.listen(PORT, HOST, () => {
+  server.listen(PORT, HOST, () => {
     console.log(`ZENZE server listening on http://${HOST}:${PORT}`);
   });
 
@@ -116,21 +120,48 @@ async function startServer(): Promise<void> {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    console.log(`Received ${signal}; shutting down ZENZE server cleanly.`);
+    try {
+      server.closeAllConnections?.();
+    } catch {
+      // ignore closeAllConnections errors
+    }
     server.close(async () => {
       try {
         if (viteInstance) await viteInstance.close();
       } catch {
         // ignore close errors
       }
+      try {
+        db.close();
+      } catch {
+        // ignore db close errors
+      }
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 2500).unref();
-    console.log(`Received ${signal}; shutting down ZENZE server cleanly.`);
+    setTimeout(() => {
+      try {
+        db.close();
+      } catch {
+        // ignore db close errors
+      }
+      process.exit(0);
+    }, 1500).unref();
   };
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
+
+process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
+  const code = err?.code || '';
+  if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_WRITE_AFTER_END') {
+    console.warn('Ignored transient socket error in ZENZE server:', code);
+    return;
+  }
+  console.error('Uncaught exception in ZENZE server:', err);
+  process.exit(1);
+});
 
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection in ZENZE server:', reason);

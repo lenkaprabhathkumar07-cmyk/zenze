@@ -80,6 +80,8 @@ interface CustomerOrder {
   total_amount: number;
   amount_paid: number;
   remaining_balance: number;
+  payment_method?: string;
+  paymentMethod?: string;
   payment_status: string;
   order_status: string;
   created_at: string;
@@ -378,108 +380,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       setBannerIdx(0);
     }
   }, [accountBanners.length, bannerIdx]);
-
-  const loadRazorpayScript = (): Promise<boolean> => {
-    return new Promise((resolve) => {
-      if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
-        resolve(true);
-        return;
-      }
-      const script = document.createElement('script');
-      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.onload = () => resolve(true);
-      script.onerror = () => resolve(false);
-      document.body.appendChild(script);
-    });
-  };
-
-  const handlePayBalance = async (orderNumber: string) => {
-    if (!customerToken) return;
-    try {
-      const init = await apiRequest<{
-        orderNumber: string;
-        dueNow: number;
-        gatewayOrder: {
-          gatewayOrderId: string;
-          amountPaise: number;
-          currency: string;
-          keyId: string;
-          mode: 'live' | 'demo';
-        };
-      }>(`/api/orders/${encodeURIComponent(orderNumber)}/pay-balance`, {
-        method: 'POST',
-        token: customerToken,
-        body: { method: 'upi' },
-      });
-      if (init.gatewayOrder.mode === 'live' && init.gatewayOrder.keyId) {
-        const loaded = await loadRazorpayScript();
-        if (!loaded) {
-          throw new Error('Could not load Razorpay checkout SDK.');
-        }
-        const RazorpayCtor = (window as unknown as {
-          Razorpay: new (opts: Record<string, unknown>) => { open: () => void };
-        }).Razorpay;
-
-        await new Promise<void>((resolve, reject) => {
-          const rzp = new RazorpayCtor({
-            key: init.gatewayOrder.keyId,
-            amount: init.gatewayOrder.amountPaise,
-            currency: init.gatewayOrder.currency,
-            name: 'ZENZE',
-            description: `Remaining Balance — ${init.orderNumber}`,
-            order_id: init.gatewayOrder.gatewayOrderId,
-            prefill: {
-              name: customerUser?.name || '',
-              email: customerUser?.email || '',
-              contact: customerUser?.phone || '',
-            },
-            handler: async (resp: {
-              razorpay_payment_id: string;
-              razorpay_order_id: string;
-              razorpay_signature: string;
-            }) => {
-              try {
-                await apiRequest('/api/payments/verify', {
-                  method: 'POST',
-                  token: customerToken,
-                  body: {
-                    orderNumber: init.orderNumber,
-                    gatewayOrderId: resp.razorpay_order_id,
-                    razorpayPaymentId: resp.razorpay_payment_id,
-                    razorpaySignature: resp.razorpay_signature,
-                    method: 'upi',
-                  },
-                });
-                showToast(`Remaining balance paid for ${orderNumber}.`);
-                loadOrders();
-                resolve();
-              } catch (err) {
-                reject(err);
-              }
-            },
-            modal: {
-              ondismiss: () => reject(new Error('Payment window closed before completion.')),
-            },
-          });
-          rzp.open();
-        });
-      } else {
-        await apiRequest('/api/payments/verify', {
-          method: 'POST',
-          token: customerToken,
-          body: {
-            orderNumber: init.orderNumber,
-            gatewayOrderId: init.gatewayOrder.gatewayOrderId,
-            method: 'upi',
-          },
-        });
-        showToast(`Remaining balance paid for ${orderNumber}.`);
-        loadOrders();
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to process balance payment.');
-    }
-  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1750,44 +1650,17 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         {t.menuAccountSettings}
                       </h2>
                       <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                        Manage your preferred online payment mode and account password.
+                        Cash on Delivery (COD) is automatically active for all ZENZE orders. Manage your account password below.
                       </p>
                     </div>
 
-                    <div className="space-y-2.5">
-                      <label className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        Preferred Payment Method
-                      </label>
-                      <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-5 gap-2.5">
-                        {(
-                          [
-                            { id: 'upi', label: 'UPI' },
-                            { id: 'card', label: 'Card' },
-                            { id: 'netbanking', label: 'NetBanking' },
-                            { id: 'wallet', label: 'Wallet' },
-                            { id: 'cod', label: 'Cash on Delivery' },
-                          ] as Array<{ id: PreferredPaymentMethod; label: string }>
-                        ).map((pm) => {
-                          const selected = prefs.preferredPaymentMethod === pm.id;
-                          return (
-                            <button
-                              key={pm.id}
-                              type="button"
-                              disabled={savingPrefs}
-                              onClick={() =>
-                                handleUpdatePreferences({ preferredPaymentMethod: pm.id })
-                              }
-                              className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                                selected
-                                  ? 'border-[#8C1D2F] bg-[#8C1D2F] text-white'
-                                  : 'border-[#E8E4DC] dark:border-[#27272C] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D22]'
-                              }`}
-                            >
-                              {pm.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                    <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Payment Method
+                      </span>
+                      <span className="px-2.5 py-1 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] font-semibold">
+                        Cash on Delivery (COD) Only
+                      </span>
                     </div>
 
                     <form
@@ -1947,7 +1820,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       <strong>2. Custom Measurements:</strong> Body measurements submitted for bespoke outfits are used strictly by our tailoring team to craft your commissioned garment.
                     </p>
                     <p>
-                      <strong>3. Payment Security:</strong> Online payments are verified server-side. ZENZE does not store full card numbers or UPI PINs on our servers.
+                      <strong>3. Cash on Delivery (COD) Payment:</strong> All ZENZE orders are fulfilled via Cash on Delivery. Payment is collected when your order is delivered, and ZENZE never collects or stores card details or banking PINs.
                     </p>
                   </div>
                 )}
@@ -1959,10 +1832,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       {t.menuTermsConditions}
                     </h2>
                     <p>
-                      <strong>1. Ready-to-Ship & Custom Stitching:</strong> Ready-to-Ship dresses dispatch within published timelines. Custom-Stitched pieces require advance payment ({settings.defaultAdvancePercentage}% default) and accurate measurement submission.
+                      <strong>1. Ready-to-Ship &amp; Custom Stitching:</strong> Ready-to-Ship dresses dispatch within published timelines. Custom-Stitched pieces require accurate measurement submission after placing your order.
                     </p>
                     <p>
-                      <strong>2. Remaining Balance:</strong> {settings.remainingBalancePolicy}
+                      <strong>2. Cash on Delivery (COD):</strong> All orders on ZENZE use Cash on Delivery, with the full order total payable in cash upon delivery.
                     </p>
                     <p>
                       <strong>3. Cancellations &amp; Returns:</strong> {CUSTOMER_RETURN_POLICY_PARAGRAPHS[0]} {CUSTOMER_RETURN_POLICY_PARAGRAPHS[1]} {CUSTOMER_RETURN_POLICY_PARAGRAPHS[2]}
@@ -2039,18 +1912,22 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                     </div>
                   </div>
                   <div className="text-left sm:text-right text-xs space-y-0.5">
-                    {order.payments?.[0]?.method === 'cod' && (
-                      <div className="inline-block px-2 py-0.5 mb-0.5 rounded bg-[#FAF9F7] dark:bg-[#1E1E24] border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        Cash on Delivery
-                      </div>
-                    )}
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 mb-0.5 rounded bg-[#FAF9F7] dark:bg-[#1E1E24] border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      <span>
+                        {String(order.paymentMethod || order.payment_method || order.payments?.[0]?.method || 'COD').toUpperCase() === 'COD'
+                          ? 'Cash on Delivery (COD)'
+                          : String(order.paymentMethod || order.payment_method || 'COD').toUpperCase()}
+                      </span>
+                      <span>·</span>
+                      <span className="capitalize">{order.payment_status.replace(/_/g, ' ')}</span>
+                    </div>
                     <div className="font-mono-tabular">
                       Total: <strong>{formatINR(order.total_amount)}</strong> · Paid:{' '}
                       <strong>{formatINR(order.amount_paid)}</strong>
                     </div>
                     {order.remaining_balance > 0 && (
                       <div className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
-                        {order.payments?.[0]?.method === 'cod' ? 'Pay on Delivery' : 'Remaining Balance'}:{' '}
+                        Payable on Delivery:{' '}
                         <strong>{formatINR(order.remaining_balance)}</strong>
                       </div>
                     )}
@@ -2604,17 +2481,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                     </a>
                   )}
 
-                  {order.remaining_balance > 0 &&
-                    order.payment_status === 'advance_paid' &&
-                    order.order_status !== 'Cancelled' && (
-                      <button
-                        type="button"
-                        onClick={() => handlePayBalance(order.order_number)}
-                        className="px-4 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md cursor-pointer"
-                      >
-                        Pay Remaining Balance ({formatINR(order.remaining_balance)})
-                      </button>
-                    )}
                 </div>
 
                 {/* Cancellation, Return & Customer Care Assistance Policy inside Order Details */}

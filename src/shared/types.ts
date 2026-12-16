@@ -194,6 +194,12 @@ export interface ProductViewMedia {
   objectPosition?: string;
 }
 
+export type {
+  DeliveryGuaranteeDelayStatus,
+  DeliveryGuaranteeSummary,
+  DeliveryRefundStatus,
+} from './deliveryGuarantee';
+
 export interface Product {
   id: number;
   slug: string;
@@ -218,6 +224,7 @@ export interface Product {
   isTrending: boolean;
   isNewArrival: boolean;
   isBestSeller?: boolean;
+  fourDayGuaranteeEnabled: boolean;
   styleTags?: string[];
   estimatedStitchingDays?: number;
   fabricName: string;
@@ -1999,4 +2006,3 @@ export interface ChallengeHubData {
   totalApprovedAcrossProducts: number;
   unlockedProductsCount: number;
 }
-
