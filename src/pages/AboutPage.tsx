@@ -15,7 +15,7 @@ export function AboutPage() {
             ABOUT ZENZE
           </p>
           <h1 className="font-display text-[clamp(1.75rem,4vw,3rem)] font-semibold text-[#141413] dark:text-[#F5F3EE] leading-[1.12] tracking-tight">
-            YOUR STYLE. YOUR IDENTITY.
+            STYLE WITHOUT LIMITS.
           </h1>
           <p className="text-sm sm:text-base text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
             ZENZE is a modern fashion brand focused on bringing stylish shirts and pants to the next generation. We believe that personal style is more than clothing — it&apos;s an expression of identity.
@@ -73,7 +73,7 @@ export function AboutPage() {
       {/* Section 4: Our Journey */}
       <section className="rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-[#FAF9F7] p-6 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 sm:gap-8">
         <div className="space-y-3 max-w-2xl">
-          <BrandLogo variant="secondary" tone="dark" imgClassName="h-12" />
+          <BrandLogo variant="secondary" tone="dark" imgClassName="h-12" showTagline taglineClassName="mt-1.5 text-[9px] sm:text-[10px] font-semibold tracking-[0.26em]" />
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
             Our Journey
           </h2>

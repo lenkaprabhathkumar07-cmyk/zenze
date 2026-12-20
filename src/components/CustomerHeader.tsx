@@ -38,10 +38,16 @@ export function CustomerHeader() {
         <button
           type="button"
           onClick={() => navigate('/style-select')}
-          aria-label={`${brandIdentity.brandName || settings.brandName || 'ZENZE'} — Choose Your Style`}
+          aria-label={`${brandIdentity.brandName || settings.brandName || 'ZENZE'} — ${brandIdentity.tagline || settings.tagline || 'STYLE WITHOUT LIMITS.'}`}
           className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer py-1 min-h-[40px]"
         >
-          <BrandLogo variant="auto" imgClassName="h-7 min-[360px]:h-8 lg:h-9 xl:h-10" />
+          <BrandLogo
+            variant="auto"
+            imgClassName="h-6 min-[360px]:h-[26px] sm:h-7 lg:h-8"
+            showTagline
+            align="center"
+            taglineClassName="mt-0.5 text-[7px] min-[360px]:text-[7.5px] sm:text-[8px] lg:text-[8.5px] tracking-[0.14em] sm:tracking-[0.18em]"
+          />
         </button>
 
         {/* Zone 2a: Balanced Tablet quick navigation (768px - 1023px) */}

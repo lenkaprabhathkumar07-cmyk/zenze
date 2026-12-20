@@ -76,7 +76,15 @@ export function verifyAuthToken(token: string): TokenPayload | null {
   }
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
-    if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
+    if (
+      typeof parsed.uid !== 'number' ||
+      !Number.isInteger(parsed.uid) ||
+      parsed.uid < 0 ||
+      !parsed.exp ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;

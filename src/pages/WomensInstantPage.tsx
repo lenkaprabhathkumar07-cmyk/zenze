@@ -65,6 +65,21 @@ export function WomensInstantPage() {
     return products.filter((p) => isGirlsParentSection(p.parentSection));
   }, [products]);
 
+  const featuredTraditionalDresses = useMemo(() => {
+    const ready = womensProducts.filter((p) => p.productType === 'ready_to_ship');
+    return [...ready]
+      .sort((a, b) => {
+        const aTrad = String(a.productCode || '').startsWith('ZNZ-GT-') ? 0 : 1;
+        const bTrad = String(b.productCode || '').startsWith('ZNZ-GT-') ? 0 : 1;
+        if (aTrad !== bTrad) return aTrad - bTrad;
+        const aReal = a.isDemo ? 1 : 0;
+        const bReal = b.isDemo ? 1 : 0;
+        if (aReal !== bReal) return aReal - bReal;
+        return a.id - b.id;
+      })
+      .slice(0, 10);
+  }, [womensProducts]);
+
   const womensCategories = useMemo(() => {
     const coreSlugsOrder = [
       'kurtis',
@@ -372,62 +387,87 @@ export function WomensInstantPage() {
             ) : (
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10">
                 {filteredProducts.map((product) => (
-                  <ProductCard key={product.id} product={product} />
+                  <ProductCard key={product.id} product={product} showDescription />
                 ))}
               </div>
             )}
           </section>
         ) : (
-          activeSections.map((sec) => {
-            const matched = matchWomensInstantProducts(sec, womensProducts);
-            return (
-              <section key={sec.id} id={`womens-sec-${sec.sectionKey}`} className="scroll-mt-24 space-y-6">
+          <>
+            {featuredTraditionalDresses.length > 0 && (
+              <section className="space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
                   <div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-semibold">{sec.title}</h2>
-                    {sec.subtitle && (
-                      <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                        {sec.subtitle}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sec.filterType === 'tag'
-                        ? navigate(`/shop?section=Girls&tag=${encodeURIComponent(sec.filterValue)}`)
-                        : navigate('/shop?section=Girls')
-                    }
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer shrink-0"
-                  >
-                    <span>Explore {sec.title}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {matched.length === 0 ? (
-                  <div className="p-6 rounded-xl border border-dashed border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/60 dark:bg-[#16161A]/60 flex flex-wrap items-center justify-between gap-4">
-                    <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
-                      No ready-to-order pieces tagged in <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">{sec.title}</span> yet.
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                      Ready-Made Collection · Cash on Delivery
                     </p>
+                    <h2 className="font-display text-2xl sm:text-3xl font-semibold">
+                      Indian Traditional Girls&apos; Dresses ({featuredTraditionalDresses.length})
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                      Ready-to-ship ethnic silhouettes — choose your size and click Order for instant Cash on Delivery ordering.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10">
+                  {featuredTraditionalDresses.map((product) => (
+                    <ProductCard key={`trad-${product.id}`} product={product} showDescription />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {activeSections.map((sec) => {
+              const matched = matchWomensInstantProducts(sec, womensProducts);
+              return (
+                <section key={sec.id} id={`womens-sec-${sec.sectionKey}`} className="scroll-mt-24 space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                    <div>
+                      <h2 className="font-display text-2xl sm:text-3xl font-semibold">{sec.title}</h2>
+                      {sec.subtitle && (
+                        <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                          {sec.subtitle}
+                        </p>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => navigate('/womens/stitch')}
-                      className="text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                      onClick={() =>
+                        sec.filterType === 'tag'
+                          ? navigate(`/shop?section=Girls&tag=${encodeURIComponent(sec.filterValue)}`)
+                          : navigate('/shop?section=Girls')
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer shrink-0"
                     >
-                      Want this bespoke? Visit Stitch My Dress →
+                      <span>Explore {sec.title}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ) : (
-                  <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10">
-                    {matched.slice(0, 8).map((product) => (
-                      <ProductCard key={`${sec.id}-${product.id}`} product={product} />
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })
+
+                  {matched.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/60 dark:bg-[#16161A]/60 flex flex-wrap items-center justify-between gap-4">
+                      <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
+                        No ready-to-order pieces tagged in <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">{sec.title}</span> yet.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/womens/stitch')}
+                        className="text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
+                      >
+                        Want this bespoke? Visit Stitch My Dress →
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10">
+                      {matched.slice(0, 8).map((product) => (
+                        <ProductCard key={`${sec.id}-${product.id}`} product={product} showDescription />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </>
         )}
       </div>
     </div>

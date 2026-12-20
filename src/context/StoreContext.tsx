@@ -185,7 +185,7 @@ function getInitialHistoryMeta(): { zenzeIdx: number; zenzeKey: string } {
 
 const DEFAULT_SETTINGS: WebsiteSettings = {
   brandName: 'ZENZE',
-  tagline: 'Your Vision, Our Creation.',
+  tagline: 'STYLE WITHOUT LIMITS.',
   announcementText: '',
   showAnnouncement: false,
   heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
@@ -748,8 +748,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const cleanName = brandIdentity.brandName || settings.brandName || 'ZENZE';
-    const cleanTagline = brandIdentity.tagline || settings.tagline || 'Your Vision, Our Creation.';
-    document.title = `${cleanName} — ${cleanTagline.replace(/\.$/, '')}`;
+    const cleanTagline = brandIdentity.tagline || settings.tagline || 'STYLE WITHOUT LIMITS.';
+    document.title = `${cleanName} — ${cleanTagline}`;
     const faviconUrl = brandIdentity.faviconUrl || '/brand/favicon.svg';
     const iconLinks = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]');
     iconLinks.forEach((linkEl) => {

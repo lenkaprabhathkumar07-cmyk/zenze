@@ -13,13 +13,19 @@ export function CustomerFooter() {
           <button
             type="button"
             onClick={() => navigate('/style-select')}
-            aria-label={`${brandName} — Choose Your Style`}
+            aria-label={`${brandName} — ${brandIdentity.tagline || settings.tagline || 'STYLE WITHOUT LIMITS.'}`}
             className="inline-flex items-center cursor-pointer"
           >
-            <BrandLogo variant="primary" imgClassName="h-14 sm:h-20" />
+            <BrandLogo
+              variant="primary"
+              imgClassName="h-14 sm:h-20"
+              showTagline
+              align="center"
+              taglineClassName="mt-2 text-[9px] sm:text-[10px] font-semibold tracking-[0.26em]"
+            />
           </button>
           <p className="text-sm text-[#6B6862] dark:text-[#A39F97] max-w-md leading-relaxed">
-            {brandIdentity.tagline || settings.tagline} Curated Ready-to-Ship apparel and bespoke Custom-Stitched couture.
+            Curated Ready-to-Ship apparel and bespoke Custom-Stitched couture.
           </p>
           <p className="text-xs text-[#8E8980] pt-1 break-words">
             {settings.atelierCity} · {brandIdentity.supportEmail || settings.supportEmail}

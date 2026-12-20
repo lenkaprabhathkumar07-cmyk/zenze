@@ -45,43 +45,29 @@ async function startServer(): Promise<void> {
   let viteInstance: { close: () => Promise<void> } | null = null;
 
   if (!isProd) {
-    const hmrEnabled = process.env.DISABLE_HMR !== 'true';
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-      createViteServer({
-        server: {
-          middlewareMode: true,
-          allowedHosts: true,
-          hmr: hmrEnabled ? { server } : false,
-          ws: hmrEnabled ? undefined : false,
-          watch: hmrEnabled
-            ? { ignored: ['**/data/**', '**/uploads/**', '**/dist/**', '**/node_modules/**'] }
-            : null,
-        },
-        appType: 'spa',
-      })
-    );
+    const hmrEnabled = process.env.DISABLE_HMR !== 'true' && !process.env.CONTROL_PLANE_PORT;
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: false,
+        ws: hmrEnabled ? { server } : false,
+        watch: hmrEnabled
+          ? { ignored: ['**/data/**', '**/uploads/**', '**/dist/**', '**/node_modules/**'] }
+          : null,
+      },
+      appType: 'spa',
+    });
+    viteInstance = vite;
 
-    vitePromise
-      .then((vite) => {
-        viteInstance = vite;
-      })
-      .catch((err) => {
-        console.error('Failed to initialize Vite dev middleware:', err);
-      });
-
-    app.use(async (req, res, next) => {
+    app.use((req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
         next();
         return;
       }
-      try {
-        const vite = await vitePromise;
-        if (res.writableEnded || res.destroyed) return;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        if (res.headersSent || res.destroyed) return;
-        next(err);
-      }
+      if (res.writableEnded || res.destroyed) return;
+      vite.middlewares(req, res, next);
     });
 
     app.get('*', async (req, res, next) => {
@@ -90,7 +76,6 @@ async function startServer(): Promise<void> {
         return;
       }
       try {
-        const vite = await vitePromise;
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
@@ -178,10 +163,11 @@ const TRANSIENT_SOCKET_ERROR_CODES = new Set([
   'ERR_STREAM_WRITE_AFTER_END',
   'ERR_STREAM_PREMATURE_CLOSE',
   'ERR_SOCKET_CLOSED',
+  'ETIMEDOUT',
 ]);
 
-process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
-  const code = err?.code || '';
+process.on('uncaughtException', (err: NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) => {
+  const code = err?.code || err?.cause?.code || '';
   if (TRANSIENT_SOCKET_ERROR_CODES.has(code)) {
     console.warn('Ignored transient socket error in ZENZE server:', code);
     return;

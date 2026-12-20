@@ -17,6 +17,7 @@ import {
 import { BrandLogo } from '../components/BrandLogo';
 import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
+import { DirectReadyMadeOrderModal } from '../components/DirectReadyMadeOrderModal';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -87,6 +88,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [specialPriceValue, setSpecialPriceValue] = useState<number | null>(null);
   const [activeStudioSlot, setActiveStudioSlot] = useState<ProductViewSlot | null>(null);
   const [turntableDeg, setTurntableDeg] = useState(0);
+  const [directOrderModalOpen, setDirectOrderModalOpen] = useState(false);
 
   // Reviews state
   const [reviewSummary, setReviewSummary] = useState<ProductReviewSummary | null>(null);
@@ -464,6 +466,11 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
   const handleAdd = (goCheckout: boolean) => {
     if (!activeVariant || isAllOutOfStock || !activeColorAvailable) return;
+    if (!isCustom && goCheckout) {
+      setSizeError(null);
+      setDirectOrderModalOpen(true);
+      return;
+    }
     if (!hasValidSizeSelected) {
       setSizeError('Please select your size before adding to cart or ordering.');
       showToast('Please select a size first.');
@@ -1156,8 +1163,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 Every piece ships with our woven ZENZE monogram tag and signature monochrome presentation packaging.
               </p>
             </div>
-            <div className="shrink-0 flex items-center gap-3 px-4 py-3 rounded-lg bg-[#FFFFFF] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
-              <BrandLogo variant="secondary" imgClassName="h-9" />
+            <div className="shrink-0 flex items-center justify-center px-5 py-3.5 rounded-lg bg-[#FFFFFF] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+              <BrandLogo
+                variant="secondary"
+                imgClassName="h-9"
+                showTagline
+                align="center"
+                taglineClassName="mt-1.5 text-[8px] font-semibold tracking-[0.24em]"
+              />
             </div>
           </div>
         </div>
@@ -1479,6 +1492,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             </div>
           </div>
         </div>
+      )}
+      {directOrderModalOpen && product && (
+        <DirectReadyMadeOrderModal
+          product={product}
+          initialVariantId={activeVariant?.id}
+          initialSize={selectedSize}
+          onClose={() => setDirectOrderModalOpen(false)}
+        />
       )}
     </div>
   );

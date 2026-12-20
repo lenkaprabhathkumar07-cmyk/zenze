@@ -107,13 +107,10 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
 
   const categoryProducts = useMemo(() => {
     if (!activeCategory || isStitchingCategory) return [];
-    const base =
-      fetchedProducts !== null
-        ? fetchedProducts
-        : products.filter(
-            (p) => p.categoryId === activeCategory.id && isGirlsParentSection(p.parentSection)
-          );
-    return base.filter(
+    if (fetchedProducts !== null) {
+      return fetchedProducts.filter((p) => p.isPublished !== false);
+    }
+    return products.filter(
       (p) =>
         p.categoryId === activeCategory.id &&
         isGirlsParentSection(p.parentSection) &&

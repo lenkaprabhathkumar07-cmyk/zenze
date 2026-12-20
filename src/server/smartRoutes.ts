@@ -41,10 +41,12 @@ import {
   streamAdminAssistantTurn,
 } from './ai.ts';
 import {
+  addPlayerMysteryJournalNote,
   bindGuestMysterySessionToUser,
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
   computeMysteryAnalytics,
+  deletePlayerMysteryJournalNote,
   getAdminMysteryGameLevels,
   listAdminMysteryAssignments,
   listAdminMysteryGames,
@@ -1383,6 +1385,67 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ reset: true, session });
   });
 
+  app.post('/api/products/:slug/mystery/:slotIndex/journal', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveProductMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const slotIndex = Number(req.params.slotIndex);
+    if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
+      res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const body = (req.body || {}) as { title?: string; content?: string };
+    const result = addPlayerMysteryJournalNote({
+      sessionKey: ctx.sessionKey,
+      targetType: 'product',
+      targetId: ctx.productId,
+      slotIndex,
+      userId: req.user?.id ?? null,
+      title: body.title,
+      content: String(body.content || ''),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Unable to save journal note.' });
+      return;
+    }
+    const session = buildCustomerMysterySessionResponse({
+      productRow: ctx.prod,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ ok: true, entry: result.entry, session });
+  });
+
+  app.delete('/api/products/:slug/mystery/:slotIndex/journal/:noteId', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveProductMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const noteId = Number(req.params.noteId);
+    if (!Number.isFinite(noteId) || noteId <= 0) {
+      res.status(400).json({ error: 'Invalid journal note ID.' });
+      return;
+    }
+    const result = deletePlayerMysteryJournalNote({
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+      noteId,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Unable to delete journal note.' });
+      return;
+    }
+    const session = buildCustomerMysterySessionResponse({
+      productRow: ctx.prod,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ ok: true, session });
+  });
+
   // -------------------- Stitch My Dress (Tailor Design) Mystery Endpoints --------------------
 
   const resolveTailorMysteryRequest = (req: AuthenticatedRequest) => {
@@ -1565,6 +1628,67 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       userId: req.user?.id ?? null,
     });
     res.json({ reset: true, session });
+  });
+
+  app.post('/api/tailor-designs/:id/mystery/:slotIndex/journal', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveTailorMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Tailor design not found.' });
+      return;
+    }
+    const slotIndex = Number(req.params.slotIndex);
+    if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
+      res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const body = (req.body || {}) as { title?: string; content?: string };
+    const result = addPlayerMysteryJournalNote({
+      sessionKey: ctx.sessionKey,
+      targetType: 'tailor_design',
+      targetId: ctx.designId,
+      slotIndex,
+      userId: req.user?.id ?? null,
+      title: body.title,
+      content: String(body.content || ''),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Unable to save journal note.' });
+      return;
+    }
+    const session = buildTailorDesignMysterySessionResponse({
+      designRow: ctx.designRow,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ ok: true, entry: result.entry, session });
+  });
+
+  app.delete('/api/tailor-designs/:id/mystery/:slotIndex/journal/:noteId', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveTailorMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Tailor design not found.' });
+      return;
+    }
+    const noteId = Number(req.params.noteId);
+    if (!Number.isFinite(noteId) || noteId <= 0) {
+      res.status(400).json({ error: 'Invalid journal note ID.' });
+      return;
+    }
+    const result = deletePlayerMysteryJournalNote({
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+      noteId,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Unable to delete journal note.' });
+      return;
+    }
+    const session = buildTailorDesignMysterySessionResponse({
+      designRow: ctx.designRow,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ ok: true, session });
   });
 
 

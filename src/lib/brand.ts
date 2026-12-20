@@ -2,7 +2,7 @@ import type { BrandIdentityConfig, BrandLogoVariant } from '../shared/types';
 
 export const DEFAULT_BRAND_IDENTITY: BrandIdentityConfig = {
   brandName: 'ZENZE',
-  tagline: 'Your Vision, Our Creation.',
+  tagline: 'STYLE WITHOUT LIMITS.',
   subTagline: 'Crafted Couture & Modern Ready-to-Wear',
   logoVersion: 'zenze-v1-monochrome',
   primaryLogoLight: '/brand/zenze-primary-black.svg',

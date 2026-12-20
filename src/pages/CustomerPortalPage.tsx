@@ -126,8 +126,8 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Welcome</span>
           </button>
-          <span className="text-[10px] font-semibold uppercase tracking-[0.26em] text-[#9A958C]">
-            YOUR STYLE. YOUR IDENTITY.
+          <span className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#C9C2B6]">
+            STYLE WITHOUT LIMITS.
           </span>
         </header>
 
@@ -147,7 +147,7 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
         </motion.div>
 
         <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 border-t border-[#FAF9F7]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8E8980]">
-          <span>ZENZE · Fashion Shopping Platform</span>
+          <span>ZENZE · STYLE WITHOUT LIMITS.</span>
           <span>Secure Customer Access</span>
         </footer>
       </div>

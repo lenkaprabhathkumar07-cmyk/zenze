@@ -10,6 +10,8 @@ export interface BrandLogoProps {
   imgClassName?: string;
   overrideConfig?: Partial<BrandIdentityConfig>;
   showTagline?: boolean;
+  align?: 'start' | 'center';
+  taglineClassName?: string;
   alt?: string;
 }
 
@@ -103,6 +105,8 @@ export function BrandLogo({
   imgClassName = 'h-10',
   overrideConfig,
   showTagline = false,
+  align = 'start',
+  taglineClassName = '',
   alt,
 }: BrandLogoProps) {
   const { brandIdentity, theme } = useStore();
@@ -116,11 +120,16 @@ export function BrandLogo({
   const resolvedSurface: 'light' | 'dark' =
     tone === 'dark' ? 'dark' : tone === 'light' ? 'light' : theme === 'dark' ? 'dark' : 'light';
 
+  const alignClass = align === 'center' ? 'items-center text-center' : 'items-start text-left';
+  const taglineToneClass =
+    resolvedSurface === 'dark' ? 'text-[#C9C2B6]' : 'text-[#6B6862]';
+  const resolvedTagline = merged.tagline || DEFAULT_BRAND_IDENTITY.tagline;
+
   if (variant === 'auto') {
     const desktopSrc = resolveBrandLogoSrc(merged, 'secondary', resolvedSurface);
     const mobileSrc = resolveBrandLogoSrc(merged, 'simplified', resolvedSurface);
     return (
-      <span className={`inline-flex flex-col items-start justify-center ${className}`}>
+      <span className={`inline-flex flex-col justify-center ${alignClass} ${className}`}>
         <span className="hidden md:inline-flex items-center">
           <SingleLogoImg
             src={desktopSrc}
@@ -141,9 +150,13 @@ export function BrandLogo({
             className={imgClassName}
           />
         </span>
-        {showTagline && merged.tagline && (
-          <span className="mt-1 text-[10px] tracking-[0.22em] uppercase text-[#6B6862] dark:text-[#9E9B95]">
-            {merged.tagline}
+        {showTagline && resolvedTagline && (
+          <span
+            className={`mt-1 font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
+              taglineClassName || 'text-[9px] sm:text-[10px] tracking-[0.22em]'
+            }`}
+          >
+            {resolvedTagline}
           </span>
         )}
       </span>
@@ -152,7 +165,7 @@ export function BrandLogo({
 
   const src = resolveBrandLogoSrc(merged, variant, resolvedSurface);
   return (
-    <span className={`inline-flex flex-col items-start justify-center ${className}`}>
+    <span className={`inline-flex flex-col justify-center ${alignClass} ${className}`}>
       <SingleLogoImg
         src={src}
         variant={variant}
@@ -161,9 +174,13 @@ export function BrandLogo({
         alt={alt}
         className={imgClassName}
       />
-      {showTagline && merged.tagline && (
-        <span className="mt-1 text-[10px] tracking-[0.22em] uppercase text-[#6B6862] dark:text-[#9E9B95]">
-          {merged.tagline}
+      {showTagline && resolvedTagline && (
+        <span
+          className={`mt-1.5 font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
+            taglineClassName || 'text-[9px] sm:text-[10px] tracking-[0.24em]'
+          }`}
+        >
+          {resolvedTagline}
         </span>
       )}
     </span>

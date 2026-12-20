@@ -221,11 +221,14 @@ export function CustomerAuthForm({
     <div className="space-y-6">
       {/* Brand Header */}
       <div className={variant === 'page' ? 'text-center space-y-2' : 'space-y-1.5'}>
-        <div className={variant === 'page' ? 'flex flex-col items-center gap-2 pb-1' : 'mb-3'}>
-          <BrandLogo variant="secondary" imgClassName="h-7 sm:h-8" />
-          <p className="text-[10px] font-semibold uppercase tracking-[0.26em] text-[#6B6862] dark:text-[#9A958C]">
-            YOUR STYLE. YOUR IDENTITY.
-          </p>
+        <div className={variant === 'page' ? 'flex flex-col items-center pb-1' : 'mb-3'}>
+          <BrandLogo
+            variant="secondary"
+            imgClassName="h-7 sm:h-8"
+            showTagline
+            align={variant === 'page' ? 'center' : 'start'}
+            taglineClassName="mt-1.5 text-[9px] sm:text-[10px] font-semibold tracking-[0.24em]"
+          />
         </div>
         <div className="pt-1 space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141413] dark:text-[#FAF9F7]">

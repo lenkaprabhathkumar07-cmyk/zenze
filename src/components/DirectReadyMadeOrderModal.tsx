@@ -1,0 +1,397 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, ShoppingBag, Truck, X } from 'lucide-react';
+import { SmartImage } from './SmartImage';
+import { useStore } from '../context/StoreContext';
+import { apiRequest } from '../lib/api';
+import { formatINR } from '../lib/format';
+import type { Product } from '../shared/types';
+
+export function DirectReadyMadeOrderModal({
+  product,
+  initialVariantId,
+  initialSize,
+  onClose,
+}: {
+  product: Product;
+  initialVariantId?: number | null;
+  initialSize?: string;
+  onClose: () => void;
+}) {
+  const { customerUser, customerToken, refreshStorefront, showToast } = useStore();
+
+  const enabledVariants = useMemo(
+    () => product.variants.filter((v) => v.isEnabled && !v.isOutOfStock),
+    [product.variants]
+  );
+
+  const [selectedVariantId, setSelectedVariantId] = useState<number>(() => {
+    if (initialVariantId && enabledVariants.some((v) => v.id === initialVariantId)) {
+      return initialVariantId;
+    }
+    return enabledVariants[0]?.id || product.variants[0]?.id || 0;
+  });
+
+  const activeVariant = useMemo(
+    () =>
+      enabledVariants.find((v) => v.id === selectedVariantId) ||
+      enabledVariants[0] ||
+      product.variants[0] ||
+      null,
+    [enabledVariants, product.variants, selectedVariantId]
+  );
+
+  const availableSizes = useMemo(() => {
+    if (!activeVariant) return [];
+    return activeVariant.inventory.filter((inv) => inv.stockQty > 0);
+  }, [activeVariant]);
+
+  const [sizeCode, setSizeCode] = useState<string>(() => {
+    if (initialSize && availableSizes.some((s) => s.sizeCode === initialSize)) {
+      return initialSize;
+    }
+    return availableSizes[0]?.sizeCode || '';
+  });
+
+  useEffect(() => {
+    if (!availableSizes.some((s) => s.sizeCode === sizeCode)) {
+      setSizeCode(availableSizes[0]?.sizeCode || '');
+    }
+  }, [availableSizes, sizeCode]);
+
+  const maxStockForSize = useMemo(() => {
+    const match = availableSizes.find((s) => s.sizeCode === sizeCode);
+    return Math.max(1, Math.min(10, Number(match?.stockQty || 1)));
+  }, [availableSizes, sizeCode]);
+
+  const [quantity, setQuantity] = useState<number>(1);
+  useEffect(() => {
+    if (quantity > maxStockForSize) {
+      setQuantity(maxStockForSize);
+    }
+  }, [maxStockForSize, quantity]);
+
+  const [fullName, setFullName] = useState(customerUser?.name || '');
+  const [phone, setPhone] = useState(customerUser?.phone || '');
+  const [email, setEmail] = useState(customerUser?.email || '');
+  const [fullDeliveryAddress, setFullDeliveryAddress] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<{
+    orderNumber: string;
+    totalAmount: number;
+    message: string;
+  } | null>(null);
+
+  const previewImg =
+    activeVariant?.images?.[0] ||
+    product.primaryImages?.[0] ||
+    '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg';
+
+  const unitPrice = Math.max(
+    0,
+    Math.round(Number(product.priceBreakdown.unitTotal || 0) + Number(activeVariant?.priceAdjustment || 0))
+  );
+  const totalAmount = unitPrice * quantity;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const cleanName = fullName.trim();
+    const cleanPhone = phone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanEmail = email.trim();
+    const cleanAddress = fullDeliveryAddress.trim();
+
+    if (cleanName.length < 2) {
+      setErrorMsg('Please enter your Full Name.');
+      return;
+    }
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      setErrorMsg('Please enter a valid 10–15 digit Phone Number.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setErrorMsg('Please enter a valid Email Address.');
+      return;
+    }
+    if (cleanAddress.length < 6) {
+      setErrorMsg('Please enter your Full Delivery Address.');
+      return;
+    }
+    if (!sizeCode) {
+      setErrorMsg('Please select an Available Dress Size.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{
+        orderNumber: string;
+        totalAmount: number;
+        message: string;
+      }>('/api/orders/ready-made-direct', {
+        method: 'POST',
+        token: customerToken,
+        body: {
+          productId: product.id,
+          variantId: activeVariant?.id || undefined,
+          sizeCode,
+          quantity,
+          fullName: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          fullDeliveryAddress: cleanAddress,
+        },
+      });
+      setConfirmedOrder({
+        orderNumber: res.orderNumber,
+        totalAmount: res.totalAmount,
+        message:
+          res.message ||
+          'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
+      });
+      showToast('Order received successfully.');
+      await refreshStorefront();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to place your order. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Order ${product.name}`}
+    >
+      <div className="w-full max-w-lg rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE] shadow-2xl overflow-hidden my-auto">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
+          <div className="flex items-center gap-2">
+            <ShoppingBag className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+            <h2 className="font-display text-lg font-semibold">
+              {confirmedOrder ? 'Order Confirmation' : 'Order Ready-Made Dress'}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close order modal"
+            className="p-1.5 rounded-lg hover:bg-[#EFECE6] dark:hover:bg-[#23232A] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {confirmedOrder ? (
+          <div className="p-6 space-y-5 text-center">
+            <div className="w-12 h-12 mx-auto rounded-full bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#15803D] dark:text-[#86EFAC] flex items-center justify-center">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div className="space-y-2">
+              <p className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.
+              </p>
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                Order Reference: <span className="font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE]">{confirmedOrder.orderNumber}</span> · Cash on Delivery ({formatINR(confirmedOrder.totalAmount)})
+              </p>
+            </div>
+            <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-left flex items-center gap-3">
+              <SmartImage
+                src={previewImg}
+                alt={product.name}
+                className="w-14 h-18 rounded-lg object-cover shrink-0 border border-[#E8E4DC] dark:border-[#27272C]"
+              />
+              <div className="min-w-0 text-xs space-y-0.5">
+                <div className="font-semibold truncate">{product.name}</div>
+                <div className="text-[#6B6862] dark:text-[#A39F97]">
+                  Size: {sizeCode} · Qty: {quantity} · Colour: {activeVariant?.colorName || 'Standard'}
+                </div>
+                <div className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                  Pay on Delivery: {formatINR(confirmedOrder.totalAmount)}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-2.5 rounded-lg bg-[#141413] dark:bg-[#F5F3EE] text-white dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
+            <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+              <SmartImage
+                src={previewImg}
+                alt={product.name}
+                className="w-16 h-20 rounded-lg object-cover shrink-0 border border-[#E8E4DC] dark:border-[#27272C]"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
+                  {product.categoryName || 'Ready-Made Dress'}
+                </div>
+                <div className="font-display text-base font-semibold leading-tight line-clamp-1">
+                  {product.name}
+                </div>
+                <div className="flex items-center justify-between text-xs pt-0.5">
+                  <span className="font-mono-tabular font-semibold">{formatINR(unitPrice)}</span>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                    <Truck className="w-3 h-3" />
+                    Cash on Delivery (COD)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {enabledVariants.length > 1 && (
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Colour Option</label>
+                <div className="flex flex-wrap gap-2">
+                  {enabledVariants.map((v) => {
+                    const active = v.id === activeVariant?.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVariantId(v.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                          active
+                            ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 font-semibold text-[#8C1D2F] dark:text-[#E06D7E]'
+                            : 'border-[#E8E4DC] dark:border-[#27272C]'
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/15"
+                          style={{ backgroundColor: v.colorHex }}
+                        />
+                        <span>{v.colorName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Phone Number *</label>
+                <input
+                  type="tel"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="10-digit mobile number"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Email *</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Full Delivery Address *</label>
+              <textarea
+                rows={2}
+                required
+                value={fullDeliveryAddress}
+                onChange={(e) => setFullDeliveryAddress(e.target.value)}
+                placeholder="House/Flat No., Street, Landmark, City, State & Pincode"
+                className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium mb-1">Available Dress Size *</label>
+                {availableSizes.length === 0 ? (
+                  <p className="text-xs text-[#991B1B] dark:text-[#FCA5A5]">Out of stock for all sizes.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableSizes.map((s) => {
+                      const selected = s.sizeCode === sizeCode;
+                      return (
+                        <button
+                          key={s.sizeCode}
+                          type="button"
+                          onClick={() => setSizeCode(s.sizeCode)}
+                          className={`min-w-[42px] px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413] dark:border-[#F5F3EE]'
+                              : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]'
+                          }`}
+                        >
+                          {s.sizeCode}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Quantity *</label>
+                <select
+                  value={quantity}
+                  onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                >
+                  {Array.from({ length: maxStockForSize }, (_, idx) => idx + 1).map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3">
+              <div className="text-xs">
+                <span className="text-[#6B6862] dark:text-[#A39F97] block">COD Payable on Delivery</span>
+                <span className="font-mono-tabular font-semibold text-base">{formatINR(totalAmount)}</span>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting || availableSizes.length === 0}
+                className="px-5 py-2.5 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? 'Submitting Order...' : 'Place COD Order'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

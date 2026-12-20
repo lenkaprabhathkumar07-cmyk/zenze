@@ -21,9 +21,14 @@ export function IntroLandingPage() {
       <header className="w-full max-w-7xl mx-auto px-5 sm:px-8 py-5 sm:py-6 flex items-center justify-between gap-4 border-b border-[#FAF9F7]/10">
         <div className="inline-flex items-center gap-3 whitespace-nowrap shrink-0">
           <BrandLogo variant="submark" tone="dark" imgClassName="h-8 sm:h-9 w-auto" alt={`${brandName} Logo`} />
-          <span className="font-display text-xl sm:text-2xl font-semibold tracking-[0.26em] text-[#FAF9F7]">
-            {brandName}
-          </span>
+          <div className="flex flex-col leading-none">
+            <span className="font-display text-xl sm:text-2xl font-semibold tracking-[0.26em] text-[#FAF9F7]">
+              {brandName}
+            </span>
+            <span className="mt-1 text-[7.5px] sm:text-[8.5px] font-medium uppercase tracking-[0.2em] text-[#C9C2B6]">
+              STYLE WITHOUT LIMITS.
+            </span>
+          </div>
         </div>
 
         <button
@@ -49,11 +54,11 @@ export function IntroLandingPage() {
             className="lg:col-span-7 flex flex-col justify-center space-y-6 sm:space-y-8 py-2"
           >
             <div className="flex items-center gap-4 sm:gap-5">
-              <div className="p-3.5 sm:p-4 rounded-xl bg-[#16161A] border border-[#27272C] shrink-0">
+              <div className="w-[68px] h-[68px] sm:w-[88px] sm:h-[88px] flex items-center justify-center rounded-xl bg-[#16161A] border border-[#27272C] shrink-0">
                 <BrandLogo
                   variant="submark"
                   tone="dark"
-                  imgClassName="w-12 sm:w-16 h-auto"
+                  imgClassName="w-10 h-10 sm:w-14 sm:h-14"
                   alt={`${brandName} Emblem`}
                 />
               </div>
@@ -61,8 +66,8 @@ export function IntroLandingPage() {
                 <h1 className="font-display text-[clamp(2.5rem,6vw,4.5rem)] font-semibold tracking-[0.22em] leading-none text-[#FFFFFF]">
                   {brandName}
                 </h1>
-                <p className="mt-2 text-xs sm:text-sm font-semibold tracking-[0.26em] uppercase text-[#C9C2B6]">
-                  YOUR STYLE. YOUR IDENTITY.
+                <p className="mt-2.5 text-xs sm:text-sm font-semibold tracking-[0.28em] uppercase text-[#C9C2B6]">
+                  STYLE WITHOUT LIMITS.
                 </p>
               </div>
             </div>
@@ -145,7 +150,7 @@ export function IntroLandingPage() {
       {/* Quiet Footer */}
       <footer className="w-full max-w-7xl mx-auto px-5 sm:px-8 py-4 border-t border-[#FAF9F7]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8E8980]">
         <span>{brandName} · Fashion Shopping Platform</span>
-        <span>YOUR STYLE. YOUR IDENTITY.</span>
+        <span className="uppercase tracking-[0.2em] text-[#C9C2B6]">STYLE WITHOUT LIMITS.</span>
       </footer>
     </div>
   );

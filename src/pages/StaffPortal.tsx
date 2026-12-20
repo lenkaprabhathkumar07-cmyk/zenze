@@ -284,7 +284,7 @@ export function StaffPortal() {
       <div className="min-h-dvh py-6 flex items-center justify-center bg-[#FAF9F7] dark:bg-[#0E0E10] px-4">
         <div className="w-full max-w-md p-5 sm:p-8 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-6">
           <div className="space-y-3">
-            <BrandLogo variant="simplified" imgClassName="h-8" />
+            <BrandLogo variant="simplified" imgClassName="h-8" showTagline taglineClassName="mt-1 text-[8.5px] font-semibold tracking-[0.2em]" />
             <div className="space-y-1">
               <div className="inline-flex items-center gap-2 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
                 <ShieldCheck className="w-4 h-4" />

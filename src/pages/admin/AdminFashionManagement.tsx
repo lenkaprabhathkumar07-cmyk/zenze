@@ -106,6 +106,7 @@ export function AdminFashionManagement({
     >
   >({});
   const [savingCustomId, setSavingCustomId] = useState<number | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // Service 3 Tailor Designs & Bookings state
   const [tailorDesigns, setTailorDesigns] = useState<TailorDesignRecord[]>([]);
@@ -1189,31 +1190,58 @@ export function AdminFashionManagement({
                     estimatedDeliveryDays: req.estimatedDeliveryDays || 10,
                     adminNotes: req.adminNotes || '',
                   };
+                  const hexMatch = /#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})/.exec(req.colorPreference || '');
+                  const extractedHex = hexMatch ? hexMatch[0] : null;
+                  const measUnit = req.measurements.unit || 'in';
+                  const measEntries = Object.entries(req.measurements).filter(([k]) => k !== 'unit');
+                  const changesText = req.specialInstructions || req.description || '';
+
                   return (
                     <div
                       key={req.id}
                       className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div>
+                        <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-mono-tabular font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                               {req.requestNumber}
                             </span>
                             <span>·</span>
-                            <span className="font-semibold">{req.dressType}</span>
+                            <span className="font-semibold">{req.dressType || 'Your Design, We Stitch'}</span>
                             <span>·</span>
                             <span className="text-[#6B6862]">Submitted {formatDate(req.createdAt)}</span>
                           </div>
-                          <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] mt-1">
-                            Customer: {req.customerName} ({req.customerEmail}
-                            {req.customerPhone ? ` · ${req.customerPhone}` : ''})
+                          <p className="text-xs text-[#141413] dark:text-[#F5F3EE] font-medium">
+                            Customer: {req.customerName} · {req.customerPhone || 'No phone'} · {req.customerEmail}
                           </p>
-                          <p className="text-xs text-[#6B6862] mt-1">
-                            Fabric: {req.fabricPreference || 'Not specified'} · Colour:{' '}
-                            {req.colorPreference || 'Not specified'} · Base Estimate:{' '}
-                            <span className="font-mono-tabular">{formatINR(req.estimatedBasePrice)}</span>
-                          </p>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#6B6862] dark:text-[#A39F97]">
+                            <span>
+                              Cloth Details: <strong className="text-[#141413] dark:text-[#F5F3EE]">{req.fabricPreference || 'Not specified'}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>Colour:</span>
+                              {extractedHex && (
+                                <span
+                                  className="inline-block w-3 h-3 rounded-full border border-black/20 shrink-0"
+                                  style={{ backgroundColor: extractedHex }}
+                                />
+                              )}
+                              <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                                {req.colorPreference || 'Not specified'}
+                              </strong>
+                            </span>
+                            <span>
+                              {req.estimatedBasePrice > 0 ? (
+                                <>
+                                  Base Estimate:{' '}
+                                  <span className="font-mono-tabular">{formatINR(req.estimatedBasePrice)}</span>
+                                </>
+                              ) : (
+                                <span>Pricing: Discuss on Customer Care Call</span>
+                              )}
+                            </span>
+                          </div>
                         </div>
 
                         <span className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-[#F3EFE6] dark:bg-[#232329]">
@@ -1222,45 +1250,54 @@ export function AdminFashionManagement({
                       </div>
 
                       {req.referenceImages.length > 0 && (
-                        <div className="flex flex-wrap gap-3">
-                          {req.referenceImages.map((imgUrl, i) => (
-                            <div
-                              key={i}
-                              className="w-20 h-24 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7]"
-                            >
-                              <SmartImage
-                                src={imgUrl}
-                                alt={`${req.requestNumber} reference ${i + 1}`}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                          ))}
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-[#57544F] dark:text-[#B5B0A8]">
+                            Reference Photos ({req.referenceImages.length})
+                          </div>
+                          <div className="flex flex-wrap gap-3">
+                            {req.referenceImages.map((imgUrl, i) => (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => setLightboxImage(imgUrl)}
+                                title="View full reference photo"
+                                className="w-20 h-24 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] hover:border-[#8C1D2F] transition-colors cursor-pointer"
+                              >
+                                <SmartImage
+                                  src={imgUrl}
+                                  alt={`${req.requestNumber} reference ${i + 1}`}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      )}
-
-                      {req.description && (
-                        <p className="text-xs text-[#4A4742] dark:text-[#C8C3BA] bg-[#FAF9F7] dark:bg-[#0E0E10] p-3 rounded-lg">
-                          {req.description}
-                        </p>
                       )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         <div className="p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C]">
-                          <p className="font-semibold mb-1">Measurements</p>
-                          {Object.keys(req.measurements).length === 0 ? (
-                            <p className="text-[#6B6862]">Standard / Pending measurement call</p>
+                          <p className="font-semibold mb-1">
+                            Measurements ({measUnit})
+                          </p>
+                          {measEntries.length === 0 ? (
+                            <p className="text-[#6B6862]">Pending measurement confirmation on call</p>
                           ) : (
-                            <p className="text-[#57544F] dark:text-[#B5B0A8]">
-                              {Object.entries(req.measurements)
-                                .map(([k, v]) => `${k}: ${v}`)
-                                .join(' · ')}
-                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {measEntries.map(([k, v]) => (
+                                <span
+                                  key={k}
+                                  className="px-2 py-0.5 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-[#141413] dark:text-[#F5F3EE]"
+                                >
+                                  {k}: <strong>{v} {measUnit}</strong>
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
                         <div className="p-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C]">
-                          <p className="font-semibold mb-1">Special Instructions</p>
+                          <p className="font-semibold mb-1">Any Changes / Requirements</p>
                           <p className="text-[#57544F] dark:text-[#B5B0A8]">
-                            {req.specialInstructions || 'None provided'}
+                            {changesText || 'None provided'}
                           </p>
                         </div>
                       </div>
@@ -1903,6 +1940,33 @@ export function AdminFashionManagement({
             </div>
           )}
         </>
+      )}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-2xl max-h-[90dvh] rounded-2xl overflow-hidden bg-[#141413] border border-white/15 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              aria-label="Close reference photo preview"
+              className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/70 text-white hover:bg-[#8C1D2F] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <SmartImage
+              src={lightboxImage}
+              alt="Customer reference photo full view"
+              className="max-h-[85dvh] w-auto object-contain"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

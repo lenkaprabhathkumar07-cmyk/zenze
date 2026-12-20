@@ -201,9 +201,10 @@ export function generateMysteryLevel(
   const walls: Mystery3DWallSpec[] = [
     // Main Room South Wall (behind spawn)
     { id: 'w_main_s', x: 0, y: 0, z: 6, w: 12.4, h: H, d: 0.35 },
-    // Main Room North / Vault South dividing wall with 2.4m central doorway at x in [-1.2, 1.2]
+    // Main Room North / Vault South dividing wall with 2.4m central doorway at x in [-1.2, 1.2] + upper textured lintel
     { id: 'w_div_n_l', x: -3.6, y: 0, z: -6, w: 4.8, h: H, d: 0.35 },
     { id: 'w_div_n_r', x: 3.6, y: 0, z: -6, w: 4.8, h: H, d: 0.35 },
+    { id: 'w_div_n_header', x: 0, y: 2.72, z: -6, w: 2.44, h: H - 2.72, d: 0.35 },
     // Vault Room outer perimeter
     { id: 'w_vault_n', x: 0, y: 0, z: -16, w: 10.4, h: H, d: 0.35 },
     { id: 'w_vault_w', x: -5, y: 0, z: -11, w: 0.35, h: H, d: 10.2 },
@@ -266,14 +267,93 @@ export function generateMysteryLevel(
     id: deskKeyId,
     label: game.artifactMotif,
     itemType: 'brass_key',
+    category: 'key',
     x: -4.2,
-    y: 0.92,
-    z: -3.2,
+    y: 0.785,
+    z: -2.84,
     colorHex: game.palette.accentHex,
     parentContainerId: 'cont_desk',
     collected: false,
-    loreNote: `Recovers access inside ${game.title}.`,
+    loreNote: `Primary brass key discovered inside the Investigator Desk. May fit locked compartments or the Vault Entrance.`,
   });
+
+  // Grounded Investigator Objects: Unpowered Flashlight (on Desk top), Lithium Cell (South-East side),
+  // Two Puzzle Seal Halves (Hall Floor + Cupboard), and Brass Pry Tool
+  items.push(
+    {
+      id: 'tool_flashlight',
+      label: 'Investigator Brass Flashlight',
+      itemType: 'flashlight',
+      category: 'tool',
+      x: -3.65,
+      y: 0.91,
+      z: -3.48,
+      colorHex: '#D4AF37',
+      parentContainerId: null,
+      collected: false,
+      loreNote: 'Heavy brass housing. Empty battery chamber — combine with a Power Battery Cell inside your Bag to activate [F].',
+      combinableWith: ['part_battery'],
+      combinesIntoLabel: 'Powered Tactical Flashlight',
+    },
+    {
+      id: 'part_battery',
+      label: 'High-Capacity Power Cell',
+      itemType: 'battery',
+      category: 'power',
+      x: 4.5,
+      y: 0.05,
+      z: 4.2,
+      colorHex: '#38BDF8',
+      parentContainerId: null,
+      collected: false,
+      loreNote: 'Fresh 6V cell. Install inside the Investigator Flashlight to illuminate dark alcoves.',
+      combinableWith: ['tool_flashlight'],
+      combinesIntoLabel: 'Powered Tactical Flashlight',
+    },
+    {
+      id: 'piece_crest_a',
+      label: 'Fractured Sanctum Crest (Left)',
+      itemType: 'puzzle_half_a',
+      category: 'puzzle',
+      x: -4.75,
+      y: 0.04,
+      z: -0.35,
+      colorHex: '#E5B869',
+      parentContainerId: null,
+      collected: false,
+      loreNote: 'Left half of an inscribed bronze medallion. Combine with its matching Right half in your Bag.',
+      combinableWith: ['piece_crest_b'],
+      combinesIntoLabel: 'Restored Sanctum Medallion',
+    },
+    {
+      id: 'piece_crest_b',
+      label: 'Fractured Sanctum Crest (Right)',
+      itemType: 'puzzle_half_b',
+      category: 'puzzle',
+      x: 4.38,
+      y: 1.04,
+      z: -3.56,
+      colorHex: '#E5B869',
+      parentContainerId: 'cont_cupboard',
+      collected: false,
+      loreNote: 'Right half of the inscribed bronze medallion. Fits cleanly with the Left half inside your Bag.',
+      combinableWith: ['piece_crest_a'],
+      combinesIntoLabel: 'Restored Sanctum Medallion',
+    },
+    {
+      id: 'tool_prybar',
+      label: 'Brass Lockpick & Pry Bar',
+      itemType: 'tool_prybar',
+      category: 'tool',
+      x: 4.85,
+      y: 0.04,
+      z: 1.35,
+      colorHex: '#94A3B8',
+      parentContainerId: null,
+      collected: false,
+      loreNote: 'Tempered steel pry tool. Useful for unjamming stuck wooden supply clasps.',
+    }
+  );
 
   // Desk in North-West corner of Main Hall
   containers.push({
@@ -297,13 +377,14 @@ export function generateMysteryLevel(
     id: cupKeyId,
     label: levelNumber >= 11 ? 'Vault Wing Passkey' : 'Sanctum Gate Key',
     itemType: levelNumber >= 21 ? 'emerald_key' : 'silver_key',
-    x: 4.1,
-    y: 1.05,
-    z: -3.5,
+    category: 'key',
+    x: 3.84,
+    y: 1.04,
+    z: -3.56,
     colorHex: '#38BDF8',
     parentContainerId: 'cont_cupboard',
     collected: false,
-    loreNote: 'Unlocks the Inner Sanctum Vault Door.',
+    loreNote: 'Precision-cut security passkey recovered from the Oak Cupboard.',
   });
 
   containers.push({
@@ -317,7 +398,7 @@ export function generateMysteryLevel(
     opened: false,
     lockedByItemId: levelNumber === 1 ? null : deskKeyId,
     lockedByItemLabel: levelNumber === 1 ? null : game.artifactMotif,
-    insideItemIds: [cupKeyId],
+    insideItemIds: [cupKeyId, 'piece_crest_b'],
     insideDocIds: levelNumber >= 2 ? [doc2Id] : [],
   });
 
@@ -333,6 +414,7 @@ export function generateMysteryLevel(
     height: 2.8,
     lockedByItemId: levelNumber === 1 ? deskKeyId : cupKeyId,
     lockedByItemLabel: levelNumber === 1 ? game.artifactMotif : levelNumber >= 11 ? 'Vault Wing Passkey' : 'Sanctum Gate Key',
+    isLocked: true,
     isOpen: false,
   });
 
@@ -778,8 +860,382 @@ export function generateMysteryLevel(
     hint1 = 'Collect the Desk Key and inspect BOTH the Security Gate Entry Log (Desk) and Surveillance Photo (Cupboard).';
     hint2 = `The Evidence Photo isolates Badge ${culprit.badge}. Question the 3D figures to match that exact badge.`;
     hint3 = `The true culprit behind the heist is ${culprit.name} (${culprit.role} · Badge ${culprit.badge}).`;
+  } else if (game.mechanic === 'grid_puzzle') {
+    // 3D Wall Switch & Valve Calibration Matrix: toggle exact 3 required circuit levers while leaving decoy switch OFF
+    const matrixNodes = [
+      { id: 'sw_node_alpha', code: 'ALPHA', label: 'Alpha Conduit Lever', x: -5.75, y: 1.4, z: 2.2, rotY: Math.PI / 2 },
+      { id: 'sw_node_beta', code: 'BETA', label: 'Beta Conduit Lever', x: 5.75, y: 1.4, z: 2.2, rotY: -Math.PI / 2 },
+      { id: 'sw_node_gamma', code: 'GAMMA', label: 'Gamma Vault Valve', x: -4.75, y: 1.4, z: -11.4, rotY: Math.PI / 2 },
+      { id: 'sw_node_delta', code: 'DELTA', label: 'Delta Vault Valve', x: 4.75, y: 1.4, z: -11.4, rotY: -Math.PI / 2 },
+    ];
+    const decoyIdx = rngInt(rng, 0, matrixNodes.length - 1);
+    const activeNodes = matrixNodes.filter((_, i) => i !== decoyIdx);
+    const decoyNode = matrixNodes[decoyIdx];
+
+    matrixNodes.forEach((mn, idx) => {
+      switches.push({
+        id: mn.id,
+        label: mn.label,
+        switchType: idx >= 2 || game.biome === 'submarine' ? 'valve' : 'lever',
+        x: mn.x,
+        y: mn.y,
+        z: mn.z,
+        rotY: mn.rotY,
+        colorHex: game.palette.accentHex,
+        toggled: false,
+      });
+    });
+
+    solutionAnswer = activeNodes.map((n) => n.id.toUpperCase()).sort().join(',');
+    mechanismMode = 'switch_pattern';
+    mechanismPrompt = `Flip ONLY the 3 active conduit levers/valves specified in the wiring schematics, leaving the shorted bypass switch OFF, then calibrate the Vault Plinth.`;
+
+    documents.push(
+      {
+        id: doc1Id,
+        title: 'Main Hall Wiring Diagram',
+        docType: 'blueprint',
+        x: -4.2,
+        y: 0.9,
+        z: -3.2,
+        rotY: 0,
+        parentContainerId: 'cont_desk',
+        headline: 'CIRCUIT SCHEMATIC — HALL RELAYS',
+        bodyLines: [
+          `Active Relays: ${activeNodes.slice(0, 2).map((n) => n.code).join(' & ')}`,
+          `Bypass Warning: Check Cupboard Plate for shorted line.`,
+        ],
+        inspected: false,
+      },
+      {
+        id: doc2Id,
+        title: 'Vault Relay Inspection Sheet',
+        docType: 'ledger',
+        x: 4.1,
+        y: 1.0,
+        z: -3.5,
+        rotY: 0,
+        parentContainerId: 'cont_cupboard',
+        headline: `SHORTED LINE: ${decoyNode.code}`,
+        bodyLines: [
+          `DO NOT ENGAGE ${decoyNode.code} (Overload risk).`,
+          `ENGAGE EXACTLY: ${activeNodes.map((n) => n.code).join(' + ')}`,
+        ],
+        inspected: false,
+      }
+    );
+
+    if (hasWestWing) {
+      documents.push({
+        id: doc3Id,
+        title: 'Conduit Load Audit',
+        docType: 'photo',
+        x: -10.8,
+        y: 0.9,
+        z: -4.2,
+        rotY: 0,
+        parentContainerId: 'cont_safe',
+        headline: `CONFIRMED SAFE: ${activeNodes[2].code}`,
+        bodyLines: [
+          `3-Relay Circuit Verified: ${activeNodes.map((n) => n.code).join(', ')}.`,
+          `Keep ${decoyNode.code} in OFF position.`,
+        ],
+        inspected: false,
+      });
+    }
+
+    npcs.push({
+      id: 'npc_1',
+      name: npcAName,
+      role: 'Chief Engineer',
+      x: 2.9,
+      y: 0,
+      z: 2.0,
+      rotY: -0.7,
+      coatColor: '#1E293B',
+      accentColor: game.palette.accentHex,
+      hatStyle: 'fedora',
+      dialogueLines: [
+        `Four conduit levers line our walls — two here in the Main Hall and two inside the North Vault.`,
+        `Read both ledgers carefully so you keep ${decoyNode.code} turned OFF!`,
+      ],
+      suspiciousNote: 'Monitors the 3-relay conduit load.',
+      talked: false,
+    });
+
+    hint1 = `Open the Desk Drawer and Cupboard to identify which single lever/valve is shorted (${decoyNode.code}).`;
+    hint2 = `Walk to the walls in Main Hall and North Vault and toggle ${activeNodes.map((n) => n.code).join(', ')} ON.`;
+    hint3 = `Required ON switches: ${activeNodes.map((n) => n.label).join(' + ')} (leave ${decoyNode.label} OFF).`;
+  } else if (game.mechanic === 'sequence_vault') {
+    // Progression Cadence Vault: two 2-digit missing sequence terms decoded from clock/gear logs
+    const startA = rngInt(rng, 11, 28);
+    const stepA = rngInt(rng, 7, 14);
+    const missingA = startA + stepA * 2; // 2-digit term #3
+    const endA = startA + stepA * 3;
+    const baseB = rngInt(rng, 10, 22);
+    const stepB = rngInt(rng, 8, 16);
+    const missingB = baseB + stepB * 2; // 2-digit term #3
+    const extraDigit = rngInt(rng, 2, 9);
+
+    dialCount = levelNumber >= 21 ? 5 : 4;
+    solutionAnswer =
+      dialCount === 5
+        ? `${String(missingA).padStart(2, '0')}${String(missingB).padStart(2, '0')}${extraDigit}`
+        : `${String(missingA).padStart(2, '0')}${String(missingB).padStart(2, '0')}`;
+    mechanismMode = 'code_digits';
+    mechanismPrompt = `Restore the missing numeric terms in the two Horological Cadence Sequences to align the ${dialCount}-digit Vault Tumblers.`;
+
+    documents.push(
+      {
+        id: doc1Id,
+        title: 'Primary Pendulum Cadence',
+        docType: 'blueprint',
+        x: -4.2,
+        y: 0.9,
+        z: -3.2,
+        rotY: 0,
+        parentContainerId: 'cont_desk',
+        headline: 'SEQUENCE I (DIGITS 1–2)',
+        bodyLines: [
+          `Series: ${startA}  →  ${startA + stepA}  →  [ ?? ]  →  ${endA}`,
+          `Constant Interval = +${stepA} per chime.`,
+          `Missing 3rd term = Digits 1–2.`,
+        ],
+        inspected: false,
+      },
+      {
+        id: doc2Id,
+        title: 'Secondary Harmonic Plate',
+        docType: 'ledger',
+        x: 4.1,
+        y: 1.0,
+        z: -3.5,
+        rotY: 0,
+        parentContainerId: 'cont_cupboard',
+        headline: 'SEQUENCE II (DIGITS 3–4)',
+        bodyLines: [
+          `Series: ${baseB}  →  ${baseB + stepB}  →  [ ?? ]  →  ${baseB + stepB * 3}`,
+          `Constant Interval = +${stepB} per gear notch.`,
+          dialCount === 5 ? 'Also unlock West Safe Chest for the 5th beat digit.' : 'Enter [Term I][Term II] on the Sanctum Dial.',
+        ],
+        inspected: false,
+      }
+    );
+
+    if (hasWestWing) {
+      documents.push({
+        id: doc3Id,
+        title: 'Final Chime Seal (5th Digit)',
+        docType: 'photo',
+        x: -10.8,
+        y: 0.9,
+        z: -4.2,
+        rotY: 0,
+        parentContainerId: 'cont_safe',
+        headline: `FINAL BEAT: ${extraDigit}`,
+        bodyLines: [`5th Tumbler Digit confirmed at ${extraDigit}.`],
+        inspected: false,
+      });
+    }
+
+    npcs.push({
+      id: 'npc_1',
+      name: npcAName,
+      role: 'Horologist',
+      x: 2.9,
+      y: 0,
+      z: 2.0,
+      rotY: -0.7,
+      coatColor: '#1E293B',
+      accentColor: game.palette.accentHex,
+      hatStyle: 'fedora',
+      dialogueLines: [
+        `The vault ignores random numbers — only steady mathematical progressions open its gears.`,
+        `Check both the Desk and Oak Cupboard for the two missing third terms!`,
+      ],
+      suspiciousNote: 'Keeps time with a brass pocket chronometer.',
+      talked: false,
+    });
+
+    hint1 = `Sequence I adds +${stepA} each step starting from ${startA}. Third term is ${missingA}.`;
+    hint2 = `Sequence II adds +${stepB} each step starting from ${baseB}. Third term is ${missingB}.`;
+    hint3 = `Full ${dialCount}-digit combination is ${solutionAnswer}.`;
+  } else if (game.mechanic === 'logic_deduction') {
+    // 4-Digit Positional Logic Deduction: each room clue isolates one specific digit by logic rule
+    const primes = [2, 3, 5, 7];
+    const d1 = rngPick(primes, rng);
+    const d2 = (d1 + rngInt(rng, 1, 2)) % 10;
+    const d3 = rngInt(rng, 4, 9);
+    const d4 = (d1 + d2 + d3) % 10;
+    const d5 = rngInt(rng, 1, 9);
+    dialCount = levelNumber >= 21 ? 5 : 4;
+    solutionAnswer = dialCount === 5 ? `${d1}${d2}${d3}${d4}${d5}` : `${d1}${d2}${d3}${d4}`;
+    mechanismMode = 'code_digits';
+    mechanismPrompt = `Deduce each positional pin digit using deductive witness notes and room ledger checksums.`;
+
+    documents.push(
+      {
+        id: doc1Id,
+        title: 'Positional Logic Dossier (Pins 1–2)',
+        docType: 'ledger',
+        x: -4.2,
+        y: 0.9,
+        z: -3.2,
+        rotY: 0,
+        parentContainerId: 'cont_desk',
+        headline: 'DEDUCTIVE PIN CONSTRAINTS',
+        bodyLines: [
+          `Pin 1 = ${d1} (Verified Prime Seal).`,
+          `Pin 2 = Pin 1 + ${((d2 - d1 + 10) % 10)} (mod 10).`,
+          `Read Cupboard Ledger for Pin 3 & Checksum Rule.`,
+        ],
+        inspected: false,
+      },
+      {
+        id: doc2Id,
+        title: 'Checksum Deduction Sheet (Pins 3–4)',
+        docType: 'blueprint',
+        x: 4.1,
+        y: 1.0,
+        z: -3.5,
+        rotY: 0,
+        parentContainerId: 'cont_cupboard',
+        headline: `PIN 3 LOCKED AT ${d3}`,
+        bodyLines: [
+          `Pin 3 = ${d3}.`,
+          `Pin 4 Rule = Last digit of (Pin 1 + Pin 2 + Pin 3).`,
+          `Confirm Witness observation near the East Wall.`,
+        ],
+        inspected: false,
+      }
+    );
+
+    if (hasWestWing) {
+      documents.push({
+        id: doc3Id,
+        title: 'Final Logic Seal (5th Pin)',
+        docType: 'photo',
+        x: -10.8,
+        y: 0.9,
+        z: -4.2,
+        rotY: 0,
+        parentContainerId: 'cont_safe',
+        headline: `MASTER LOGIC PIN 5: ${d5}`,
+        bodyLines: [`Set 5th dial to ${d5}.`],
+        inspected: false,
+      });
+    }
+
+    npcs.push({
+      id: 'npc_1',
+      name: npcAName,
+      role: 'Inspector Witness',
+      x: 2.9,
+      y: 0,
+      z: 2.0,
+      rotY: -0.7,
+      coatColor: '#1E293B',
+      accentColor: game.palette.accentHex,
+      hatStyle: 'fedora',
+      dialogueLines: [
+        `Pin 1 (${d1}) plus Pin 2 (${d2}) plus Pin 3 (${d3}) equals ${d1 + d2 + d3} — take its ones digit for Pin 4!`,
+      ],
+      suspiciousNote: 'Verified arithmetic against the night watch log.',
+      talked: false,
+    });
+
+    hint1 = `Pin 1 is ${d1}, Pin 2 is ${d2}, and Pin 3 from the Cupboard is ${d3}.`;
+    hint2 = `Sum ${d1} + ${d2} + ${d3} = ${d1 + d2 + d3}, so Pin 4 is its ones digit (${d4}).`;
+    hint3 = `Full ${dialCount}-digit Sanctum PIN is ${solutionAnswer}.`;
+  } else if (game.mechanic === 'mines_deduction' || game.mechanic === 'path_pattern') {
+    // Hazard Sweep Grid & Compass Route Deduction
+    const isCompass = game.mechanic === 'path_pattern';
+    const d1 = rngInt(rng, 2, 8);
+    const d2 = rngInt(rng, 1, 9);
+    const d3 = rngInt(rng, 2, 8);
+    const d4 = rngInt(rng, 1, 9);
+    const d5 = rngInt(rng, 1, 9);
+    dialCount = levelNumber >= 21 ? 5 : 4;
+    solutionAnswer = dialCount === 5 ? `${d1}${d2}${d3}${d4}${d5}` : `${d1}${d2}${d3}${d4}`;
+    mechanismMode = 'code_digits';
+    mechanismPrompt = isCompass
+      ? `Map the 4 directional Monument Bearings (N/E/S/W) to numeric dial positions on the Vault Plinth.`
+      : `Trace the Safe Mine-Free Corridor Lanes from the Sweep Blueprints to disable the Sanctum Lock.`;
+
+    documents.push(
+      {
+        id: doc1Id,
+        title: isCompass ? 'Compass Bearing Key' : 'Hazard Sweep Chart (Lanes 1–2)',
+        docType: 'blueprint',
+        x: -4.2,
+        y: 0.9,
+        z: -3.2,
+        rotY: 0,
+        parentContainerId: 'cont_desk',
+        headline: isCompass ? 'COMPASS KEY: N · E · S · W' : 'SAFE CORRIDOR LANES',
+        bodyLines: isCompass
+          ? [`NORTH = ${d1}   |   EAST = ${d2}`, `Read Cupboard Route Log for SOUTH & WEST.`]
+          : [`Row 1 Safe Lane: #${d1} (Avoid mines 1 & 9)`, `Row 2 Safe Lane: #${d2}`],
+        inspected: false,
+      },
+      {
+        id: doc2Id,
+        title: isCompass ? 'Sanctum Route Manifest' : 'Minefield Override Sheet (Lanes 3–4)',
+        docType: 'photo',
+        x: 4.1,
+        y: 1.0,
+        z: -3.5,
+        rotY: 0,
+        parentContainerId: 'cont_cupboard',
+        headline: isCompass ? `ROUTE: N → E → S(${d3}) → W(${d4})` : `ROWS 3–4 SAFE: ${d3} · ${d4}`,
+        bodyLines: isCompass
+          ? [`SOUTH = ${d3}   |   WEST = ${d4}`, `Dial N-E-S-W in exact march order.`]
+          : [`Row 3 Safe Lane: #${d3}   |   Row 4 Safe Lane: #${d4}`, 'Pull East Alcove Lever to power down active sweep lasers!'],
+        inspected: false,
+      }
+    );
+
+    if (hasWestWing) {
+      documents.push({
+        id: doc3Id,
+        title: 'Override 5th Coordinate',
+        docType: 'telegram',
+        x: -10.8,
+        y: 0.9,
+        z: -4.2,
+        rotY: 0,
+        parentContainerId: 'cont_safe',
+        headline: `FINAL SECTOR DIGIT: ${d5}`,
+        bodyLines: [`Append ${d5} for Master Level Override.`],
+        inspected: false,
+      });
+    }
+
+    npcs.push({
+      id: 'npc_1',
+      name: npcAName,
+      role: isCompass ? 'Cartographer' : 'Sapper Scout',
+      x: 2.9,
+      y: 0,
+      z: 2.0,
+      rotY: -0.7,
+      coatColor: '#1E293B',
+      accentColor: game.palette.accentHex,
+      hatStyle: 'fedora',
+      dialogueLines: [
+        isCompass
+          ? `Follow N→E→S→W across both ledgers. ${hasEastSecret ? 'Check the East Secret Passage for trap controls!' : ''}`
+          : `Timing is everything past the sweeping corridor lasers! Pull the red Disarm Valve inside the East Secret Wall first.`,
+      ],
+      suspiciousNote: 'Mapped the perimeter traps before lockdown.',
+      talked: false,
+    });
+
+    hint1 = `Desk blueprint gives the first two digits: ${d1}${d2}.`;
+    hint2 = `Cupboard chart gives the next two digits: ${d3}${d4}.${hasEastSecret ? ' Remember to open the East Secret Wall and disarm Entrance Lasers!' : ''}`;
+    hint3 = `Exact ${dialCount}-digit combination: ${solutionAnswer}.`;
   } else {
-    // Code Cracker / Sequence / Laser / Logic multi-clue Vault Code (4 digits at L2..20, 5 digits at L21..50)
+    // Code Cracker Multi-Clue Formula (4 digits at L2..20, 5 digits at L21..50)
     dialCount = levelNumber >= 21 ? 5 : 4;
     const baseA = rngInt(rng, 12, 48);
     const multB = rngInt(rng, 2, 5);
@@ -922,13 +1378,32 @@ export function generateMysteryLevel(
       ? `MASTER MYSTERY CONCLUDED! Inside ${game.title}, you bypassed every trap, unmasked ${game.culpritMotif}, recovered the ${game.artifactMotif}, and sealed ZENZE’s supreme archive.`
       : `Chapter Cleared (${actLabel} · Level ${levelNumber}/50)! You unlocked the ${game.title} sanctum mechanism, secured the ${game.artifactMotif}, and advanced deeper into the mystery.`;
 
+  const tallCeilingBiomes = new Set([
+    'garage', 'factory', 'airport', 'warehouse', 'power_plant',
+    'church', 'chapel', 'mall', 'ruined_mall', 'theatre',
+    'museum', 'underground_city', 'circus', 'water_facility', 'railway',
+  ]);
+  const ceilingH = game.isOutdoor ? 8.0 : tallCeilingBiomes.has(game.biome) ? 5.8 : game.biome === 'mansion' || game.biome === 'library' ? 5.0 : 4.4;
+  for (const r of rooms) {
+    r.h = r.id === 'room_main' || r.id === 'room_vault' ? ceilingH : Math.max(4.1, ceilingH - 0.5);
+  }
+
   const scene3d: Mystery3DSceneConfig = {
     biome: game.biome,
+    locationId: game.id,
+    environmentCategory: game.environmentCategory,
+    isOutdoor: game.isOutdoor,
+    skyTopHex: game.skyTopHex,
+    skyHorizonHex: game.skyHorizonHex,
+    groundOuterHex: game.groundOuterHex,
+    hasWater: game.hasWater,
+    hasWaterfall: game.hasWaterfall,
+    weatherEffect: game.weatherEffect,
     worldTitle: `${game.title} — ${actLabel}`,
     storyHook: game.tagline,
     chapterObjective:
       levelNumber === 1
-        ? `Open the Desk Drawer, collect ${game.artifactMotif}, unlock North Door, and solve the 3-Digit Tutorial Lock.`
+        ? `Open the Desk Drawer, collect ${game.artifactMotif}, unlock North Door, and solve the 3-Digit Lock.`
         : `Search Desk & Cupboard, uncover the Secret Alcove, evade ${trapCount} trap(s), and crack the Vault Mechanism.`,
     endingSummary,
     musicProfile: game.musicProfile,
@@ -938,7 +1413,7 @@ export function generateMysteryLevel(
       ceilingHex: game.palette.ceilingHex,
       accentHex: game.palette.accentHex,
       fogHex: game.palette.fogHex,
-      fogDensity: Math.min(0.055, 0.022 + levelNumber * 0.0005),
+      fogDensity: game.isOutdoor ? 0.008 : 0.006,
       ambientHex: game.palette.ambientHex,
       keyLightHex: game.palette.keyLightHex,
       floorPattern: game.floorPattern,
@@ -1158,6 +1633,12 @@ function asStringSet(val: unknown): Set<string> {
   return new Set(Array.isArray(val) ? val.map((v) => String(v)) : []);
 }
 
+export interface AutoJournalWrite {
+  entryType: 'auto_clue' | 'code' | 'door_lock' | 'item_note';
+  title: string;
+  content: string;
+}
+
 export function applyMysteryInteractiveAction(params: {
   levelData: GeneratedMysteryLevel;
   runtimeState: Record<string, unknown>;
@@ -1168,69 +1649,356 @@ export function applyMysteryInteractiveAction(params: {
   solved: boolean;
   feedback: string;
   runtimeState: Record<string, unknown>;
+  autoJournal?: AutoJournalWrite[];
   error?: string;
 } {
   const scene = params.levelData.publicState.scene3d!;
   const collected = asStringSet(params.runtimeState.collectedItemIds);
+  const consumed = asStringSet(params.runtimeState.consumedItemIds);
+  const droppedItems: Record<string, { x: number; y: number; z: number }> =
+    params.runtimeState.droppedItems && typeof params.runtimeState.droppedItems === 'object'
+      ? { ...(params.runtimeState.droppedItems as Record<string, { x: number; y: number; z: number }>) }
+      : {};
+  const craftedItems: Mystery3DItemSpec[] = Array.isArray(params.runtimeState.craftedItems)
+    ? [...(params.runtimeState.craftedItems as Mystery3DItemSpec[])]
+    : [];
+  const discoveredLockInfo: Record<string, string> =
+    params.runtimeState.discoveredLockInfo && typeof params.runtimeState.discoveredLockInfo === 'object'
+      ? { ...(params.runtimeState.discoveredLockInfo as Record<string, string>) }
+      : {};
+
   const openedContainers = asStringSet(params.runtimeState.openedContainerIds);
   const openedDoors = asStringSet(params.runtimeState.openedDoorIds);
+  const unlockedDoors = asStringSet(params.runtimeState.unlockedDoorIds);
+  const lockedDoors = asStringSet(params.runtimeState.lockedDoorIds);
   const revealedSecrets = asStringSet(params.runtimeState.revealedSecretIds);
   const inspectedDocs = asStringSet(params.runtimeState.inspectedDocIds);
   const talkedNpcs = asStringSet(params.runtimeState.talkedNpcIds);
   const toggledSwitches = asStringSet(params.runtimeState.toggledSwitchIds);
   const disarmedTraps = asStringSet(params.runtimeState.disarmedTrapIds);
   const mechanismSolved = Boolean(params.runtimeState.mechanismSolved);
+  let flashlightPowered = Boolean(params.runtimeState.flashlightPowered);
+  let flashlightOn = Boolean(params.runtimeState.flashlightOn);
   let trapHits = Number(params.runtimeState.trapHits || 0);
+
+  // Sync legacy opened doors into unlockedDoors
+  for (const dId of openedDoors) {
+    unlockedDoors.add(dId);
+  }
+
+  const getAllKnownItems = (): Mystery3DItemSpec[] => [...scene.items, ...craftedItems];
+  const isHoldingItem = (id: string): boolean => {
+    if (consumed.has(id)) return false;
+    if (Object.prototype.hasOwnProperty.call(droppedItems, id)) return false;
+    return collected.has(id) || craftedItems.some((c) => c.id === id);
+  };
+
+  const isDoorLocked = (spec: Mystery3DDoorSpec): boolean => {
+    if (spec.lockedByMechanism && !mechanismSolved) return true;
+    if (spec.lockedBySwitchId && !toggledSwitches.has(spec.lockedBySwitchId)) return true;
+    if (spec.lockedByItemId) {
+      if (lockedDoors.has(spec.id)) return true;
+      return !unlockedDoors.has(spec.id);
+    }
+    return false;
+  };
 
   const act = String(params.action || '').trim();
   const p = params.payload || {};
   let feedback = 'Updated exploration state.';
+  const autoJournal: AutoJournalWrite[] = [];
 
   if (act === 'pickup_item') {
     const itemId = String(p.itemId || '');
-    const spec = scene.items.find((i) => i.id === itemId);
-    if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Item not found.' };
-    if (spec.parentContainerId && !openedContainers.has(spec.parentContainerId)) {
-      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Open its drawer or cupboard first!' };
+    const spec = getAllKnownItems().find((i) => i.id === itemId);
+    if (!spec) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Object not found.' };
     }
-    collected.add(itemId);
-    feedback = `Picked up ${spec.label}.`;
-  } else if (act === 'open_container') {
-    const cid = String(p.containerId || '');
-    const spec = scene.containers.find((c) => c.id === cid);
-    if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Container not found.' };
-    if (spec.lockedByItemId && !collected.has(spec.lockedByItemId)) {
+    if (isHoldingItem(itemId)) {
       return {
         ok: false,
         solved: false,
         feedback: '',
         runtimeState: params.runtimeState,
-        error: `Locked! Requires ${spec.lockedByItemLabel || 'Key'}.`,
+        error: `${spec.label} is already in your Bag.`,
+      };
+    }
+    const wasDropped = Object.prototype.hasOwnProperty.call(droppedItems, itemId);
+    if (!wasDropped && (collected.has(itemId) || consumed.has(itemId))) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `${spec.label} has already been collected.`,
+      };
+    }
+    if (!wasDropped && spec.parentContainerId && !openedContainers.has(spec.parentContainerId)) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: 'Open its drawer or cupboard first!',
+      };
+    }
+    if (wasDropped) {
+      delete droppedItems[itemId];
+    }
+    collected.add(itemId);
+    feedback = `${spec.label} Added to Bag`;
+    if (!wasDropped && (spec.itemType.includes('key') || spec.itemType === 'keycard' || spec.category === 'key')) {
+      autoJournal.push({
+        entryType: 'item_note',
+        title: `Acquired Key: ${spec.label}`,
+        content: spec.loreNote,
+      });
+    }
+  } else if (act === 'drop_item') {
+    const itemId = String(p.itemId || '');
+    const spec = getAllKnownItems().find((i) => i.id === itemId);
+    if (!spec || !isHoldingItem(itemId)) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'You are not carrying that object.' };
+    }
+    const rawX = Number(p.x);
+    const rawZ = Number(p.z);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawZ)) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Invalid drop location.' };
+    }
+    // Keep dropped item safely grounded inside walkable room extents
+    const dropX = Math.max(-12.2, Math.min(12.2, rawX));
+    const dropZ = Math.max(-15.2, Math.min(5.4, rawZ));
+    droppedItems[itemId] = { x: Number(dropX.toFixed(3)), y: 0.04, z: Number(dropZ.toFixed(3)) };
+    if (itemId === 'tool_flashlight_powered') {
+      flashlightOn = false;
+    }
+    feedback = `Dropped ${spec.label} onto the floor.`;
+  } else if (act === 'combine_items') {
+    const itemA = String(p.itemIdA || '');
+    const itemB = String(p.itemIdB || '');
+    if (!itemA || !itemB || itemA === itemB) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Select two distinct items to combine.' };
+    }
+    if (!isHoldingItem(itemA) || !isHoldingItem(itemB)) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Both items must be in your Bag.' };
+    }
+    const pair = [itemA, itemB].sort().join('+');
+    if (pair === 'part_battery+tool_flashlight') {
+      consumed.add('part_battery');
+      consumed.add('tool_flashlight');
+      const crafted: Mystery3DItemSpec = {
+        id: 'tool_flashlight_powered',
+        label: 'Powered Tactical Flashlight',
+        itemType: 'flashlight',
+        category: 'tool',
+        x: -3.65,
+        y: 0.91,
+        z: -3.48,
+        colorHex: '#FBBF24',
+        parentContainerId: null,
+        collected: true,
+        loreNote: 'Battery installed! Press [F] or tap Flashlight to shine a focused beam in dark corners.',
+      };
+      if (!craftedItems.some((c) => c.id === crafted.id)) {
+        craftedItems.push(crafted);
+      }
+      collected.add(crafted.id);
+      flashlightPowered = true;
+      flashlightOn = true;
+      feedback = 'Installed Power Cell into Brass Flashlight! Press [F] anytime to toggle beam.';
+      autoJournal.push({
+        entryType: 'item_note',
+        title: 'Assembled Powered Flashlight',
+        content: 'Combined High-Capacity Power Cell with Brass Flashlight. Press [F] to toggle tactical beam.',
+      });
+    } else if (pair === 'piece_crest_a+piece_crest_b') {
+      consumed.add('piece_crest_a');
+      consumed.add('piece_crest_b');
+      const solSnippet =
+        params.levelData.solution.mode === 'code_digits'
+          ? `Engraved Digit Checksum Hint: Starts with "${String(params.levelData.solution.answer || '')[0] || ''}".`
+          : params.levelData.solution.mode === 'code_word'
+            ? `Engraved Cipher Inscription: ${String(params.levelData.solution.answer || '').length} letters total.`
+            : `Sanctum Crest verifies ${params.levelData.game.culpritMotif} involvement.`;
+      const crafted: Mystery3DItemSpec = {
+        id: 'piece_crest_combined',
+        label: 'Restored Sanctum Medallion',
+        itemType: 'seal',
+        category: 'relic',
+        x: 0,
+        y: 0.05,
+        z: 0,
+        colorHex: '#F59E0B',
+        parentContainerId: null,
+        collected: true,
+        loreNote: `Both halves joined seamlessly! ${solSnippet}`,
+      };
+      if (!craftedItems.some((c) => c.id === crafted.id)) {
+        craftedItems.push(crafted);
+      }
+      collected.add(crafted.id);
+      feedback = `Joined Seal Halves into Restored Sanctum Medallion! Bonus clue logged in Journal.`;
+      autoJournal.push({
+        entryType: 'auto_clue',
+        title: 'Restored Sanctum Medallion Clue',
+        content: solSnippet,
+      });
+    } else {
+      const specA = getAllKnownItems().find((i) => i.id === itemA)?.label || itemA;
+      const specB = getAllKnownItems().find((i) => i.id === itemB)?.label || itemB;
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `Cannot combine "${specA}" with "${specB}". Try compatible parts.`,
+      };
+    }
+  } else if (act === 'toggle_flashlight') {
+    if (!flashlightPowered || !isHoldingItem('tool_flashlight_powered')) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: 'Combine the Brass Flashlight with a Power Cell inside your Bag [I] first.',
+      };
+    }
+    flashlightOn = !flashlightOn;
+    feedback = flashlightOn ? 'Flashlight switched ON.' : 'Flashlight switched OFF.';
+  } else if (act === 'inspect_door') {
+    const did = String(p.doorId || '');
+    const spec = scene.doors.find((d) => d.id === did);
+    if (!spec) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door not found.' };
+    }
+    const locked = isDoorLocked(spec);
+    let info = '';
+    if (spec.lockedByMechanism && !mechanismSolved) {
+      info = `${spec.label}: Mechanically sealed by the Sanctum Plinth lock.`;
+    } else if (spec.lockedBySwitchId && !toggledSwitches.has(spec.lockedBySwitchId)) {
+      info = `${spec.label}: Electrically bolted — locate and flip the matching wall switch.`;
+    } else if (spec.lockedByItemId) {
+      const keyLabel = spec.lockedByItemLabel || 'Matching Key';
+      info = locked
+        ? `${spec.label}: Locked with a precision keyhole. Requires "${keyLabel}".`
+        : `${spec.label}: Unlocked (Compatible Key: "${keyLabel}").`;
+      discoveredLockInfo[did] = `${spec.label} (Key: ${keyLabel})`;
+      autoJournal.push({
+        entryType: 'door_lock',
+        title: `Door Inspected: ${spec.label}`,
+        content: info,
+      });
+    } else {
+      info = `${spec.label}: Heavy timber & brass hinges. Unlocked.`;
+    }
+    feedback = info;
+  } else if (act === 'use_key_on_door' || act === 'unlock_door') {
+    const did = String(p.doorId || '');
+    const keyId = String(p.itemId || '');
+    const spec = scene.doors.find((d) => d.id === did);
+    if (!spec) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door not found.' };
+    }
+    const targetKeyId = keyId || spec.lockedByItemId || '';
+    const keySpec = getAllKnownItems().find((i) => i.id === targetKeyId);
+    if (!targetKeyId || !isHoldingItem(targetKeyId)) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `You do not hold the required key (${spec.lockedByItemLabel || 'Key'}) in your Bag.`,
+      };
+    }
+    if (spec.lockedByItemId !== targetKeyId) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `${keySpec?.label || 'That key'} turns halfway and stops — it does not fit ${spec.label}.`,
+      };
+    }
+    unlockedDoors.add(did);
+    lockedDoors.delete(did);
+    if (spec.lockedByItemLabel) {
+      discoveredLockInfo[did] = `${spec.label} (Unlocked with ${spec.lockedByItemLabel})`;
+    }
+    feedback = `Unlocked ${spec.label} using ${keySpec?.label || 'Key'}! You can now open the door.`;
+    autoJournal.push({
+      entryType: 'door_lock',
+      title: `Unlocked: ${spec.label}`,
+      content: `Used ${keySpec?.label || 'Key'} to unlock ${spec.label}.`,
+    });
+  } else if (act === 'lock_door') {
+    const did = String(p.doorId || '');
+    const spec = scene.doors.find((d) => d.id === did);
+    if (!spec) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door not found.' };
+    }
+    if (openedDoors.has(did)) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Close the door before locking it.' };
+    }
+    if (!spec.lockedByItemId || !isHoldingItem(spec.lockedByItemId)) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `You need ${spec.lockedByItemLabel || 'the matching key'} in your Bag to lock this door.`,
+      };
+    }
+    unlockedDoors.delete(did);
+    lockedDoors.add(did);
+    feedback = `Locked ${spec.label} with ${spec.lockedByItemLabel || 'Key'}.`;
+  } else if (act === 'close_door') {
+    const did = String(p.doorId || '');
+    const spec = scene.doors.find((d) => d.id === did);
+    if (!spec) {
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door not found.' };
+    }
+    openedDoors.delete(did);
+    feedback = `Closed ${spec.label}.`;
+  } else if (act === 'open_container') {
+    const cid = String(p.containerId || '');
+    const spec = scene.containers.find((c) => c.id === cid);
+    if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Container not found.' };
+    const usedPry = String(p.itemId || '') === 'tool_prybar' && isHoldingItem('tool_prybar') && spec.containerType === 'cupboard';
+    if (spec.lockedByItemId && !isHoldingItem(spec.lockedByItemId) && !usedPry) {
+      return {
+        ok: false,
+        solved: false,
+        feedback: '',
+        runtimeState: params.runtimeState,
+        error: `Locked! Requires ${spec.lockedByItemLabel || 'Key'} (in your Bag).`,
       };
     }
     openedContainers.add(cid);
-    feedback = `Opened ${spec.label}.`;
+    feedback = usedPry ? `Pried open ${spec.label} with Brass Pry Bar!` : `Opened ${spec.label}.`;
   } else if (act === 'open_door') {
     const did = String(p.doorId || '');
     const spec = scene.doors.find((d) => d.id === did);
     if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door not found.' };
     if (spec.lockedByMechanism && !mechanismSolved) {
-      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Locked by Vault Mechanism.' };
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Sealed by Main Mechanism Lock.' };
     }
     if (spec.lockedBySwitchId && !toggledSwitches.has(spec.lockedBySwitchId)) {
-      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Door requires activating a wall switch.' };
+      return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Requires activating wall control switch.' };
     }
-    if (spec.lockedByItemId && !collected.has(spec.lockedByItemId)) {
+    if (isDoorLocked(spec)) {
       return {
         ok: false,
         solved: false,
         feedback: '',
         runtimeState: params.runtimeState,
-        error: `Door is locked! Requires ${spec.lockedByItemLabel || 'Key'}.`,
+        error: `Door is locked! Select "Use Key" with ${spec.lockedByItemLabel || 'the matching key'}.`,
       };
     }
     openedDoors.add(did);
-    feedback = `Unlocked & opened ${spec.label}.`;
+    unlockedDoors.add(did);
+    lockedDoors.delete(did);
+    feedback = `Opened ${spec.label}.`;
   } else if (act === 'reveal_secret') {
     const sid = String(p.secretId || '');
     const spec = scene.secretPassages.find((s) => s.id === sid);
@@ -1248,21 +2016,36 @@ export function applyMysteryInteractiveAction(params: {
       return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Open its container first!' };
     }
     inspectedDocs.add(docId);
-    feedback = `Inspected ${spec.title}.`;
+    feedback = `Recorded "${spec.title}" into Inventory Clues & Journal.`;
+    autoJournal.push({
+      entryType: /\d{2,}/.test(`${spec.headline} ${spec.bodyLines.join(' ')}`) ? 'code' : 'auto_clue',
+      title: spec.title,
+      content: `${spec.headline} — ${spec.bodyLines.join(' ')}`,
+    });
   } else if (act === 'talk_npc') {
     const npcId = String(p.npcId || '');
     const spec = scene.npcs.find((n) => n.id === npcId);
     if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Witness not found.' };
     talkedNpcs.add(npcId);
-    feedback = `Spoke with ${spec.name}.`;
+    feedback = `Logged ${spec.name}'s statement into Investigation Journal.`;
+    autoJournal.push({
+      entryType: 'auto_clue',
+      title: `Witness: ${spec.name} (${spec.role})`,
+      content: spec.dialogueLines.join(' '),
+    });
   } else if (act === 'toggle_switch') {
     const swId = String(p.switchId || '');
     const spec = scene.switches.find((s) => s.id === swId);
     if (!spec) return { ok: false, solved: false, feedback: '', runtimeState: params.runtimeState, error: 'Switch not found.' };
-    toggledSwitches.add(swId);
-    if (spec.disarmsTrapId) disarmedTraps.add(spec.disarmsTrapId);
-    if (spec.revealsSecretId) revealedSecrets.add(spec.revealsSecretId);
-    feedback = `Activated ${spec.label}!`;
+    if (toggledSwitches.has(swId) && !spec.disarmsTrapId && !spec.revealsSecretId) {
+      toggledSwitches.delete(swId);
+      feedback = `Turned OFF ${spec.label}.`;
+    } else {
+      toggledSwitches.add(swId);
+      if (spec.disarmsTrapId) disarmedTraps.add(spec.disarmsTrapId);
+      if (spec.revealsSecretId) revealedSecrets.add(spec.revealsSecretId);
+      feedback = `Engaged ${spec.label}!`;
+    }
   } else if (act === 'trap_hit') {
     trapHits += 1;
     feedback = 'Triggered security trap — returned to safe wing checkpoint.';
@@ -1274,16 +2057,25 @@ export function applyMysteryInteractiveAction(params: {
     ok: true,
     solved: false,
     feedback,
+    autoJournal,
     runtimeState: {
       ...params.runtimeState,
       collectedItemIds: Array.from(collected),
+      consumedItemIds: Array.from(consumed),
+      droppedItems,
+      craftedItems,
+      discoveredLockInfo,
       openedContainerIds: Array.from(openedContainers),
       openedDoorIds: Array.from(openedDoors),
+      unlockedDoorIds: Array.from(unlockedDoors),
+      lockedDoorIds: Array.from(lockedDoors),
       revealedSecretIds: Array.from(revealedSecrets),
       inspectedDocIds: Array.from(inspectedDocs),
       talkedNpcIds: Array.from(talkedNpcs),
       toggledSwitchIds: Array.from(toggledSwitches),
       disarmedTrapIds: Array.from(disarmedTraps),
+      flashlightPowered,
+      flashlightOn,
       trapHits,
     },
   };
@@ -1335,6 +2127,40 @@ export function evaluateMysterySubmission(params: {
       passed: false,
       summary: '',
       feedback: mode === 'suspect_verdict' ? 'Select a suspect before submitting.' : 'Enter your solution code.',
+      runtimeState: params.runtimeState,
+    };
+  }
+
+  if (mode === 'switch_pattern') {
+    const activeIds = Array.isArray(params.runtimeState.toggledSwitchIds)
+      ? (params.runtimeState.toggledSwitchIds as string[])
+          .map((id) => String(id).trim().toUpperCase())
+          .filter((id) => id.startsWith('SW_NODE_'))
+          .sort()
+          .join(',')
+      : '';
+    const targetIds = expectedNorm
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .sort()
+      .join(',');
+    if (activeIds && activeIds === targetIds) {
+      return {
+        passed: false,
+        mechanismUnlocked: true,
+        summary: '',
+        feedback: 'Conduit Matrix Calibrated! Proceed into the glowing green Exit Portal to complete this chapter.',
+        runtimeState: {
+          ...params.runtimeState,
+          mechanismSolved: true,
+        },
+      };
+    }
+    return {
+      passed: false,
+      summary: '',
+      feedback: 'Conduit levers do not match the wiring schematic! Toggle the shorted line OFF and engage the 3 active relays.',
       runtimeState: params.runtimeState,
     };
   }

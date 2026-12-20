@@ -410,17 +410,17 @@ function getWebsiteSettings(): Record<string, unknown> {
   const row = db
     .prepare(`SELECT value_json FROM admin_settings WHERE key = 'website_settings'`)
     .get() as { value_json: string } | undefined;
-  if (!row) return { brandName: 'ZENZE', tagline: 'Your Vision, Our Creation.' };
+  if (!row) return { brandName: 'ZENZE', tagline: 'STYLE WITHOUT LIMITS.' };
   try {
     return JSON.parse(row.value_json) as Record<string, unknown>;
   } catch {
-    return { brandName: 'ZENZE', tagline: 'Your Vision, Our Creation.' };
+    return { brandName: 'ZENZE', tagline: 'STYLE WITHOUT LIMITS.' };
   }
 }
 
 const DEFAULT_BRAND_IDENTITY_CONFIG: BrandIdentityConfig = {
   brandName: 'ZENZE',
-  tagline: 'Your Vision, Our Creation.',
+  tagline: 'STYLE WITHOUT LIMITS.',
   subTagline: 'Crafted Couture & Modern Ready-to-Wear',
   logoVersion: 'zenze-v1-monochrome',
   primaryLogoLight: '/brand/zenze-primary-black.svg',
@@ -470,7 +470,7 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 
   const merged: BrandIdentityConfig = {
     brandName: String(input.brandName ?? current.brandName).trim().slice(0, 48) || 'ZENZE',
-    tagline: String(input.tagline ?? current.tagline).trim().slice(0, 120) || 'Your Vision, Our Creation.',
+    tagline: String(input.tagline ?? current.tagline).trim().slice(0, 120) || 'STYLE WITHOUT LIMITS.',
     subTagline: String(input.subTagline ?? current.subTagline).trim().slice(0, 140),
     logoVersion: nextVersion,
     primaryLogoLight: safeLogo(input.primaryLogoLight, current.primaryLogoLight),
@@ -510,6 +510,26 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 export function registerApiRoutes(app: Express): void {
   app.use(express.json({ limit: '20mb' }));
   app.use('/uploads', express.static(UPLOAD_ROOT));
+
+  const resolveDirectOrderUserId = (authUser?: AuthenticatedRequest['user']): number => {
+    if (authUser?.id && Number(authUser.id) > 0) {
+      return Number(authUser.id);
+    }
+    const existingGuest = db
+      .prepare(`SELECT id FROM users WHERE LOWER(email) = 'guest-direct@zenze.fashion' LIMIT 1`)
+      .get() as { id: number } | undefined;
+    if (existingGuest?.id) {
+      return Number(existingGuest.id);
+    }
+    const lockedHash = `locked:${crypto.randomBytes(32).toString('hex')}`;
+    const info = db
+      .prepare(
+        `INSERT INTO users (email, name, phone, password_hash, role, is_active)
+         VALUES ('guest-direct@zenze.fashion', 'ZENZE Direct Order Guest', '', ?, 'customer', 0)`
+      )
+      .run(lockedHash);
+    return Number(info.lastInsertRowid);
+  };
 
   // ==================== PUBLIC STOREFRONT ====================
   app.get('/api/storefront/init', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -649,13 +669,51 @@ export function registerApiRoutes(app: Express): void {
       });
       return;
     }
-    const rows = db
+    let rows = db
       .prepare(
         `SELECT p.* FROM products p
          WHERE p.category_id = ? AND p.is_published = 1
-         ORDER BY p.is_trending DESC, p.created_at DESC, p.id DESC`
+         ORDER BY p.is_demo ASC, p.is_trending DESC, p.created_at DESC, p.id DESC`
       )
       .all(category.id);
+
+    if (rows.length === 0) {
+      const fallbackMap: Record<string, { slugs: string[]; keywords: string[] }> = {
+        'western-dresses': {
+          slugs: ['womens-dresses-party', 'tailored-evening', 'maxi-dresses'],
+          keywords: ['dress', 'maxi', 'midi', 'wrap'],
+        },
+        'tops-bottom-wear': {
+          slugs: ['womens-coord-tops', 'womens-shirts-jeans-trousers', 'co-ord-sets'],
+          keywords: ['top', 'shirt', 'trouser', 'jean', 'co-ord'],
+        },
+        'bridal-lehengas': {
+          slugs: ['lehengas'],
+          keywords: ['lehenga'],
+        },
+        'tailored-evening': {
+          slugs: ['party-wear', 'womens-dresses-party'],
+          keywords: ['anarkali', 'party', 'gown'],
+        },
+        'draped-saree-gowns': {
+          slugs: ['sarees'],
+          keywords: ['saree'],
+        },
+      };
+      const fallback = fallbackMap[category.slug];
+      if (fallback) {
+        const placeholders = fallback.slugs.map(() => '?').join(', ');
+        rows = db
+          .prepare(
+            `SELECT p.* FROM products p
+             JOIN categories c ON c.id = p.category_id
+             WHERE LOWER(c.slug) IN (${placeholders}) AND p.is_published = 1 AND c.is_active = 1
+             ORDER BY p.is_demo ASC, p.is_trending DESC, p.created_at DESC, p.id DESC`
+          )
+          .all(...fallback.slugs);
+      }
+    }
+
     const salesMap = getProductSalesCountsMap();
     const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
       userId: req.user?.id ?? null,
@@ -3130,6 +3188,267 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       res.status(500).json({ error: err instanceof Error ? err.message : 'Checkout initialization failed.' });
+    }
+  });
+
+  app.post('/api/orders/ready-made-direct', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const b = (req.body || {}) as Record<string, unknown>;
+      const productId = Number(b.productId);
+      const requestedVariantId = b.variantId !== undefined && b.variantId !== null ? Number(b.variantId) : 0;
+      const sizeCode = String(b.sizeCode ?? b.size ?? '').trim();
+      const qty = Math.floor(Number(b.quantity || 1));
+      const fullName = String(b.fullName ?? '').trim();
+      const rawPhone = String(b.phone ?? '').trim();
+      const email = String(b.email ?? '').trim().toLowerCase();
+      const fullDeliveryAddress = String(b.fullDeliveryAddress ?? b.address ?? '').trim();
+
+      if (!Number.isInteger(productId) || productId <= 0) {
+        res.status(400).json({ error: 'Valid dress selection is required.' });
+        return;
+      }
+      if (fullName.length < 2 || fullName.length > 120) {
+        res.status(400).json({ error: 'Please enter your Full Name (at least 2 characters).' });
+        return;
+      }
+      const phoneNorm = normalizePhoneNumber(rawPhone);
+      if (!phoneNorm.valid) {
+        res.status(400).json({ error: 'Please enter a valid 10–15 digit phone number.' });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (fullDeliveryAddress.length < 6 || fullDeliveryAddress.length > 500) {
+        res.status(400).json({ error: 'Please enter your Full Delivery Address.' });
+        return;
+      }
+      if (!sizeCode) {
+        res.status(400).json({ error: 'Please choose an available dress size.' });
+        return;
+      }
+      if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
+        res.status(400).json({ error: 'Quantity must be between 1 and 10.' });
+        return;
+      }
+
+      const prod = db
+        .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
+        .get(productId) as Record<string, unknown> | undefined;
+      if (!prod) {
+        res.status(404).json({ error: 'Selected dress is no longer available.' });
+        return;
+      }
+      if (prod.product_type !== 'ready_to_ship') {
+        res.status(400).json({ error: 'Direct Ready-Made ordering is only available for ready-to-ship dresses.' });
+        return;
+      }
+
+      const variant = (requestedVariantId > 0
+        ? db
+            .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1 AND is_out_of_stock = 0`)
+            .get(requestedVariantId, productId)
+        : db
+            .prepare(
+              `SELECT * FROM product_variants WHERE product_id = ? AND is_enabled = 1 AND is_out_of_stock = 0 ORDER BY sort_order ASC, id ASC LIMIT 1`
+            )
+            .get(productId)) as Record<string, unknown> | undefined;
+
+      if (!variant) {
+        res.status(400).json({ error: 'Selected dress colour option is currently unavailable.' });
+        return;
+      }
+
+      const invRow = db
+        .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
+        .get(Number(variant.id), sizeCode) as { stock_qty: number } | undefined;
+      if (!invRow || Number(invRow.stock_qty) < qty) {
+        res.status(409).json({
+          error: `Only ${invRow ? Number(invRow.stock_qty) : 0} left in size ${sizeCode} for ${String(prod.name)}.`,
+        });
+        return;
+      }
+
+      const vImg = db
+        .prepare(`SELECT image_url FROM variant_images WHERE variant_id = ? ORDER BY is_primary DESC LIMIT 1`)
+        .get(Number(variant.id)) as { image_url: string } | undefined;
+      const pImg = db
+        .prepare(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC LIMIT 1`)
+        .get(productId) as { image_url: string } | undefined;
+      const variantImage = vImg?.image_url || pImg?.image_url || '';
+
+      const orderUserId = resolveDirectOrderUserId(req.user);
+      const breakdown = calculateCustomerPriceBreakdown({
+        productId,
+        productType: 'ready_to_ship',
+        categoryId: Number(prod.category_id),
+        advancePercentage: Number(prod.advance_percentage || 30),
+        variantPriceAdjustment: Number(variant.price_adjustment || 0),
+        quantity: qty,
+        deliveryMode: 'standard',
+        distanceKm: 10,
+        urgentStitching: false,
+        premiumPackaging: false,
+        includeDelivery: false,
+        userId: orderUserId,
+        taskUnlockedSpecialPrice: false,
+      });
+
+      const subtotal =
+        (breakdown.baseDressPrice +
+          breakdown.fabricPrice +
+          breakdown.stitchingFee +
+          breakdown.embroideryFee +
+          breakdown.customizationFee) *
+        qty;
+      const discountTotal = breakdown.discountAmount * qty;
+      const taxTotal = breakdown.taxAmount;
+      const deliveryCharge = breakdown.deliveryCharge;
+      const packagingCharge = breakdown.packagingCharge * qty;
+      const totalAmount = breakdown.lineTotal;
+
+      const orderNumber = `ZK-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+      const detectedPublicIp = extractPublicClientIp(req) || '';
+      const guaranteeEligible =
+        prod.four_day_guarantee_enabled === undefined ||
+        prod.four_day_guarantee_enabled === null ||
+        Number(prod.four_day_guarantee_enabled) === 1;
+      const orderConfirmedAt = new Date().toISOString();
+      const promisedDeliveryDeadline = guaranteeEligible
+        ? calculatePromisedDeliveryDeadline(orderConfirmedAt)
+        : null;
+      const deliveryAddressPayload = {
+        fullName,
+        phone: rawPhone,
+        email,
+        fullDeliveryAddress,
+        houseFlatNumber: fullDeliveryAddress,
+        line1: fullDeliveryAddress,
+        streetArea: '',
+        line2: '',
+        city: '',
+        state: '',
+        postalCode: '',
+        pickupLocationCoordinates: '',
+        country: 'India',
+      };
+
+      let orderId = 0;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const deduct = db
+          .prepare(
+            `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now')
+             WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+          )
+          .run(qty, Number(variant.id), sizeCode, qty);
+        if (deduct.changes !== 1) {
+          throw new CheckoutValidationError(`Insufficient stock for ${String(prod.name)} (Size ${sizeCode}).`);
+        }
+
+        const orderRes = db
+          .prepare(
+            `INSERT INTO orders (
+              order_number, user_id, customer_name, customer_email, customer_phone,
+              delivery_address_json, customer_ip_address, pickup_location_coordinates,
+              product_type_summary, subtotal, charges_breakdown_json,
+              discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
+              advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
+              order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
+              order_pricing_type, task_session_key,
+              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?)`
+          )
+          .run(
+            orderNumber,
+            orderUserId,
+            fullName,
+            email,
+            rawPhone,
+            JSON.stringify(deliveryAddressPayload),
+            detectedPublicIp,
+            subtotal,
+            JSON.stringify([breakdown]),
+            discountTotal,
+            taxTotal,
+            deliveryCharge,
+            packagingCharge,
+            totalAmount,
+            totalAmount,
+            orderConfirmedAt,
+            guaranteeEligible ? 1 : 0,
+            promisedDeliveryDeadline,
+            deliveryCharge,
+            guaranteeEligible ? 'on_time' : 'not_guaranteed'
+          );
+
+        orderId = Number(orderRes.lastInsertRowid);
+        recordOrderStatusHistory(
+          orderId,
+          'Order Received',
+          'Direct Ready-Made Cash on Delivery order placed.',
+          email
+        );
+
+        db.prepare(
+          `INSERT INTO order_items (
+            order_id, product_id, variant_id, product_name, product_type,
+            color_name, color_hex, color_image_url, size_code, fabric_selected, quantity,
+            unit_price, advance_percentage, advance_amount, remaining_amount,
+            price_snapshot_json, customization_notes, pricing_mode, tasks_enabled_snapshot, normal_unit_price, special_unit_price
+          ) VALUES (?, ?, ?, ?, 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '', 'normal', 0, ?, NULL)`
+        ).run(
+          orderId,
+          productId,
+          Number(variant.id),
+          String(prod.name),
+          String(variant.color_name || 'Standard'),
+          String(variant.color_hex || '#141413'),
+          variantImage,
+          sizeCode,
+          String(prod.fabric_name || 'Silk Blend'),
+          qty,
+          breakdown.unitTotal,
+          breakdown.lineTotal,
+          JSON.stringify(breakdown),
+          breakdown.unitTotal
+        );
+
+        db.exec('COMMIT;');
+      } catch (txErr) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw txErr;
+      }
+
+      createOrSyncParcelForOrder(orderId, email, 'Order Confirmed');
+      const codRef = `cod_${crypto.randomBytes(6).toString('hex')}`;
+      db.prepare(
+        `INSERT INTO payments (
+          order_id, user_id, gateway, gateway_order_id, method, payment_stage, amount, currency, status
+        ) VALUES (?, ?, 'demo_verified', ?, 'cod', 'full', ?, 'INR', 'created')`
+      ).run(orderId, orderUserId, codRef, totalAmount);
+
+      await sendAdminOrderEmailNotification({
+        orderId,
+        eventType: 'new_order',
+        eventContext: `Direct Ready-Made COD order placed for ${String(prod.name)} (Size ${sizeCode}, Qty ${qty}) · Payable on Delivery: INR ${totalAmount}.`,
+      });
+
+      res.status(201).json({
+        orderId,
+        orderNumber,
+        totalAmount,
+        paymentMethod: 'COD',
+        paymentStatus: 'pending',
+        message: 'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
+      });
+    } catch (err) {
+      if (err instanceof CheckoutValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to place ready-made dress order.' });
     }
   });
 
@@ -9865,8 +10184,8 @@ export function registerApiRoutes(app: Express): void {
 
   // ==================== PREMIUM FASHION EXPERIENCE, CUSTOM DESIGNS & TAILOR DESIGNS ====================
 
-  // Customer Custom Design Reference Image Upload (strict MIME + size + path confinement)
-  app.post('/api/customer/custom-designs/upload-image', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  // Customer Custom Design Reference Image Upload (strict MIME + magic bytes + size + path confinement)
+  app.post('/api/customer/custom-designs/upload-image', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
     if (!dataUrl || typeof dataUrl !== 'string') {
       res.status(400).json({ error: 'Image data is required.' });
@@ -9874,16 +10193,32 @@ export function registerApiRoutes(app: Express): void {
     }
     const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
     if (!match) {
-      res.status(400).json({ error: 'Only JPEG, PNG, and WebP design reference images are permitted.' });
+      res.status(400).json({ error: 'Only JPG, JPEG, PNG, and WEBP reference photos are permitted.' });
       return;
     }
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Design reference image exceeds 5MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Design reference image must be between 1 byte and 5MB.' });
       return;
     }
+    const isValidJpeg =
+      ext === 'jpg' && buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isValidPng =
+      ext === 'png' &&
+      buffer.length >= 8 &&
+      buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const isValidWebp =
+      ext === 'webp' &&
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isValidJpeg && !isValidPng && !isValidWebp) {
+      res.status(400).json({ error: 'Uploaded file does not match a valid JPG, PNG, or WEBP image.' });
+      return;
+    }
+
     const safePrefix =
       String(fileName || 'custom-design')
         .toLowerCase()
@@ -9906,12 +10241,30 @@ export function registerApiRoutes(app: Express): void {
     res.json({ requests: rows.map(mapCustomDesignRequest) });
   });
 
-  app.post('/api/customer/custom-designs', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/customer/custom-designs', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const b = req.body as Record<string, unknown>;
-    const dressType = String(b.dressType || '').trim();
-    const description = String(b.description || '').trim();
-    if (!dressType || !description) {
-      res.status(400).json({ error: 'Dress type and design description are required.' });
+    const customerName = String(b.fullName ?? b.customerName ?? req.user?.name ?? '')
+      .trim()
+      .slice(0, 120);
+    const customerPhoneRaw = String(b.phone ?? b.customerPhone ?? req.user?.phone ?? '')
+      .trim()
+      .slice(0, 32);
+    const customerEmail = String(b.email ?? b.customerEmail ?? req.user?.email ?? '')
+      .trim()
+      .slice(0, 160);
+
+    if (customerName.length < 2) {
+      res.status(400).json({ error: 'Please enter your Full Name (at least 2 characters).' });
+      return;
+    }
+    const phoneNorm = normalizePhoneNumber(customerPhoneRaw);
+    const phoneDigits = customerPhoneRaw.replace(/\D/g, '');
+    if (!phoneNorm && (phoneDigits.length < 10 || phoneDigits.length > 15)) {
+      res.status(400).json({ error: 'Please enter a valid Phone Number (10 to 15 digits).' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customerEmail)) {
+      res.status(400).json({ error: 'Please enter a valid Email Address.' });
       return;
     }
 
@@ -9919,23 +10272,67 @@ export function registerApiRoutes(app: Express): void {
     const safeImages = rawImages
       .map((u) => String(u || '').trim())
       .filter((u) => u && isSafeAssetOrUploadUrl(u))
-      .slice(0, 6);
+      .slice(0, 8);
 
+    const clothDetails = String(b.clothDetails ?? b.fabricPreference ?? '')
+      .trim()
+      .slice(0, 1000);
+    const anyChanges = String(b.anyChanges ?? b.specialInstructions ?? '')
+      .trim()
+      .slice(0, 1500);
+    const explicitDesc = String(b.description || '')
+      .trim()
+      .slice(0, 1500);
+
+    if (safeImages.length === 0 && !explicitDesc && !clothDetails && !anyChanges) {
+      res.status(400).json({
+        error: 'Please upload at least one reference photo or share your dress details.',
+      });
+      return;
+    }
+
+    const colorName = String(b.colorName ?? b.colorPreference ?? '')
+      .trim()
+      .slice(0, 100);
+    const colorHex = normalizeVariantColorHex(b.colorHex);
+    const colorPreference =
+      colorName && colorHex && !colorName.toUpperCase().includes(colorHex)
+        ? `${colorName} (${colorHex})`
+        : colorName || colorHex || '';
+
+    const rawUnit = String(b.measurementUnit || '').trim().toLowerCase();
+    const measurementUnit = rawUnit === 'cm' ? 'cm' : 'in';
     const rawMeasurements =
       b.measurements && typeof b.measurements === 'object'
         ? (b.measurements as Record<string, unknown>)
         : {};
     const cleanMeasurements: Record<string, string> = {};
+    let hasMeasurementValues = false;
     for (const [k, v] of Object.entries(rawMeasurements)) {
-      const val = String(v ?? '').trim();
-      if (val) cleanMeasurements[k.slice(0, 40)] = val.slice(0, 60);
+      const cleanKey = k.trim().slice(0, 40);
+      if (!cleanKey || cleanKey === 'unit') continue;
+      const val = String(v ?? '').trim().slice(0, 60);
+      if (val) {
+        cleanMeasurements[cleanKey] = val;
+        hasMeasurementValues = true;
+      }
+    }
+    if (hasMeasurementValues) {
+      cleanMeasurements.unit = measurementUnit;
     }
 
+    const dressType = String(b.dressType || 'Your Design, We Stitch').trim().slice(0, 120);
+    const description =
+      explicitDesc ||
+      anyChanges ||
+      clothDetails ||
+      'Custom dress enquiry submitted via Create Your Own Design (+).';
+
     const config = getFashionExperienceConfig();
-    const estimatedBasePrice =
-      Number(config.customDressTypeRates[dressType]) || Number(config.customStitchingBasePrice) || 1450;
+    const estimatedBasePrice = 0;
     const estimatedDeliveryDays = Number(config.customStitchingEstimatedDays) || 10;
     const requestNumber = generateCustomDesignRequestNumber();
+    const requestUserId = resolveDirectOrderUserId(req.user);
 
     const info = db
       .prepare(
@@ -9948,17 +10345,17 @@ export function registerApiRoutes(app: Express): void {
       )
       .run(
         requestNumber,
-        req.user!.id,
-        String(b.customerName || req.user!.name || '').trim() || req.user!.name,
-        req.user!.email,
-        String(b.customerPhone || req.user!.phone || '').trim() || req.user!.phone,
+        requestUserId,
+        customerName,
+        customerEmail,
+        phoneNorm ? phoneNorm.e164 : customerPhoneRaw,
         dressType,
-        String(b.fabricPreference || '').trim(),
-        String(b.colorPreference || '').trim(),
+        clothDetails,
+        colorPreference,
         description,
         JSON.stringify(safeImages),
         JSON.stringify(cleanMeasurements),
-        String(b.specialInstructions || '').trim(),
+        anyChanges,
         estimatedBasePrice,
         estimatedDeliveryDays
       );
@@ -10099,6 +10496,7 @@ export function registerApiRoutes(app: Express): void {
     }
     const selectedSize = rawSelectedSize;
 
+    const requestUserId = resolveDirectOrderUserId(req.user);
     const clientRequestKey = String(b.clientRequestKey || '').trim().slice(0, 80);
     if (clientRequestKey) {
       const existingByKey = db
@@ -10117,7 +10515,7 @@ export function registerApiRoutes(app: Express): void {
            WHERE bk.user_id = ? AND bk.client_request_key = ?
            LIMIT 1`
         )
-        .get(req.user!.id, clientRequestKey) as Record<string, unknown> | undefined;
+        .get(requestUserId, clientRequestKey) as Record<string, unknown> | undefined;
 
       if (existingByKey) {
         const mappedExisting = mapTailorDesignBooking(existingByKey, { includeAdminFields: false });
@@ -10132,18 +10530,31 @@ export function registerApiRoutes(app: Express): void {
     }
 
     // Prevent duplicate accidental submissions while an active open request already exists
-    const duplicateRow = db
-      .prepare(
-        `SELECT id, booking_number, status
-         FROM tailor_design_bookings
-         WHERE user_id = ?
-           AND tailor_design_id = ?
-           AND converted_order_id IS NULL
-           AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Order Confirmed')
-         ORDER BY id DESC
-         LIMIT 1`
-      )
-      .get(req.user!.id, tailorDesignId) as { id: number; booking_number: string; status: string } | undefined;
+    const duplicateRow = (req.user?.id
+      ? db
+          .prepare(
+            `SELECT id, booking_number, status
+             FROM tailor_design_bookings
+             WHERE user_id = ?
+               AND tailor_design_id = ?
+               AND converted_order_id IS NULL
+               AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Confirmed', 'Order Confirmed')
+             ORDER BY id DESC
+             LIMIT 1`
+          )
+          .get(requestUserId, tailorDesignId)
+      : db
+          .prepare(
+            `SELECT id, booking_number, status
+             FROM tailor_design_bookings
+             WHERE (LOWER(customer_email) = ? OR customer_phone = ?)
+               AND tailor_design_id = ?
+               AND converted_order_id IS NULL
+               AND status IN ('New Request', 'Contact Pending', 'Contacted', 'Discussion in Progress', 'Confirmed', 'Order Confirmed')
+             ORDER BY id DESC
+             LIMIT 1`
+          )
+          .get(email, rawPhone, tailorDesignId)) as { id: number; booking_number: string; status: string } | undefined;
 
     if (duplicateRow) {
       res.status(409).json({
@@ -10220,7 +10631,7 @@ export function registerApiRoutes(app: Express): void {
       const taskSess = buildTailorDesignMysterySessionResponse({
         designRow,
         sessionKey: taskSessionKeyInput,
-        userId: req.user!.id,
+        userId: req.user?.id ?? null,
       });
       if (
         !taskSess.unlockedSpecialPrice ||
@@ -10271,7 +10682,7 @@ export function registerApiRoutes(app: Express): void {
         String(designRow.tailor_name || ''),
         String(designRow.title || ''),
         designImageSnapshot,
-        req.user!.id,
+        requestUserId,
         fullName,
         rawAge,
         email,
@@ -10319,8 +10730,8 @@ export function registerApiRoutes(app: Express): void {
       message: STITCH_ORDER_CONFIRMATION_MESSAGE,
     });
   };
-  app.post('/api/customer/tailor-design-bookings', requireAuth, createCustomerStitchRequest);
-  app.post('/api/customer/stitch-requests', requireAuth, createCustomerStitchRequest);
+  app.post('/api/customer/tailor-design-bookings', optionalAuth, createCustomerStitchRequest);
+  app.post('/api/customer/stitch-requests', optionalAuth, createCustomerStitchRequest);
 
   // Admin Fashion Experience Configuration & Section Manager
   app.get('/api/admin/fashion-experience', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
@@ -11151,7 +11562,7 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    if (nextStatus === 'Order Confirmed' && (nextAgreedPrice === null || nextAgreedPrice <= 0)) {
+    if ((nextStatus === 'Order Confirmed' || nextStatus === 'Confirmed') && (nextAgreedPrice === null || nextAgreedPrice <= 0)) {
       const fallbackPrice = Number(existing.quoted_price_snapshot || existing.total_price || 0);
       if (fallbackPrice > 0) {
         nextAgreedPrice = fallbackPrice;
@@ -11250,7 +11661,7 @@ export function registerApiRoutes(app: Express): void {
            special_instructions = ?,
            internal_notes = ?,
            admin_notes = ?,
-           confirmed_at = CASE WHEN ? = 'Order Confirmed' THEN COALESCE(confirmed_at, datetime('now')) ELSE confirmed_at END,
+           confirmed_at = CASE WHEN ? IN ('Order Confirmed', 'Confirmed') THEN COALESCE(confirmed_at, datetime('now')) ELSE confirmed_at END,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -11354,10 +11765,10 @@ export function registerApiRoutes(app: Express): void {
       }
 
       const currentStatus = String(reqRow.status);
-      if (currentStatus !== 'Order Confirmed') {
+      if (currentStatus !== 'Order Confirmed' && currentStatus !== 'Confirmed') {
         db.exec('ROLLBACK;');
         res.status(400).json({
-          error: 'Only requests with status "Order Confirmed" can be converted into an order.',
+          error: 'Only requests with status "Confirmed" or "Order Confirmed" can be converted into an order.',
         });
         return;
       }

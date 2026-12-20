@@ -242,6 +242,8 @@ export const STITCH_REQUEST_STATUSES: StitchRequestStatus[] = [
   'Contact Pending',
   'Contacted',
   'Discussion in Progress',
+  'Confirmed',
+  'Rejected',
   'Order Confirmed',
   'Order Rejected',
   'Cancelled',
@@ -376,8 +378,7 @@ export function mapTailorDesignBooking(
   const legacyMappedStatus =
     row.status === 'Requested'
       ? 'New Request'
-      : row.status === 'Confirmed' ||
-          row.status === 'In Stitching' ||
+      : row.status === 'In Stitching' ||
           row.status === 'Completed' ||
           row.status === 'Deal Confirmed'
         ? 'Order Confirmed'

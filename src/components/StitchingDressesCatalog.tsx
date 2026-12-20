@@ -17,13 +17,12 @@ import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import type { TailorDesignBookingRecord, TailorDesignRecord } from '../shared/types';
 
-export function StitchingDressesCatalog() {
+export function StitchingDressesCatalog({ compact = false }: { compact?: boolean } = {}) {
   const {
     fashionConfig,
     tailorDesigns,
     customerUser,
     customerToken,
-    setAuthModalOpen,
     navigate,
     showToast,
   } = useStore();
@@ -165,6 +164,7 @@ export function StitchingDressesCatalog() {
       'Contact Pending',
       'Contacted',
       'Discussion in Progress',
+      'Confirmed',
       'Order Confirmed',
     ]);
     for (const bk of myRequests) {
@@ -179,11 +179,6 @@ export function StitchingDressesCatalog() {
     design: TailorDesignRecord,
     mode: 'normal' | 'task_completion' = 'normal'
   ) => {
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in to submit a stitching order request.');
-      return;
-    }
     const existingOpen = activeRequestByDesignId.get(design.id);
     if (existingOpen) {
       showToast(
@@ -221,11 +216,6 @@ export function StitchingDressesCatalog() {
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orderDesign || submitting) return;
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in to submit your request.');
-      return;
-    }
 
     const cleanName = fullName.trim();
     const ageNum = Number(age);
@@ -293,45 +283,47 @@ export function StitchingDressesCatalog() {
   return (
     <div className="space-y-8">
       {/* Search, Design Type Filter & Price Sort */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]">
-        <div className="md:col-span-5 relative">
-          <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search stitching designs, fabrics, styles..."
-            className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-          />
+      {!compact && (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]">
+          <div className="md:col-span-5 relative">
+            <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search stitching designs, fabrics, styles..."
+              className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            />
+          </div>
+          <div className="md:col-span-4">
+            <select
+              aria-label="Filter stitching designs"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            >
+              <option value="all">All Stitching Styles ({approvedGirlsDesigns.length})</option>
+              {designCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <select
+              aria-label="Sort stitching designs"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'newest' | 'price_asc' | 'price_desc')}
+              className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+            >
+              <option value="newest">Sort: Newest Designs</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
+            </select>
+          </div>
         </div>
-        <div className="md:col-span-4">
-          <select
-            aria-label="Filter stitching designs"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-          >
-            <option value="all">All Stitching Styles ({approvedGirlsDesigns.length})</option>
-            {designCategories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="md:col-span-3">
-          <select
-            aria-label="Sort stitching designs"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as 'newest' | 'price_asc' | 'price_desc')}
-            className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-          >
-            <option value="newest">Sort: Newest Designs</option>
-            <option value="price_asc">Price: Low to High</option>
-            <option value="price_desc">Price: High to Low</option>
-          </select>
-        </div>
-      </div>
+      )}
 
       {submittedBanner && (
         <div className="p-4 sm:p-5 rounded-2xl border border-[#16A34A]/40 bg-[#DCFCE7]/70 dark:bg-[#14532D]/35 flex items-start justify-between gap-3">
@@ -340,7 +332,7 @@ export function StitchingDressesCatalog() {
             <div className="space-y-1 text-xs sm:text-sm text-[#14532D] dark:text-[#DCFCE7]">
               <p className="font-semibold">Your Request Has Been Submitted!</p>
               <p>
-                Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details.
+                Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details. Please wait for our call.
               </p>
             </div>
           </div>
@@ -564,7 +556,7 @@ export function StitchingDressesCatalog() {
       )}
 
       {/* Signed-in Customer's Stitching Order Requests */}
-      {customerUser && myRequests.length > 0 && (
+      {!compact && customerUser && myRequests.length > 0 && (
         <div className="space-y-4 pt-6 border-t border-[#E8E4DC] dark:border-[#27272C]">
           <div>
             <h3 className="font-display text-xl sm:text-2xl font-semibold">
@@ -808,7 +800,7 @@ export function StitchingDressesCatalog() {
                 className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                <span>{submitting ? 'Submitting...' : 'Submit Request'}</span>
+                <span>{submitting ? 'Submitting...' : 'Order Confirm'}</span>
               </button>
             </div>
           </form>
@@ -829,6 +821,9 @@ export function StitchingDressesCatalog() {
 
             <p className="text-sm text-[#57544F] dark:text-[#D6D1C7] leading-relaxed">
               Our ZENZE Customer Care team will contact you within 12 hours to discuss your dress order and confirm the details.
+            </p>
+            <p className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE]">
+              Please wait for our call.
             </p>
 
             {lastSubmitted && (

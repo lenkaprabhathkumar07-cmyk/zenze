@@ -234,11 +234,9 @@ function HeroBannerSlider({
 
             <div className="absolute inset-0 max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 flex flex-col justify-end pb-9 sm:pb-14">
               <div className="max-w-2xl space-y-2.5 sm:space-y-3">
-                {banner.subtitle && (
-                  <p className="text-[11px] sm:text-xs tracking-[0.2em] uppercase text-[#E6D5B8] font-medium">
-                    {banner.subtitle}
-                  </p>
-                )}
+                <p className="text-[10px] sm:text-xs tracking-[0.26em] uppercase text-[#E6D5B8] font-semibold">
+                  {banner.subtitle ? `${banner.subtitle} · ${defaultTagline}` : defaultTagline}
+                </p>
                 <h1 className="font-display text-[clamp(1.75rem,4.8vw,3.75rem)] font-semibold text-white leading-[1.08] text-balance">
                   {banner.title}
                 </h1>

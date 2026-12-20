@@ -1425,6 +1425,8 @@ export type StitchRequestStatus =
   | 'Contact Pending'
   | 'Contacted'
   | 'Discussion in Progress'
+  | 'Confirmed'
+  | 'Rejected'
   | 'Order Confirmed'
   | 'Order Rejected'
   | 'Cancelled';
@@ -2056,10 +2058,96 @@ export type MysteryWorldBiome =
   | 'apothecary'
   | 'catacomb'
   | 'palazzo'
-  | 'conservatory';
+  | 'conservatory'
+  | 'mansion'
+  | 'hospital'
+  | 'prison'
+  | 'school'
+  | 'library'
+  | 'hotel'
+  | 'lab'
+  | 'mall'
+  | 'factory'
+  | 'garage'
+  | 'forest'
+  | 'waterfall'
+  | 'jungle'
+  | 'mountain_village'
+  | 'cave'
+  | 'mine'
+  | 'snow_mountain'
+  | 'desert_town'
+  | 'swamp'
+  | 'campground'
+  | 'city_street'
+  | 'railway'
+  | 'metro'
+  | 'airport'
+  | 'warehouse'
+  | 'ruined_mall'
+  | 'parking'
+  | 'construction'
+  | 'colony'
+  | 'tunnel'
+  | 'graveyard'
+  | 'chapel'
+  | 'church'
+  | 'orphanage'
+  | 'bunker'
+  | 'circus'
+  | 'theatre'
+  | 'museum'
+  | 'research_facility'
+  | 'ship'
+  | 'deep_sea'
+  | 'lighthouse'
+  | 'temple'
+  | 'water_facility'
+  | 'power_plant'
+  | 'dam'
+  | 'island'
+  | 'military_base'
+  | 'underground_city';
 
-export type Mystery3DFloorPattern = 'marble' | 'wood' | 'stone' | 'steel' | 'sandstone' | 'tile';
-export type Mystery3DMusicProfile = 'manor' | 'nautical' | 'ancient' | 'scifi' | 'clockwork';
+export type Mystery3DFloorPattern =
+  | 'marble'
+  | 'wood'
+  | 'stone'
+  | 'steel'
+  | 'sandstone'
+  | 'tile'
+  | 'grass'
+  | 'dirt'
+  | 'asphalt'
+  | 'concrete'
+  | 'snow'
+  | 'sand'
+  | 'gravel'
+  | 'water_stone';
+
+export type Mystery3DMusicProfile =
+  | 'manor'
+  | 'nautical'
+  | 'ancient'
+  | 'scifi'
+  | 'clockwork'
+  | 'forest'
+  | 'waterfall'
+  | 'garage'
+  | 'factory'
+  | 'graveyard'
+  | 'urban'
+  | 'indoor_echo'
+  | 'snow'
+  | 'desert'
+  | 'cave';
+
+export type MysteryEnvironmentCategory =
+  | 'indoor'
+  | 'nature'
+  | 'urban'
+  | 'horror'
+  | 'extreme';
 
 export interface Mystery3DRoomSpec {
   id: string;
@@ -2096,6 +2184,7 @@ export interface Mystery3DDoorSpec {
   lockedByItemLabel?: string | null;
   lockedBySwitchId?: string | null;
   lockedByMechanism?: boolean;
+  isLocked?: boolean;
   isOpen: boolean;
 }
 
@@ -2133,7 +2222,22 @@ export interface Mystery3DContainerSpec {
 export interface Mystery3DItemSpec {
   id: string;
   label: string;
-  itemType: 'brass_key' | 'silver_key' | 'emerald_key' | 'master_key' | 'gear' | 'crystal' | 'seal' | 'keycard' | 'medallion';
+  itemType:
+    | 'brass_key'
+    | 'silver_key'
+    | 'emerald_key'
+    | 'master_key'
+    | 'gear'
+    | 'crystal'
+    | 'seal'
+    | 'keycard'
+    | 'medallion'
+    | 'flashlight'
+    | 'battery'
+    | 'tool_prybar'
+    | 'puzzle_half_a'
+    | 'puzzle_half_b'
+    | 'note_item';
   x: number;
   y: number;
   z: number;
@@ -2141,6 +2245,19 @@ export interface Mystery3DItemSpec {
   parentContainerId?: string | null;
   collected: boolean;
   loreNote: string;
+  category?: 'key' | 'tool' | 'power' | 'puzzle' | 'relic' | 'note';
+  combinableWith?: string[];
+  combinesIntoLabel?: string;
+}
+
+export interface MysteryJournalEntry {
+  id: number | string;
+  gameId: number;
+  levelNumber: number;
+  entryType: 'auto_clue' | 'code' | 'door_lock' | 'item_note' | 'player_note';
+  title: string;
+  content: string;
+  createdAt: string;
 }
 
 export interface Mystery3DDocumentSpec {
@@ -2239,6 +2356,15 @@ export interface Mystery3DMechanismSpec {
 
 export interface Mystery3DSceneConfig {
   biome: MysteryWorldBiome;
+  locationId?: number;
+  environmentCategory?: MysteryEnvironmentCategory;
+  isOutdoor?: boolean;
+  skyTopHex?: string;
+  skyHorizonHex?: string;
+  groundOuterHex?: string;
+  hasWater?: boolean;
+  hasWaterfall?: boolean;
+  weatherEffect?: 'none' | 'storm' | 'rain' | 'snow' | 'mist';
   worldTitle: string;
   storyHook: string;
   chapterObjective: string;
@@ -2306,8 +2432,17 @@ export interface MysteryLevelPublicConfig {
   scene3d?: Mystery3DSceneConfig;
   // Runtime progress fields hydrated from server (never solutions)
   collectedItemIds?: string[];
+  heldItemIds?: string[];
+  droppedItems?: Record<string, { x: number; y: number; z: number }>;
+  consumedItemIds?: string[];
+  craftedItems?: Mystery3DItemSpec[];
   openedContainerIds?: string[];
   openedDoorIds?: string[];
+  unlockedDoorIds?: string[];
+  lockedDoorIds?: string[];
+  discoveredLockInfo?: Record<string, string>;
+  flashlightPowered?: boolean;
+  flashlightOn?: boolean;
   revealedSecretIds?: string[];
   inspectedDocIds?: string[];
   talkedNpcIds?: string[];
@@ -2315,6 +2450,7 @@ export interface MysteryLevelPublicConfig {
   disarmedTrapIds?: string[];
   mechanismSolved?: boolean;
   trapHits?: number;
+  journalEntries?: MysteryJournalEntry[];
   // Common hints & attempt state
   hintsTotal: 3;
   hintsUsed: number;

@@ -2,10 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
+import { seedGirlsTraditionalCatalog } from './girlsTraditionalSeed.ts';
 import { normalizePhoneNumber } from './smsOtp.ts';
 import { MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.ZENZE_DATA_DIR
+  ? path.resolve(process.env.ZENZE_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -14,9 +17,16 @@ export const DB_PATH = path.join(DATA_DIR, 'zenkart.db');
 export const UPLOAD_ROOT = UPLOADS_DIR;
 
 export const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA busy_timeout = 5000;');
+db.exec('PRAGMA busy_timeout = 10000;');
 db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+try {
+  const modeRow = db.prepare('PRAGMA journal_mode;').get() as { journal_mode?: string } | undefined;
+  if (String(modeRow?.journal_mode || '').toLowerCase() !== 'wal') {
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+} catch (walErr) {
+  console.warn('[ZENZE DB] Skipped WAL mode switch during concurrent access:', walErr);
+}
 
 export function initDatabase(): void {
   db.exec(`
@@ -1050,6 +1060,8 @@ export function initDatabase(): void {
         'Contact Pending',
         'Contacted',
         'Discussion in Progress',
+        'Confirmed',
+        'Rejected',
         'Order Confirmed',
         'Order Rejected',
         'Cancelled'
@@ -1297,14 +1309,26 @@ function runSchemaMigrations(): void {
     db.exec(`ALTER TABLE products ADD COLUMN supplier_contact TEXT NOT NULL DEFAULT '';`);
   }
 
-  const missingProdCodes = db
-    .prepare(`SELECT id, created_at FROM products WHERE product_code IS NULL OR product_code = ''`)
-    .all() as Array<{ id: number; created_at: string }>;
-  if (missingProdCodes.length > 0) {
+  const allProdCodes = db
+    .prepare(`SELECT id, product_code, created_at FROM products ORDER BY id ASC`)
+    .all() as Array<{ id: number; product_code: string | null; created_at: string }>;
+  if (allProdCodes.length > 0) {
+    const usedCodes = new Set<string>();
     const updCode = db.prepare(`UPDATE products SET product_code = ? WHERE id = ?`);
-    for (const row of missingProdCodes) {
+    for (const row of allProdCodes) {
+      const existing = String(row.product_code || '').trim();
+      if (existing && !usedCodes.has(existing)) {
+        usedCodes.add(existing);
+        continue;
+      }
       const yr = String(row.created_at || '').slice(0, 4) || String(new Date().getFullYear());
-      updCode.run(`ZKP-${yr}-${String(row.id).padStart(4, '0')}`, row.id);
+      let candidate = `ZKP-${yr}-${String(row.id).padStart(4, '0')}`;
+      let suffix = 1;
+      while (usedCodes.has(candidate)) {
+        candidate = `ZKP-${yr}-${String(row.id).padStart(4, '0')}-${suffix++}`;
+      }
+      usedCodes.add(candidate);
+      updCode.run(candidate, row.id);
     }
   }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_products_product_code ON products(product_code);`);
@@ -2177,6 +2201,34 @@ function runSchemaMigrations(): void {
     );
   }
 
+  // 20b. Safe idempotent brand tagline migration -> "STYLE WITHOUT LIMITS."
+  const taglineMigratedDone = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'brand_tagline_style_without_limits_done'`)
+    .get();
+  if (!taglineMigratedDone) {
+    const newTagline = 'STYLE WITHOUT LIMITS.';
+    for (const settingKey of ['website_settings', 'brand_identity'] as const) {
+      const row = db
+        .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
+        .get(settingKey) as { value_json: string } | undefined;
+      if (row) {
+        try {
+          const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
+          parsed.tagline = newTagline;
+          db.prepare(`UPDATE admin_settings SET value_json = ?, updated_at = datetime('now') WHERE key = ?`).run(
+            JSON.stringify(parsed),
+            settingKey
+          );
+        } catch {
+          /* ignore malformed settings JSON */
+        }
+      }
+    }
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('brand_tagline_style_without_limits_done', ?)`).run(
+      JSON.stringify({ tagline: newTagline, migratedAt: new Date().toISOString() })
+    );
+  }
+
   // 21. AI Admin Assistant, Studio Views, Smart Tasks & Games, Task Pricing Mode
   const prodCols4 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
   const prodColNames4 = new Set(prodCols4.map((c) => c.name));
@@ -2397,6 +2449,8 @@ function runSchemaMigrations(): void {
   if (
     tdbSchema?.sql &&
     (!tdbSchema.sql.includes("'Order Confirmed'") ||
+      !tdbSchema.sql.includes("'Confirmed'") ||
+      !tdbSchema.sql.includes("'Rejected'") ||
       !tdbColNames.has('converted_order_id') ||
       !tdbColNames.has('customer_age') ||
       !tdbColNames.has('selected_size') ||
@@ -2443,6 +2497,8 @@ function runSchemaMigrations(): void {
             'Contact Pending',
             'Contacted',
             'Discussion in Progress',
+            'Confirmed',
+            'Rejected',
             'Order Confirmed',
             'Order Rejected',
             'Cancelled'
@@ -2498,15 +2554,16 @@ function runSchemaMigrations(): void {
           estimated_delivery_days,
           CASE status
             WHEN 'Requested' THEN 'New Request'
-            WHEN 'Confirmed' THEN 'Order Confirmed'
             WHEN 'In Stitching' THEN 'Order Confirmed'
             WHEN 'Completed' THEN 'Order Confirmed'
-            WHEN 'Deal Confirmed' THEN 'Order Confirmed'
-            WHEN 'Deal Rejected' THEN 'Order Rejected'
+            WHEN 'Deal Confirmed' THEN 'Confirmed'
+            WHEN 'Deal Rejected' THEN 'Rejected'
             WHEN 'New Request' THEN 'New Request'
             WHEN 'Contact Pending' THEN 'Contact Pending'
             WHEN 'Contacted' THEN 'Contacted'
             WHEN 'Discussion in Progress' THEN 'Discussion in Progress'
+            WHEN 'Confirmed' THEN 'Confirmed'
+            WHEN 'Rejected' THEN 'Rejected'
             WHEN 'Order Confirmed' THEN 'Order Confirmed'
             WHEN 'Order Rejected' THEN 'Order Rejected'
             WHEN 'Cancelled' THEN 'Cancelled'
@@ -3222,7 +3279,7 @@ function seedInitialData(): void {
       'website_settings',
       JSON.stringify({
         brandName: 'ZENZE',
-        tagline: 'Your Vision, Our Creation.',
+        tagline: 'STYLE WITHOUT LIMITS.',
         announcementText: 'Complimentary standard delivery on orders above ₹4,999 · Custom-Stitched pieces ship in 10–14 days',
         showAnnouncement: true,
         heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
@@ -3240,7 +3297,7 @@ function seedInitialData(): void {
     'brand_identity',
     JSON.stringify({
       brandName: 'ZENZE',
-      tagline: 'Your Vision, Our Creation.',
+      tagline: 'STYLE WITHOUT LIMITS.',
       subTagline: 'Crafted Couture & Modern Ready-to-Wear',
       logoVersion: 'zenze-v1-monochrome',
       primaryLogoLight: '/brand/zenze-primary-black.svg',
@@ -4249,6 +4306,21 @@ function seedInitialData(): void {
     CREATE INDEX IF NOT EXISTS idx_cma_user ON customer_mystery_assignments(user_id, target_type, target_id);
     CREATE INDEX IF NOT EXISTS idx_cmls_lookup ON customer_mystery_level_states(session_key, target_type, target_id, slot_index);
     CREATE INDEX IF NOT EXISTS idx_cmls_game ON customer_mystery_level_states(game_id, status);
+
+    CREATE TABLE IF NOT EXISTS customer_mystery_journals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      game_id INTEGER NOT NULL REFERENCES mystery_games(id) ON DELETE CASCADE,
+      level_number INTEGER NOT NULL DEFAULT 1,
+      entry_type TEXT NOT NULL CHECK (entry_type IN ('auto_clue', 'code', 'door_lock', 'item_note', 'player_note')) DEFAULT 'player_note',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cmj_lookup ON customer_mystery_journals(session_key, game_id);
+    CREATE INDEX IF NOT EXISTS idx_cmj_user ON customer_mystery_journals(user_id, game_id);
   `);
 
   const upsertMysteryGame = db.prepare(`
@@ -4306,6 +4378,20 @@ function seedInitialData(): void {
       JSON.stringify({ migratedAt: new Date().toISOString(), engine: 'threejs-3d', mysteryGamesCount: MYSTERY_GAMES_CATALOG.length })
     );
   }
+
+  const mystery50LocsMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_mystery_50_locations_v3_migrated'`)
+    .get();
+  if (!mystery50LocsMigrated) {
+    for (const g of MYSTERY_GAMES_CATALOG) {
+      upsertMysteryGame.run(g.id, g.slug, g.title, g.category, g.mechanic, g.variantKey, g.tagline, g.rulesSummary);
+    }
+    db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_mystery_50_locations_v3_migrated', ?)`).run(
+      JSON.stringify({ migratedAt: new Date().toISOString(), locationsCount: MYSTERY_GAMES_CATALOG.length })
+    );
+  }
+
+  seedGirlsTraditionalCatalog(db);
 }
 
 function seedProducts(): void {
@@ -4320,14 +4406,14 @@ function seedProducts(): void {
 
   const insertProd = db.prepare(`
     INSERT INTO products (
-      slug, name, product_type, category_id, collection_name, description,
+      slug, product_code, name, product_type, category_id, collection_name, description,
       is_published, is_trending, is_new_arrival,
       fabric_name, fabric_composition, fabric_quality, dress_material,
       dress_length, neck_design, sleeve_type, sleeve_length, fit_type, pattern,
       shoulder_details, waist_details, lining_details, embroidery_details,
       customization_options_json, washing_instructions, country_of_origin,
       preparation_or_stitching_time, return_policy, advance_percentage
-    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'India', ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'India', ?, ?, ?)
   `);
 
   const insertPricing = db.prepare(`
@@ -4358,6 +4444,7 @@ function seedProducts(): void {
   const p1 = Number(
     insertProd.run(
       'royal-zari-silk-anarkali',
+      'ZKP-SEED-0001',
       'Zari Embroidered Pure Silk Anarkali',
       'ready_to_ship',
       catMap.get('anarkali-festive') || 1,
@@ -4405,6 +4492,7 @@ function seedProducts(): void {
   const p2 = Number(
     insertProd.run(
       'emerald-heirloom-bridal-lehenga',
+      'ZKP-SEED-0002',
       'Emerald Heirloom Raw Silk Lehenga',
       'custom_stitching',
       catMap.get('bridal-lehengas') || 2,
@@ -4451,6 +4539,7 @@ function seedProducts(): void {
   const p3 = Number(
     insertProd.run(
       'obsidian-pleated-wrap-midi',
+      'ZKP-SEED-0003',
       'Obsidian Architectural Wrap Midi Dress',
       'ready_to_ship',
       catMap.get('tailored-evening') || 3,
@@ -4497,6 +4586,7 @@ function seedProducts(): void {
   const p4 = Number(
     insertProd.run(
       'ivory-raw-silk-bandhgala',
+      'ZKP-SEED-0004',
       'Ivory Raw Silk Tailored Bandhgala Set',
       'custom_stitching',
       catMap.get('mens-bandhgala') || 4,
@@ -4543,6 +4633,7 @@ function seedProducts(): void {
   const p5 = Number(
     insertProd.run(
       'cobalt-draped-silk-saree-gown',
+      'ZKP-SEED-0005',
       'Royal Cobalt Sculpted Draped Saree Gown',
       'custom_stitching',
       catMap.get('draped-saree-gowns') || 5,

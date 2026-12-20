@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { GitCompareArrows, Heart, Star } from 'lucide-react';
+import { GitCompareArrows, Heart, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
 import { DeliveryGuaranteeBadge } from './DeliveryGuaranteeBadge';
+import { DirectReadyMadeOrderModal } from './DirectReadyMadeOrderModal';
 import { SmartImage } from './SmartImage';
 
-export function ProductCard({ product }: { product: Product }) {
+export function ProductCard({
+  product,
+  showDescription = false,
+}: {
+  product: Product;
+  showDescription?: boolean;
+}) {
   const { navigate, wishlistIds, toggleWishlist, compareIds, toggleCompare } = useStore();
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
   const isVariantAvailable = (v: Product['variants'][number] | undefined) =>
     Boolean(
       v &&
@@ -68,6 +76,13 @@ export function ProductCard({ product }: { product: Product }) {
         .filter((inv) => product.productType === 'custom_stitching' || inv.stockQty > 0)
         .map((inv) => inv.sizeCode)
     : [];
+
+  const [selectedSize, setSelectedSize] = useState<string>(() => availableSizes[0] || '');
+  useEffect(() => {
+    if (!availableSizes.includes(selectedSize)) {
+      setSelectedSize(availableSizes[0] || '');
+    }
+  }, [product.id, selectedVariantIdx, availableSizes.join('|')]);
 
   const isWishlisted = wishlistIds.includes(product.id);
   const isCompared = compareIds.includes(product.id);
@@ -132,6 +147,12 @@ export function ProductCard({ product }: { product: Product }) {
             </h3>
           </button>
 
+          {showDescription && product.description && (
+            <p className="text-xs text-[#6B6862] dark:text-[#A39F97] line-clamp-2 leading-relaxed">
+              {product.description}
+            </p>
+          )}
+
           {reviewCount > 0 && (
             <div className="inline-flex items-center gap-1 text-[11px] font-medium text-[#141413] dark:text-[#F5F3EE]">
               <Star className="w-3.5 h-3.5 fill-[#B45309] text-[#B45309]" />
@@ -179,14 +200,23 @@ export function ProductCard({ product }: { product: Product }) {
               <span className="text-[10px] font-medium uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] mr-0.5">
                 Sizes
               </span>
-              {availableSizes.map((sz) => (
-                <span
-                  key={sz}
-                  className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-medium rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE]"
-                >
-                  {sz}
-                </span>
-              ))}
+              {availableSizes.map((sz) => {
+                const isSelected = selectedSize === sz;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setSelectedSize(sz)}
+                    className={`px-1.5 py-0.5 text-[10px] font-mono-tabular font-medium rounded border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413]'
+                        : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F]'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <p className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
@@ -257,6 +287,17 @@ export function ProductCard({ product }: { product: Product }) {
           />
 
           <div className="flex items-center gap-2">
+            {product.productType === 'ready_to_ship' && (
+              <button
+                type="button"
+                disabled={!activeVariantAvailable || availableSizes.length === 0}
+                onClick={() => setOrderModalOpen(true)}
+                className="min-h-[40px] px-3 py-2 rounded-md bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Order</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigate(`/product/${product.slug}`)}
@@ -281,6 +322,15 @@ export function ProductCard({ product }: { product: Product }) {
           </div>
         </div>
       </div>
+
+      {orderModalOpen && (
+        <DirectReadyMadeOrderModal
+          product={product}
+          initialVariantId={activeVariant?.id}
+          initialSize={selectedSize}
+          onClose={() => setOrderModalOpen(false)}
+        />
+      )}
     </article>
   );
 }

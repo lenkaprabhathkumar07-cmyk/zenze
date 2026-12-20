@@ -324,8 +324,8 @@ export function DriverPickupDashboard() {
     return (
       <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] flex flex-col">
         <header className="h-14 px-3 sm:px-5 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141418] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <BrandLogo variant="simplified" imgClassName="h-6" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo variant="simplified" imgClassName="h-6" showTagline taglineClassName="mt-0.5 text-[7px] font-semibold tracking-[0.16em]" />
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#B5B0A8] truncate">
               Driver Portal
             </span>

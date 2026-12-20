@@ -21,7 +21,9 @@ import type {
   AdminMysteryLevelPreview,
   CustomerMysterySession,
   CustomerMysterySlotItem,
+  Mystery3DItemSpec,
   MysteryDifficultyTier,
+  MysteryJournalEntry,
   MysteryLevelPublicConfig,
   MysteryLevelStatus,
   ProductType,
@@ -83,6 +85,199 @@ function getActiveMysteryPool(): {
   return { activeGameIds, disabledLevelsByGame };
 }
 
+export function getGameMysteryJournalEntries(params: {
+  sessionKey: string;
+  userId?: number | null;
+  gameId: number;
+}): MysteryJournalEntry[] {
+  const rows = db
+    .prepare(
+      `SELECT id, game_id, level_number, entry_type, title, content, created_at
+       FROM customer_mystery_journals
+       WHERE game_id = ?
+         AND (session_key = ? OR (? IS NOT NULL AND user_id = ?))
+       ORDER BY id DESC
+       LIMIT 150`
+    )
+    .all(params.gameId, params.sessionKey, params.userId ?? null, params.userId ?? null) as Array<{
+    id: number;
+    game_id: number;
+    level_number: number;
+    entry_type: string;
+    title: string;
+    content: string;
+    created_at: string;
+  }>;
+
+  return rows.map((r) => ({
+    id: Number(r.id),
+    gameId: Number(r.game_id),
+    levelNumber: Number(r.level_number),
+    entryType: String(r.entry_type) as MysteryJournalEntry['entryType'],
+    title: String(r.title || ''),
+    content: String(r.content || ''),
+    createdAt: String(r.created_at || ''),
+  }));
+}
+
+function upsertAutoMysteryJournalEntry(params: {
+  sessionKey: string;
+  userId?: number | null;
+  gameId: number;
+  levelNumber: number;
+  entryType: 'auto_clue' | 'code' | 'door_lock' | 'item_note';
+  title: string;
+  content: string;
+}): void {
+  const cleanTitle = String(params.title || '').trim().slice(0, 140);
+  const cleanContent = String(params.content || '').trim().slice(0, 1000);
+  if (!cleanContent) return;
+
+  const existing = db
+    .prepare(
+      `SELECT id FROM customer_mystery_journals
+       WHERE game_id = ?
+         AND (session_key = ? OR (? IS NOT NULL AND user_id = ?))
+         AND title = ?
+         AND content = ?
+       LIMIT 1`
+    )
+    .get(
+      params.gameId,
+      params.sessionKey,
+      params.userId ?? null,
+      params.userId ?? null,
+      cleanTitle,
+      cleanContent
+    ) as { id: number } | undefined;
+
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO customer_mystery_journals (
+         session_key, user_id, game_id, level_number, entry_type, title, content
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      params.sessionKey,
+      params.userId ?? null,
+      params.gameId,
+      params.levelNumber,
+      params.entryType,
+      cleanTitle,
+      cleanContent
+    );
+  }
+}
+
+export function addPlayerMysteryJournalNote(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  userId?: number | null;
+  title?: string;
+  content: string;
+}): { ok: boolean; entry?: MysteryJournalEntry; error?: string } {
+  startMysterySlot({
+    sessionKey: params.sessionKey,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    slotIndex: params.slotIndex,
+    userId: params.userId,
+  });
+
+  const row = db
+    .prepare(
+      `SELECT game_id, level_number FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as
+    | { game_id: number; level_number: number }
+    | undefined;
+
+  if (!row) return { ok: false, error: 'Level slot not found.' };
+
+  const cleanContent = String(params.content || '').trim().slice(0, 1000);
+  if (!cleanContent) {
+    return { ok: false, error: 'Please enter a note before saving.' };
+  }
+  const cleanTitle =
+    String(params.title || '').trim().slice(0, 120) ||
+    `Field Note (Lvl ${Number(row.level_number)})`;
+
+  const info = db
+    .prepare(
+      `INSERT INTO customer_mystery_journals (
+         session_key, user_id, game_id, level_number, entry_type, title, content
+       ) VALUES (?, ?, ?, ?, 'player_note', ?, ?)`
+    )
+    .run(
+      params.sessionKey,
+      params.userId ?? null,
+      Number(row.game_id),
+      Number(row.level_number),
+      cleanTitle,
+      cleanContent
+    );
+
+  const inserted = db
+    .prepare(
+      `SELECT id, game_id, level_number, entry_type, title, content, created_at
+       FROM customer_mystery_journals WHERE id = ?`
+    )
+    .get(Number(info.lastInsertRowid)) as {
+    id: number;
+    game_id: number;
+    level_number: number;
+    entry_type: string;
+    title: string;
+    content: string;
+    created_at: string;
+  };
+
+  return {
+    ok: true,
+    entry: {
+      id: Number(inserted.id),
+      gameId: Number(inserted.game_id),
+      levelNumber: Number(inserted.level_number),
+      entryType: 'player_note',
+      title: String(inserted.title),
+      content: String(inserted.content),
+      createdAt: String(inserted.created_at),
+    },
+  };
+}
+
+export function deletePlayerMysteryJournalNote(params: {
+  sessionKey: string;
+  userId?: number | null;
+  noteId: number;
+}): { ok: boolean; error?: string } {
+  const row = db
+    .prepare(
+      `SELECT id, entry_type, session_key, user_id FROM customer_mystery_journals WHERE id = ?`
+    )
+    .get(params.noteId) as
+    | { id: number; entry_type: string; session_key: string; user_id: number | null }
+    | undefined;
+
+  if (!row) {
+    return { ok: false, error: 'Note not found.' };
+  }
+  const owned =
+    String(row.session_key) === params.sessionKey ||
+    (params.userId && row.user_id && Number(row.user_id) === params.userId);
+  if (!owned) {
+    return { ok: false, error: 'Unauthorized note access.' };
+  }
+  if (row.entry_type !== 'player_note') {
+    return { ok: false, error: 'Auto-logged evidence notes cannot be deleted.' };
+  }
+
+  db.prepare(`DELETE FROM customer_mystery_journals WHERE id = ?`).run(params.noteId);
+  return { ok: true };
+}
+
 function hydrateSlotPublicConfig(params: {
   gameId: number;
   levelNumber: number;
@@ -90,6 +285,8 @@ function hydrateSlotPublicConfig(params: {
   runtimeJson: string;
   attemptsUsed: number;
   maxAttempts: number;
+  sessionKey?: string;
+  userId?: number | null;
 }): MysteryLevelPublicConfig {
   const gameMeta = MYSTERY_GAME_MAP.get(params.gameId) || MYSTERY_GAMES_CATALOG[0];
   let pub: Partial<MysteryLevelPublicConfig> = {};
@@ -112,17 +309,50 @@ function hydrateSlotPublicConfig(params: {
 
   const toStrArray = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x)) : []);
   const collectedItemIds = toStrArray(rt.collectedItemIds);
+  const consumedItemIds = toStrArray(rt.consumedItemIds);
+  const droppedItems: Record<string, { x: number; y: number; z: number }> =
+    rt.droppedItems && typeof rt.droppedItems === 'object'
+      ? (rt.droppedItems as Record<string, { x: number; y: number; z: number }>)
+      : {};
+  const craftedItems: Mystery3DItemSpec[] = Array.isArray(rt.craftedItems)
+    ? (rt.craftedItems as Mystery3DItemSpec[])
+    : [];
+  const discoveredLockInfo: Record<string, string> =
+    rt.discoveredLockInfo && typeof rt.discoveredLockInfo === 'object'
+      ? (rt.discoveredLockInfo as Record<string, string>)
+      : {};
+
   const openedContainerIds = toStrArray(rt.openedContainerIds);
   const openedDoorIds = toStrArray(rt.openedDoorIds);
+  const unlockedDoorSet = new Set<string>([...toStrArray(rt.unlockedDoorIds), ...openedDoorIds]);
+  const lockedDoorIds = toStrArray(rt.lockedDoorIds);
+  const lockedDoorSet = new Set<string>(lockedDoorIds);
   const revealedSecretIds = toStrArray(rt.revealedSecretIds);
   const inspectedDocIds = toStrArray(rt.inspectedDocIds);
   const talkedNpcIds = toStrArray(rt.talkedNpcIds);
   const toggledSwitchIds = toStrArray(rt.toggledSwitchIds);
   const disarmedTrapIds = toStrArray(rt.disarmedTrapIds);
   const mechanismSolved = Boolean(rt.mechanismSolved);
+  const flashlightPowered = Boolean(rt.flashlightPowered);
+  const flashlightOn = Boolean(rt.flashlightOn);
   const trapHits = typeof rt.trapHits === 'number' ? rt.trapHits : 0;
 
+  const consSet = new Set(consumedItemIds);
+  const colSet = new Set(collectedItemIds);
+  const craftedSet = new Set(craftedItems.map((c) => c.id));
+  const heldItemIds = Array.from(new Set([...collectedItemIds, ...craftedItems.map((c) => c.id)])).filter(
+    (id) => !consSet.has(id) && !Object.prototype.hasOwnProperty.call(droppedItems, id)
+  );
+
   const hintsRevealed = Array.isArray(rt.hintsRevealed) ? (rt.hintsRevealed as string[]).slice(0, 3) : [];
+  const journalEntries = params.sessionKey
+    ? getGameMysteryJournalEntries({
+        sessionKey: params.sessionKey,
+        userId: params.userId ?? null,
+        gameId: params.gameId,
+      })
+    : [];
+
   const merged: MysteryLevelPublicConfig = {
     gameId: params.gameId,
     gameSlug: gameMeta.slug,
@@ -137,8 +367,18 @@ function hydrateSlotPublicConfig(params: {
     rulesSummary: dbGame?.rules_summary ? String(dbGame.rules_summary) : gameMeta.rulesSummary,
     ...pub,
     collectedItemIds,
+    heldItemIds,
+    droppedItems,
+    consumedItemIds,
+    craftedItems,
     openedContainerIds,
     openedDoorIds,
+    unlockedDoorIds: Array.from(unlockedDoorSet),
+    lockedDoorIds,
+    discoveredLockInfo,
+    flashlightPowered,
+    flashlightOn,
+    journalEntries,
     revealedSecretIds,
     inspectedDocIds,
     talkedNpcIds,
@@ -155,7 +395,63 @@ function hydrateSlotPublicConfig(params: {
   };
 
   if (merged.scene3d) {
-    const colSet = new Set(collectedItemIds);
+    const tallCeilingBiomes = new Set([
+      'garage', 'factory', 'airport', 'warehouse', 'power_plant',
+      'church', 'chapel', 'mall', 'ruined_mall', 'theatre',
+      'museum', 'underground_city', 'circus', 'water_facility', 'railway',
+    ]);
+    const ceilingH = gameMeta.isOutdoor
+      ? 8.0
+      : tallCeilingBiomes.has(gameMeta.biome)
+        ? 5.8
+        : gameMeta.biome === 'mansion' || gameMeta.biome === 'library'
+          ? 5.0
+          : 4.4;
+    const actTail = merged.scene3d.worldTitle.includes('—')
+      ? merged.scene3d.worldTitle.split('—').slice(1).join('—').trim()
+      : `Level ${params.levelNumber}`;
+    merged.scene3d = {
+      ...merged.scene3d,
+      biome: gameMeta.biome,
+      locationId: gameMeta.id,
+      environmentCategory: gameMeta.environmentCategory,
+      isOutdoor: gameMeta.isOutdoor,
+      skyTopHex: gameMeta.skyTopHex,
+      skyHorizonHex: gameMeta.skyHorizonHex,
+      groundOuterHex: gameMeta.groundOuterHex,
+      hasWater: gameMeta.hasWater,
+      hasWaterfall: gameMeta.hasWaterfall,
+      weatherEffect: gameMeta.weatherEffect,
+      worldTitle: `${gameMeta.title} — ${actTail}`,
+      storyHook: gameMeta.tagline,
+      musicProfile: gameMeta.musicProfile,
+      theme: {
+        ...merged.scene3d.theme,
+        wallHex: gameMeta.palette.wallHex,
+        floorHex: gameMeta.palette.floorHex,
+        ceilingHex: gameMeta.palette.ceilingHex,
+        accentHex: gameMeta.palette.accentHex,
+        fogHex: gameMeta.palette.fogHex,
+        fogDensity: gameMeta.isOutdoor ? 0.008 : 0.006,
+        ambientHex: gameMeta.palette.ambientHex,
+        keyLightHex: gameMeta.palette.keyLightHex,
+        floorPattern: gameMeta.floorPattern,
+      },
+      rooms: merged.scene3d.rooms.map((r) => ({
+        ...r,
+        h: r.id === 'room_main' || r.id === 'room_vault' ? ceilingH : Math.max(4.1, ceilingH - 0.5),
+      })),
+      items: merged.scene3d.items.map((it) =>
+        it.id === 'key_brass' ? { ...it, label: gameMeta.artifactMotif, colorHex: gameMeta.palette.accentHex } : it
+      ),
+    };
+  }
+  merged.gameTitle = dbGame?.title ? String(dbGame.title) : gameMeta.title;
+  merged.category = dbGame?.category ? String(dbGame.category) : gameMeta.category;
+  merged.promptTitle = gameMeta.title;
+  merged.promptText = gameMeta.tagline;
+
+  if (merged.scene3d) {
     const contSet = new Set(openedContainerIds);
     const doorSet = new Set(openedDoorIds);
     const secSet = new Set(revealedSecretIds);
@@ -163,11 +459,40 @@ function hydrateSlotPublicConfig(params: {
     const npcSet = new Set(talkedNpcIds);
     const swSet = new Set(toggledSwitchIds);
     const trSet = new Set(disarmedTrapIds);
+
+    const existingItemIds = new Set(merged.scene3d.items.map((it) => it.id));
+    const allItems = [
+      ...merged.scene3d.items,
+      ...craftedItems.filter((ci) => !existingItemIds.has(ci.id)),
+    ];
+
     merged.scene3d = {
       ...merged.scene3d,
-      items: merged.scene3d.items.map((it) => ({ ...it, collected: it.collected || colSet.has(it.id) })),
+      items: allItems.map((it) => {
+        const dropPos = droppedItems[it.id];
+        const isHeldOrPicked = colSet.has(it.id) || craftedSet.has(it.id) || it.collected;
+        const isConsumed = consSet.has(it.id);
+        return {
+          ...it,
+          x: dropPos ? dropPos.x : it.x,
+          y: dropPos ? dropPos.y : it.y,
+          z: dropPos ? dropPos.z : it.z,
+          parentContainerId: dropPos ? null : it.parentContainerId,
+          collected: isConsumed || (isHeldOrPicked && !dropPos),
+        };
+      }),
       containers: merged.scene3d.containers.map((c) => ({ ...c, opened: c.opened || contSet.has(c.id) })),
-      doors: merged.scene3d.doors.map((d) => ({ ...d, isOpen: d.isOpen || doorSet.has(d.id) })),
+      doors: merged.scene3d.doors.map((d) => {
+        const isOpen = d.isOpen || doorSet.has(d.id);
+        const isLocked = d.lockedByMechanism
+          ? !mechanismSolved
+          : d.lockedBySwitchId
+            ? !swSet.has(d.lockedBySwitchId)
+            : d.lockedByItemId
+              ? lockedDoorSet.has(d.id) || !unlockedDoorSet.has(d.id)
+              : false;
+        return { ...d, isOpen, isLocked };
+      }),
       secretPassages: merged.scene3d.secretPassages.map((s) => ({
         ...s,
         revealed: s.revealed || secSet.has(s.id),
@@ -249,6 +574,9 @@ export function bindGuestMysterySessionToUser(sessionKey: string | undefined, us
 
   db.prepare(
     `UPDATE customer_mystery_level_states SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+  ).run(userId, cleanKey);
+  db.prepare(
+    `UPDATE customer_mystery_journals SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
   ).run(userId, cleanKey);
 }
 
@@ -486,6 +814,8 @@ export function buildCustomerMysterySessionResponse(params: {
       runtimeJson: String(row.runtime_state_json || '{}'),
       attemptsUsed: Number(row.attempts_used || 0),
       maxAttempts: Number(row.max_attempts || 6),
+      sessionKey: cleanKey,
+      userId: params.userId ?? null,
     });
 
     return {
@@ -639,6 +969,8 @@ export function buildTailorDesignMysterySessionResponse(params: {
       runtimeJson: String(row.runtime_state_json || '{}'),
       attemptsUsed: Number(row.attempts_used || 0),
       maxAttempts: Number(row.max_attempts || 6),
+      sessionKey: cleanKey,
+      userId: params.userId ?? null,
     });
     return {
       slotIndex: Number(row.slot_index),
@@ -780,6 +1112,18 @@ export function revealMysterySlotHint(params: {
      WHERE id = ?`
   ).run(JSON.stringify(hintOutcome.runtimeState), hintOutcome.hintsUsed, Number(row.id));
 
+  if (hintOutcome.revealedNow) {
+    upsertAutoMysteryJournalEntry({
+      sessionKey: params.sessionKey,
+      userId: params.userId ?? null,
+      gameId,
+      levelNumber,
+      entryType: 'auto_clue',
+      title: `Field Hint #${hintOutcome.hintsUsed} (Lvl ${levelNumber})`,
+      content: hintOutcome.revealedNow,
+    });
+  }
+
   return {
     revealedNow: hintOutcome.revealedNow,
     hintsUsed: hintOutcome.hintsUsed,
@@ -856,6 +1200,20 @@ export function performMysterySlotAction(params: {
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(JSON.stringify(result.runtimeState), result.feedback, Number(row.id));
+  }
+
+  if (Array.isArray(result.autoJournal)) {
+    for (const jEntry of result.autoJournal) {
+      upsertAutoMysteryJournalEntry({
+        sessionKey: params.sessionKey,
+        userId: params.userId ?? null,
+        gameId,
+        levelNumber,
+        entryType: jEntry.entryType,
+        title: jEntry.title,
+        content: jEntry.content,
+      });
+    }
   }
 
   return {

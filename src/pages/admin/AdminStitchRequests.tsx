@@ -32,8 +32,10 @@ import type {
 
 const STITCH_REQUEST_STATUSES: StitchRequestStatus[] = [
   'New Request',
-  'Contact Pending',
   'Contacted',
+  'Confirmed',
+  'Rejected',
+  'Contact Pending',
   'Discussion in Progress',
   'Order Confirmed',
   'Order Rejected',
@@ -46,7 +48,9 @@ const STATUS_BADGE_MAP: Record<StitchRequestStatus, string> = {
   Contacted: 'bg-[#DBEAFE] text-[#1E40AF] dark:bg-[#1E3A8A]/50 dark:text-[#93C5FD]',
   'Discussion in Progress':
     'bg-[#E0E7FF] text-[#3730A3] dark:bg-[#312E81]/60 dark:text-[#C7D2FE]',
+  Confirmed: 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]',
   'Order Confirmed': 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]',
+  Rejected: 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]',
   'Order Rejected': 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]',
   Cancelled: 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#9CA3AF]',
 };
@@ -859,6 +863,11 @@ export function AdminStitchRequests({
                               </>
                             )}
                           </div>
+                          {(req.internalNotes || req.adminNotes) && (
+                            <div className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] truncate">
+                              <strong>Admin Notes:</strong> {req.internalNotes || req.adminNotes}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1183,26 +1192,30 @@ export function AdminStitchRequests({
                             >
                               {savingId === req.id ? 'Saving...' : 'Save Request Updates'}
                             </button>
-                            {draft.status !== 'Order Confirmed' && !req.convertedOrderId && (
-                              <button
-                                type="button"
-                                disabled={savingId === req.id}
-                                onClick={() => handleSaveRequest(req, 'Order Confirmed')}
-                                className="px-3.5 py-2 rounded-lg border border-[#15803D] text-[#15803D] dark:text-[#86EFAC] font-semibold cursor-pointer"
-                              >
-                                Confirm Order
-                              </button>
-                            )}
-                            {draft.status !== 'Order Rejected' && !req.convertedOrderId && (
-                              <button
-                                type="button"
-                                disabled={savingId === req.id}
-                                onClick={() => handleSaveRequest(req, 'Order Rejected')}
-                                className="px-3.5 py-2 rounded-lg border border-[#DC2626] text-[#DC2626] font-semibold cursor-pointer"
-                              >
-                                Reject Order
-                              </button>
-                            )}
+                            {draft.status !== 'Confirmed' &&
+                              draft.status !== 'Order Confirmed' &&
+                              !req.convertedOrderId && (
+                                <button
+                                  type="button"
+                                  disabled={savingId === req.id}
+                                  onClick={() => handleSaveRequest(req, 'Confirmed')}
+                                  className="px-3.5 py-2 rounded-lg border border-[#15803D] text-[#15803D] dark:text-[#86EFAC] font-semibold cursor-pointer"
+                                >
+                                  Mark Confirmed
+                                </button>
+                              )}
+                            {draft.status !== 'Rejected' &&
+                              draft.status !== 'Order Rejected' &&
+                              !req.convertedOrderId && (
+                                <button
+                                  type="button"
+                                  disabled={savingId === req.id}
+                                  onClick={() => handleSaveRequest(req, 'Rejected')}
+                                  className="px-3.5 py-2 rounded-lg border border-[#DC2626] text-[#DC2626] font-semibold cursor-pointer"
+                                >
+                                  Mark Rejected
+                                </button>
+                              )}
                           </div>
 
                           {req.convertedOrderNumber ? (
@@ -1217,13 +1230,13 @@ export function AdminStitchRequests({
                               type="button"
                               disabled={
                                 convertingId === req.id ||
-                                draft.status !== 'Order Confirmed' ||
+                                (draft.status !== 'Confirmed' && draft.status !== 'Order Confirmed') ||
                                 !Number(draft.agreedPrice)
                               }
                               onClick={() => handleConvertToOrder(req)}
                               title={
-                                draft.status !== 'Order Confirmed'
-                                  ? 'Set status to Order Confirmed first before converting to an Order.'
+                                draft.status !== 'Confirmed' && draft.status !== 'Order Confirmed'
+                                  ? 'Set status to Confirmed first before converting to an Order.'
                                   : 'Create an official ZENZE Order from this confirmed request'
                               }
                               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"

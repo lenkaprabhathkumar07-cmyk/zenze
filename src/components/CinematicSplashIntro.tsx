@@ -126,7 +126,7 @@ export function CinematicSplashIntro({ onComplete }: CinematicSplashIntroProps) 
           }}
           className="mt-3 sm:mt-4 text-[10px] sm:text-xs font-medium uppercase tracking-[0.24em] sm:tracking-[0.34em] pl-[0.24em] sm:pl-[0.34em] text-[#C9C2B6] max-w-xs sm:max-w-none"
         >
-          YOUR STYLE. YOUR IDENTITY.
+          STYLE WITHOUT LIMITS.
         </motion.p>
       </div>
 

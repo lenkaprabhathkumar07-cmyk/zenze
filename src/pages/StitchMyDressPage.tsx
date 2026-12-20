@@ -4,10 +4,14 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Layers,
   MapPin,
+  Palette,
+  Plus,
   Ruler,
   Scissors,
   Search,
@@ -15,7 +19,6 @@ import {
   Sparkles,
   Tag,
   Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
@@ -29,7 +32,7 @@ import type {
   TailorDesignRecord,
 } from '../shared/types';
 
-type StitchTab = 'tailor_designs' | 'ready_design' | 'your_design';
+type StitchTab = 'tailor_designs' | 'ready_design';
 
 const EMPTY_MEASUREMENTS = {
   chest: '',
@@ -142,21 +145,23 @@ export function StitchMyDressPage() {
     showToast('Custom stitched order item added to Cart.');
   };
 
-  // ---------- SERVICE 2: Your Design, We Stitch ----------
-  const dressTypeOptions = useMemo(() => {
-    const keys = Object.keys(fashionConfig.customDressTypeRates || {});
-    return keys.length > 0 ? keys : ['Anarkali Suit / Gown', 'Evening Couture Gown', 'Western Midi / Wrap Dress'];
-  }, [fashionConfig.customDressTypeRates]);
-
-  const [s2DressType, setS2DressType] = useState(dressTypeOptions[0]);
-  const [s2Fabric, setS2Fabric] = useState('Pure Mulberry Silk / Georgette');
-  const [s2Color, setS2Color] = useState('');
-  const [s2Description, setS2Description] = useState('');
-  const [s2Measurements, setS2Measurements] = useState(EMPTY_MEASUREMENTS);
-  const [s2SpecialNotes, setS2SpecialNotes] = useState('');
-  const [s2Images, setS2Images] = useState<string[]>([]);
-  const [s2Uploading, setS2Uploading] = useState(false);
-  const [s2Submitting, setS2Submitting] = useState(false);
+  // ---------- CREATE YOUR OWN DESIGN (+): Custom Dress Request Modal State ----------
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [customSuccessRequest, setCustomSuccessRequest] = useState<CustomDesignRequestRecord | null>(null);
+  const [customFormError, setCustomFormError] = useState<string | null>(null);
+  const [cdImages, setCdImages] = useState<string[]>([]);
+  const [cdUploading, setCdUploading] = useState(false);
+  const [cdClothDetails, setCdClothDetails] = useState('');
+  const [cdAnyChanges, setCdAnyChanges] = useState('');
+  const [cdColorHex, setCdColorHex] = useState('#8C1D2F');
+  const [cdColorName, setCdColorName] = useState('');
+  const [cdMeasurementUnit, setCdMeasurementUnit] = useState<'in' | 'cm'>('in');
+  const [showMeasurementGuide, setShowMeasurementGuide] = useState(false);
+  const [cdMeasurements, setCdMeasurements] = useState(EMPTY_MEASUREMENTS);
+  const [cdFullName, setCdFullName] = useState('');
+  const [cdPhone, setCdPhone] = useState('');
+  const [cdEmail, setCdEmail] = useState('');
+  const [cdSubmitting, setCdSubmitting] = useState(false);
   const [myCustomRequests, setMyCustomRequests] = useState<CustomDesignRequestRecord[]>([]);
 
   const loadCustomerDesignsAndBookings = useCallback(async () => {
@@ -251,27 +256,45 @@ export function StitchMyDressPage() {
     loadCustomerDesignsAndBookings();
   }, [loadCustomerDesignsAndBookings]);
 
-  const estimatedCustomStitchPrice =
-    Number(fashionConfig.customDressTypeRates?.[s2DressType]) ||
-    fashionConfig.customStitchingBasePrice ||
-    1450;
+  const openCustomDesignModal = () => {
+    setCustomFormError(null);
+    setCustomSuccessRequest(null);
+    setCdFullName((prev) => prev || customerUser?.name || '');
+    setCdPhone((prev) => prev || customerUser?.phone || '');
+    setCdEmail((prev) => prev || customerUser?.email || '');
+    setCustomModalOpen(true);
+  };
 
   const handleUploadCustomImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in first to upload your design photos.');
+
+    const allowedTypes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+    const maxAllowed = Math.max(0, 8 - cdImages.length);
+    if (maxAllowed === 0) {
+      setCustomFormError('You can upload up to 8 dress reference photos.');
+      e.target.value = '';
       return;
     }
-    setS2Uploading(true);
+
+    setCustomFormError(null);
+    setCdUploading(true);
     try {
-      for (let i = 0; i < Math.min(files.length, 4); i++) {
+      let uploadedCount = 0;
+      for (let i = 0; i < Math.min(files.length, maxAllowed); i++) {
         const file = files[i];
+        const ext = file.name.split('.').pop()?.toLowerCase() || '';
+        const mimeValid = allowedTypes.has(file.type.toLowerCase()) || ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
+        if (!mimeValid) {
+          throw new Error(`"${file.name}" is not supported. Please upload JPG, JPEG, PNG, or WEBP photos.`);
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          throw new Error(`"${file.name}" exceeds the 5MB per-photo limit.`);
+        }
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read file.'));
+          reader.onerror = () => reject(new Error('Failed to read selected photo.'));
           reader.readAsDataURL(file);
         });
         const uploaded = await apiRequest<{ url: string }>('/api/customer/custom-designs/upload-image', {
@@ -279,50 +302,88 @@ export function StitchMyDressPage() {
           token: customerToken,
           body: { dataUrl, fileName: file.name },
         });
-        setS2Images((prev) => [...prev, uploaded.url].slice(0, 6));
+        setCdImages((prev) => [...prev, uploaded.url].slice(0, 8));
+        uploadedCount += 1;
       }
-      showToast('Reference design photo uploaded.');
+      if (uploadedCount > 0) {
+        showToast(
+          uploadedCount === 1
+            ? 'Reference photo uploaded.'
+            : `${uploadedCount} reference photos uploaded.`
+        );
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to upload photo.');
+      const msg = err instanceof Error ? err.message : 'Unable to upload photo.';
+      setCustomFormError(msg);
+      showToast(msg);
     } finally {
-      setS2Uploading(false);
+      setCdUploading(false);
       e.target.value = '';
     }
   };
 
   const handleSubmitCustomDesign = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in to submit your custom design request.');
+    if (cdSubmitting) return;
+
+    const cleanName = cdFullName.trim();
+    const cleanPhone = cdPhone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanEmail = cdEmail.trim();
+
+    if (cdImages.length === 0) {
+      setCustomFormError('Please upload at least one dress reference photo.');
       return;
     }
-    setS2Submitting(true);
+    if (cleanName.length < 2) {
+      setCustomFormError('Please enter your Full Name (at least 2 characters).');
+      return;
+    }
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      setCustomFormError('Please enter a valid Phone Number (10 to 15 digits).');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setCustomFormError('Please enter a valid Email Address.');
+      return;
+    }
+
+    setCustomFormError(null);
+    setCdSubmitting(true);
     try {
       const res = await apiRequest<{ request: CustomDesignRequestRecord }>('/api/customer/custom-designs', {
         method: 'POST',
         token: customerToken,
         body: {
-          dressType: s2DressType,
-          fabricPreference: s2Fabric,
-          colorPreference: s2Color,
-          description: s2Description,
-          referenceImages: s2Images,
-          measurements: s2Measurements,
-          specialInstructions: s2SpecialNotes,
+          fullName: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          referenceImages: cdImages,
+          clothDetails: cdClothDetails.trim(),
+          anyChanges: cdAnyChanges.trim(),
+          colorName: cdColorName.trim(),
+          colorHex: cdColorHex,
+          measurements: cdMeasurements,
+          measurementUnit: cdMeasurementUnit,
         },
       });
       setMyCustomRequests((prev) => [res.request, ...prev]);
-      setS2Description('');
-      setS2Color('');
-      setS2SpecialNotes('');
-      setS2Images([]);
-      setS2Measurements(EMPTY_MEASUREMENTS);
-      showToast(`Design request ${res.request.requestNumber} sent to ZENZE Master Tailors!`);
+      setCustomModalOpen(false);
+      setCustomSuccessRequest(res.request);
+      setCdImages([]);
+      setCdClothDetails('');
+      setCdAnyChanges('');
+      setCdColorName('');
+      setCdColorHex('#8C1D2F');
+      setCdMeasurementUnit('in');
+      setCdMeasurements(EMPTY_MEASUREMENTS);
+      setShowMeasurementGuide(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to submit custom design.');
+      const msg = err instanceof Error ? err.message : 'Failed to submit your design request.';
+      setCustomFormError(msg);
+      showToast(msg);
     } finally {
-      setS2Submitting(false);
+      setCdSubmitting(false);
     }
   };
 
@@ -390,6 +451,7 @@ export function StitchMyDressPage() {
       'Contact Pending',
       'Contacted',
       'Discussion in Progress',
+      'Confirmed',
       'Order Confirmed',
     ]);
     for (const bk of myTailorBookings) {
@@ -404,11 +466,6 @@ export function StitchMyDressPage() {
     design: TailorDesignRecord,
     mode: 'normal' | 'task_completion' = 'normal'
   ) => {
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in to submit a stitching order request.');
-      return;
-    }
     const existingOpen = activeOpenRequestByDesignId.get(design.id);
     if (existingOpen) {
       showToast(
@@ -447,11 +504,6 @@ export function StitchMyDressPage() {
   const handleSubmitTailorBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bookingModalDesign || bookingSubmitting) return;
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      showToast('Please sign in to submit your request.');
-      return;
-    }
 
     const cleanName = bookingFullName.trim();
     const ageNum = Number(bookingAge);
@@ -566,68 +618,27 @@ export function StitchMyDressPage() {
         </div>
       </section>
 
-      {/* 3 Services Switcher */}
+      {/* Create Your Own Design — Unique Circular Plus (+) Trigger */}
       <div className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#141417]">
-        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-          {(
-            [
-              {
-                id: 'tailor_designs',
-                num: 'Tailor Marketplace',
-                title: 'Original Tailor Designs',
-                sub: `Browse ${approvedActiveDesigns.length} Admin-approved tailor designs`,
-                icon: UserCheck,
-              },
-              {
-                id: 'ready_design',
-                num: 'Service 02',
-                title: 'Stitch a Ready-Made Design',
-                sub: 'Pick a ZENZE silhouette & tailor to your fit',
-                icon: Scissors,
-              },
-              {
-                id: 'your_design',
-                num: 'Service 03',
-                title: 'Your Design, We Stitch',
-                sub: 'Upload your reference photos & measurements',
-                icon: Sparkles,
-              },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
-                  active
-                    ? 'border-[#8C1D2F] bg-[#8C1D2F]/8 dark:bg-[#8C1D2F]/15 shadow-xs'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
-                }`}
-              >
-                <div
-                  className={`p-2 rounded-lg shrink-0 ${
-                    active ? 'bg-[#8C1D2F] text-white' : 'bg-[#EFECE6] dark:bg-[#222228] text-[#6B6862]'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
-                    {item.num}
-                  </div>
-                  <div className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
-                    {item.title}
-                  </div>
-                  <div className="text-xs text-[#6B6862] dark:text-[#A39F97] line-clamp-1">
-                    {item.sub}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6 flex flex-col items-center justify-center text-center">
+          <button
+            type="button"
+            onClick={openCustomDesignModal}
+            aria-label="Create Your Own Design"
+            className="group inline-flex flex-col items-center gap-2.5 focus:outline-none cursor-pointer"
+          >
+            <span className="relative inline-flex items-center justify-center w-14 h-14 sm:w-16 sm:h-16 rounded-full border border-[#8C1D2F]/35 dark:border-[#E06D7E]/40 bg-[#FAF9F7] dark:bg-[#18181D] shadow-sm transition-all duration-300 group-hover:scale-105 group-hover:border-[#8C1D2F] group-hover:shadow-[0_10px_28px_-6px_rgba(140,29,47,0.35)] group-active:scale-95">
+              <span className="absolute inset-1 rounded-full bg-gradient-to-br from-[#8C1D2F] to-[#58101C] transition-transform duration-300 group-hover:scale-[1.03]" />
+              <span className="absolute -inset-1.5 rounded-full border border-[#8C1D2F]/20 opacity-0 scale-90 transition-all duration-300 group-hover:opacity-100 group-hover:scale-100 pointer-events-none" />
+              <Plus
+                strokeWidth={1.75}
+                className="relative z-10 w-6 h-6 sm:w-7 sm:h-7 text-white transition-transform duration-300 ease-out group-hover:rotate-90"
+              />
+            </span>
+            <span className="text-xs sm:text-[13px] font-semibold tracking-[0.14em] uppercase text-[#141413] dark:text-[#F5F3EE] group-hover:text-[#8C1D2F] dark:group-hover:text-[#E06D7E] transition-colors">
+              Create Your Own Design
+            </span>
+          </button>
         </div>
       </div>
 
@@ -922,249 +933,7 @@ export function StitchMyDressPage() {
           </div>
         )}
 
-        {/* ================= SERVICE 2 ================= */}
-        {tab === 'your_design' && (
-          <div className="space-y-10">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-              <form
-                onSubmit={handleSubmitCustomDesign}
-                className="lg:col-span-7 p-4 sm:p-6 rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5 text-xs min-w-0"
-              >
-                <div className="space-y-1 border-b border-[#E8E4DC] dark:border-[#27272C] pb-4">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8C1D2F] dark:text-[#E06D7E]">
-                    Service 02 · Bespoke Creation
-                  </div>
-                  <h2 className="font-display text-2xl sm:text-3xl font-semibold">
-                    Your Design, We Stitch
-                  </h2>
-                  <p className="text-[#6B6862] dark:text-[#A39F97]">
-                    Bring your imagination to life. Upload reference photos, share measurements, and receive a transparent master-tailor quote.
-                  </p>
-                </div>
 
-                {/* Upload Dress Photos */}
-                <div className="space-y-2">
-                  <label className="block font-semibold">Upload Dress Reference Photos (Up to 6 · JPEG/PNG/WebP)</label>
-                  <label className="flex flex-col items-center justify-center p-5 border-2 border-dashed border-[#D4CEC4] dark:border-[#2E2E35] rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] hover:border-[#8C1D2F] cursor-pointer transition-colors text-center">
-                    <Camera className="w-6 h-6 text-[#8C1D2F] mb-1.5" />
-                    <span className="font-semibold text-sm">
-                      {s2Uploading ? 'Uploading photos...' : 'Click to upload sketches or reference photos'}
-                    </span>
-                    <span className="text-[11px] text-[#6B6862] mt-0.5">
-                      Max 5MB per photo · Private to you and ZENZE tailors
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      multiple
-                      onChange={handleUploadCustomImage}
-                      className="hidden"
-                    />
-                  </label>
-
-                  {s2Images.length > 0 && (
-                    <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-6 gap-2.5 pt-2">
-                      {s2Images.map((url, idx) => (
-                        <div key={`${url}-${idx}`} className="relative aspect-square rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C]">
-                          <SmartImage src={url} alt={`Reference ${idx + 1}`} className="w-full h-full object-cover" />
-                          <button
-                            type="button"
-                            onClick={() => setS2Images((prev) => prev.filter((_, i) => i !== idx))}
-                            aria-label="Remove reference image"
-                            className="absolute top-1 right-1 p-1 rounded-full bg-black/75 text-white hover:bg-[#DC2626] cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block font-semibold mb-1">Dress Type *</label>
-                    <select
-                      value={s2DressType}
-                      onChange={(e) => setS2DressType(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                    >
-                      {dressTypeOptions.map((dt) => (
-                        <option key={dt} value={dt}>
-                          {dt} (Est. Base {formatINR(fashionConfig.customDressTypeRates?.[dt] || fashionConfig.customStitchingBasePrice)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Fabric Preference</label>
-                    <input
-                      type="text"
-                      value={s2Fabric}
-                      onChange={(e) => setS2Fabric(e.target.value)}
-                      placeholder="e.g. Raw Silk, Organza, Cotton Mulmul"
-                      className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold mb-1">Colour Preference</label>
-                  <input
-                    type="text"
-                    value={s2Color}
-                    onChange={(e) => setS2Color(e.target.value)}
-                    placeholder="e.g. Deep Crimson Wine with Antique Gold Borders"
-                    className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold mb-1">Design Description *</label>
-                  <textarea
-                    rows={3}
-                    required
-                    value={s2Description}
-                    onChange={(e) => setS2Description(e.target.value)}
-                    placeholder="Describe silhouette, neckline, embroidery density, flare, slit details..."
-                    className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block font-semibold">Measurements (Inches)</label>
-                  <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {(
-                      [
-                        ['chest', 'Bust / Chest'],
-                        ['waist', 'Waist'],
-                        ['hips', 'Hips'],
-                        ['shoulder', 'Shoulder'],
-                        ['sleeveLength', 'Sleeve Length'],
-                        ['dressLength', 'Total Length'],
-                        ['armhole', 'Armhole'],
-                      ] as const
-                    ).map(([k, lbl]) => (
-                      <div key={k}>
-                        <label className="block text-[11px] text-[#6B6862] mb-1">{lbl}</label>
-                        <input
-                          type="text"
-                          value={s2Measurements[k]}
-                          onChange={(e) =>
-                            setS2Measurements((prev) => ({ ...prev, [k]: e.target.value }))
-                          }
-                          placeholder="e.g. 34"
-                          className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold mb-1">Special Instructions</label>
-                  <textarea
-                    rows={2}
-                    value={s2SpecialNotes}
-                    onChange={(e) => setS2SpecialNotes(e.target.value)}
-                    placeholder="Concealed side zip, padded bodice, extra seam margin..."
-                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                  />
-                </div>
-
-                <div className="p-4 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                      Estimated Starting Stitching Fee · ~{fashionConfig.customStitchingEstimatedDays} days
-                    </div>
-                    <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E]">
-                      {formatINR(estimatedCustomStitchPrice)}
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={s2Submitting}
-                    className="w-full sm:w-auto min-h-[44px] px-6 py-3 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {s2Submitting ? 'Submitting Request...' : 'Submit Custom Design Request'}
-                  </button>
-                </div>
-              </form>
-
-              {/* Right Column: Live Requests Tracker */}
-              <div className="lg:col-span-5 space-y-4">
-                <h3 className="font-display text-xl font-semibold">
-                  Your Custom Design Submissions ({myCustomRequests.length})
-                </h3>
-                {!customerUser ? (
-                  <div className="p-6 rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-3 text-xs">
-                    <p className="text-[#6B6862] dark:text-[#A39F97]">
-                      Sign in to track your uploaded custom dress photos, tailor quotes, and stitching progress.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setAuthModalOpen(true)}
-                      className="px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer"
-                    >
-                      Sign In / Register
-                    </button>
-                  </div>
-                ) : myCustomRequests.length === 0 ? (
-                  <div className="p-6 rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs text-[#6B6862]">
-                    You haven't submitted a custom dress sketch/photo yet. Fill the form to receive a master tailor quote.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {myCustomRequests.map((req) => (
-                      <div
-                        key={req.id}
-                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-2 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono-tabular font-bold">{req.requestNumber}</span>
-                          <span className="px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] font-semibold text-[11px]">
-                            {req.status}
-                          </span>
-                        </div>
-                        <div className="font-semibold text-sm">{req.dressType}</div>
-                        <p className="text-[#6B6862] dark:text-[#A39F97] line-clamp-2">{req.description}</p>
-                        {req.referenceImages.length > 0 && (
-                          <div className="flex gap-1.5 pt-1">
-                            {req.referenceImages.map((img, i) => (
-                              <SmartImage
-                                key={i}
-                                src={img}
-                                alt="Design ref"
-                                className="w-10 h-10 rounded object-cover border border-[#E8E4DC]"
-                              />
-                            ))}
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] font-mono-tabular">
-                          <span>
-                            {req.quotedPrice !== null ? (
-                              <>
-                                Quoted Price: <strong className="text-[#16A34A]">{formatINR(req.quotedPrice)}</strong>
-                              </>
-                            ) : (
-                              <>Est. Base: {formatINR(req.estimatedBasePrice)}</>
-                            )}
-                          </span>
-                          <span>~{req.estimatedDeliveryDays} days</span>
-                        </div>
-                        {req.adminNotes && (
-                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px]">
-                            <strong>Tailor / Admin Note:</strong> {req.adminNotes}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* ================= TAILOR MARKETPLACE (APPROVED & ACTIVE ONLY) ================= */}
         {tab === 'tailor_designs' && (
@@ -1335,7 +1104,7 @@ export function StitchMyDressPage() {
                           <SmartImage
                             src={images[imgIndex]}
                             alt={design.title}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover object-top"
                           />
                           <span className="absolute top-3 left-3 px-2.5 py-1 rounded bg-[#141413]/88 text-white text-[11px] font-medium">
                             By {design.tailorName}
@@ -1950,7 +1719,7 @@ export function StitchMyDressPage() {
                 className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                <span>{bookingSubmitting ? 'Submitting Request...' : 'Submit Order Request'}</span>
+                <span>{bookingSubmitting ? 'Submitting Request...' : 'Order Confirm'}</span>
               </button>
             </div>
           </form>
@@ -2078,6 +1847,405 @@ export function StitchMyDressPage() {
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Create Your Own Design (+): Custom Dress Request Modal (ZERO Price / Payment Display) */}
+      {customModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="custom-design-modal-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <form
+            onSubmit={handleSubmitCustomDesign}
+            noValidate
+            className="w-full max-w-2xl my-auto rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 sm:p-6 space-y-5 text-xs max-h-[92dvh] overflow-y-auto shadow-2xl"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
+              <div className="space-y-1 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Create Your Own Design</span>
+                </div>
+                <h2
+                  id="custom-design-modal-title"
+                  className="font-display text-2xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]"
+                >
+                  Your Design, We Stitch
+                </h2>
+                <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
+                  Share your dream dress details. Let ZENZE bring your vision to life.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(false)}
+                aria-label="Close custom design form"
+                className="min-h-[36px] px-2 text-[#6B6862] hover:text-[#141413] dark:hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {customFormError && (
+              <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium">
+                {customFormError}
+              </div>
+            )}
+
+            {/* 1. Upload Reference Photos */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                  1. Upload Reference Photos <span className="text-[#DC2626]">*</span>
+                </label>
+                <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                  {cdImages.length}/8 uploaded
+                </span>
+              </div>
+              <label className="flex flex-col items-center justify-center p-5 border-2 border-dashed border-[#D4CEC4] dark:border-[#2E2E35] rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] hover:border-[#8C1D2F] cursor-pointer transition-colors text-center">
+                <Camera className="w-6 h-6 text-[#8C1D2F] mb-1.5" />
+                <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                  {cdUploading ? 'Uploading photos...' : 'Click to select dress reference photos'}
+                </span>
+                <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                  Supports JPG, JPEG, PNG & WEBP · Multiple photos allowed (max 5MB each)
+                </span>
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  multiple
+                  onChange={handleUploadCustomImage}
+                  className="hidden"
+                />
+              </label>
+
+              {cdImages.length > 0 && (
+                <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-4 gap-2.5 pt-1">
+                  {cdImages.map((url, idx) => (
+                    <div
+                      key={`${url}-${idx}`}
+                      className="relative aspect-[4/5] rounded-xl overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    >
+                      <SmartImage
+                        src={url}
+                        alt={`Reference design ${idx + 1}`}
+                        className="w-full h-full object-cover object-top"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCdImages((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove reference photo ${idx + 1}`}
+                        className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-black/75 text-white hover:bg-[#DC2626] transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Cloth Details (Optional) */}
+            <div className="space-y-1.5">
+              <label htmlFor="cd-cloth-details" className="block font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                2. Cloth Details{' '}
+                <span className="font-normal text-xs text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
+              </label>
+              <textarea
+                id="cd-cloth-details"
+                rows={2}
+                value={cdClothDetails}
+                onChange={(e) => setCdClothDetails(e.target.value)}
+                placeholder="Describe the fabric or cloth you prefer (e.g. Pure Mulberry Silk, Organza, Georgette, Cotton Mulmul, inner lining preference)..."
+                className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+
+            {/* 3. Any Changes (Optional) */}
+            <div className="space-y-1.5">
+              <label htmlFor="cd-any-changes" className="block font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                3. Any Changes{' '}
+                <span className="font-normal text-xs text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
+              </label>
+              <textarea
+                id="cd-any-changes"
+                rows={2}
+                value={cdAnyChanges}
+                onChange={(e) => setCdAnyChanges(e.target.value)}
+                placeholder="Explain any modifications, neckline/sleeve tweaks, embroidery additions, or special stitching requirements..."
+                className="w-full px-3 py-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+
+            {/* 4. Colour */}
+            <div className="space-y-2">
+              <label className="flex items-center gap-1.5 font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                <Palette className="w-4 h-4 text-[#8C1D2F]" />
+                <span>4. Colour</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                <div className="sm:col-span-4 flex items-center gap-3">
+                  <label
+                    htmlFor="cd-color-picker"
+                    className="relative w-11 h-11 rounded-lg border border-[#D4CEC4] dark:border-[#3A3A44] overflow-hidden cursor-pointer shrink-0 shadow-xs"
+                    style={{ backgroundColor: cdColorHex }}
+                    title="Pick a colour"
+                  >
+                    <input
+                      id="cd-color-picker"
+                      type="color"
+                      value={cdColorHex}
+                      onChange={(e) => setCdColorHex(e.target.value.toUpperCase())}
+                      className="opacity-0 w-full h-full cursor-pointer"
+                    />
+                  </label>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      Colour Picker
+                    </div>
+                    <div className="font-mono-tabular text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                      {cdColorHex}
+                    </div>
+                  </div>
+                </div>
+                <div className="sm:col-span-8">
+                  <input
+                    type="text"
+                    value={cdColorName}
+                    onChange={(e) => setCdColorName(e.target.value)}
+                    placeholder="Type colour name or shade (e.g. Crimson Maroon, Ivory Pearl, Pastel Sage)"
+                    aria-label="Type your preferred dress colour name"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 5. Measurements + Clear Guide + in / cm Toggle */}
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                  <Ruler className="w-4 h-4 text-[#8C1D2F]" />
+                  <span>5. Measurements</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Measurement unit"
+                    className="inline-flex rounded-lg p-0.5 bg-[#EFECE6] dark:bg-[#222228]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setCdMeasurementUnit('in')}
+                      className={`px-3 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        cdMeasurementUnit === 'in'
+                          ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                      }`}
+                    >
+                      Inches (in)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCdMeasurementUnit('cm')}
+                      className={`px-3 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        cdMeasurementUnit === 'cm'
+                          ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                      }`}
+                    >
+                      Centimetres (cm)
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMeasurementGuide((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-semibold text-[#8C1D2F] dark:text-[#E06D7E] cursor-pointer"
+                  >
+                    <span>Measurement Guide</span>
+                    {showMeasurementGuide ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {showMeasurementGuide && (
+                <div className="p-3.5 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                  <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                    How to Take Your Measurements ({cdMeasurementUnit === 'in' ? 'Inches' : 'Centimetres'})
+                  </p>
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 list-disc pl-4">
+                    <li><strong>Bust / Chest:</strong> Measure around the fullest part of your chest, tape parallel to the floor.</li>
+                    <li><strong>Waist:</strong> Measure around the narrowest natural waistline without pulling tight.</li>
+                    <li><strong>Hips:</strong> Measure around the fullest part of your hips, keeping feet together.</li>
+                    <li><strong>Shoulder:</strong> Measure across the back from one shoulder seam edge to the other.</li>
+                    <li><strong>Sleeve Length:</strong> Measure from the top shoulder edge down to your desired sleeve end.</li>
+                    <li><strong>Dress Length:</strong> Measure straight down from the top shoulder point to the desired hem.</li>
+                    <li><strong>Armhole:</strong> Measure comfortably around the shoulder joint under your arm.</li>
+                  </ul>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {(
+                  [
+                    ['chest', 'Bust / Chest'],
+                    ['waist', 'Waist'],
+                    ['hips', 'Hips'],
+                    ['shoulder', 'Shoulder'],
+                    ['sleeveLength', 'Sleeve Length'],
+                    ['dressLength', 'Dress Length'],
+                    ['armhole', 'Armhole'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <div key={key}>
+                    <label htmlFor={`cd-meas-${key}`} className="block text-[11px] text-[#6B6862] dark:text-[#A39F97] mb-1">
+                      {label} ({cdMeasurementUnit})
+                    </label>
+                    <input
+                      id={`cd-meas-${key}`}
+                      type="text"
+                      value={cdMeasurements[key]}
+                      onChange={(e) =>
+                        setCdMeasurements((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                      placeholder={cdMeasurementUnit === 'in' ? 'e.g. 36' : 'e.g. 91'}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Customer Details */}
+            <div className="space-y-3 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <h3 className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE]">
+                Customer Details
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="cd-full-name" className="block font-semibold mb-1">
+                    Full Name <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <input
+                    id="cd-full-name"
+                    type="text"
+                    required
+                    value={cdFullName}
+                    onChange={(e) => setCdFullName(e.target.value)}
+                    placeholder="Your full name"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cd-phone" className="block font-semibold mb-1">
+                    Phone Number <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <input
+                    id="cd-phone"
+                    type="tel"
+                    required
+                    value={cdPhone}
+                    onChange={(e) => setCdPhone(e.target.value)}
+                    placeholder="e.g. +91 9876543210"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cd-email" className="block font-semibold mb-1">
+                    Email <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <input
+                    id="cd-email"
+                    type="email"
+                    required
+                    value={cdEmail}
+                    onChange={(e) => setCdEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(false)}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={cdSubmitting || cdUploading}
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                <span>{cdSubmitting ? 'Submitting Request...' : 'Submit My Design Request'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Exact Confirmation Dialog After Custom Dress Request Submission (ZERO Price / Payment Display) */}
+      {customSuccessRequest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="custom-design-success-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-6 space-y-4 text-center shadow-xl">
+            <div className="w-12 h-12 rounded-full bg-[#DCFCE7] dark:bg-[#14532D] text-[#15803D] dark:text-[#86EFAC] flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+
+            <h3
+              id="custom-design-success-title"
+              className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]"
+            >
+              Your Design Request Has Been Submitted Successfully!
+            </h3>
+
+            <div className="space-y-3 text-sm text-[#57544F] dark:text-[#D6D1C7] leading-relaxed">
+              <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Thank you for choosing ZENZE.
+              </p>
+              <p>
+                Our ZENZE Customer Care team will contact you within 12 hours to discuss your design, fabric, measurements and pricing.
+              </p>
+              <p className="font-medium text-[#141413] dark:text-[#F5F3EE]">
+                Please wait for our call.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs space-y-1 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#6B6862]">Request ID:</span>
+                <span className="font-mono-tabular font-semibold">{customSuccessRequest.requestNumber}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#6B6862]">Status:</span>
+                <span className="font-semibold">{customSuccessRequest.status}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCustomSuccessRequest(null)}
+              className="w-full min-h-[42px] px-5 py-2.5 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
           </div>
         </div>
       )}

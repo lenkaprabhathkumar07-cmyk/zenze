@@ -68,7 +68,13 @@ export function StyleSelectionPage() {
         {/* Editorial Heading */}
         <header className="text-center max-w-2xl mx-auto space-y-2.5 sm:space-y-3">
           <div className="flex justify-center">
-            <BrandLogo variant="primary" imgClassName="h-12 sm:h-16" />
+            <BrandLogo
+              variant="primary"
+              imgClassName="h-12 sm:h-16"
+              showTagline
+              align="center"
+              taglineClassName="mt-2 text-[9px] sm:text-[11px] font-semibold tracking-[0.28em]"
+            />
           </div>
           <h1 className="font-display text-[clamp(2rem,5vw,3.75rem)] font-semibold tracking-tight text-balance uppercase leading-[1.08]">
             {pageHeading}

@@ -326,6 +326,8 @@ export function AdminBrandIdentity({
               tone={previewSurface}
               overrideConfig={draft}
               imgClassName={previewViewport === 'desktop' ? 'h-9' : 'h-7'}
+              showTagline
+              taglineClassName="mt-0.5 text-[8px] tracking-[0.2em]"
             />
             <div
               className={`text-[10px] uppercase tracking-[0.2em] ${
@@ -427,7 +429,7 @@ export function AdminBrandIdentity({
                 type="text"
                 value={draft.tagline}
                 onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
-                placeholder="Your Vision, Our Creation."
+                placeholder="STYLE WITHOUT LIMITS."
                 className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
