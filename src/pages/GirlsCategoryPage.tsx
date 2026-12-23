@@ -246,7 +246,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
   return (
     <div className="min-h-[calc(100dvh-4rem)] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] pb-16">
       {/* Category Header */}
-      <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
+      <section className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 pt-6 sm:pt-8 pb-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="flex items-start gap-4">
             {activeCategory.imageUrl && (
@@ -299,7 +299,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
       {/* Girls Category Switcher + Filter Toolbar (Ready-Made categories only) */}
       {!isStitchingCategory && (
       <section className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/85 dark:bg-[#141417]/85 backdrop-blur-sm">
-        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-4 space-y-3">
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 py-4 space-y-3">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
             {girlsCategories.filter((cat) => cat.slug.toLowerCase() !== 'stitching-dresses').map((cat) => {
               const isCurrent = cat.id === activeCategory.id;
@@ -343,7 +343,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
                   value={sizeFilter}
                   onChange={(e) => setSizeFilter(e.target.value)}
                   aria-label="Filter by size"
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  className="flex-1 min-w-[126px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 >
                   <option value="all">All Sizes</option>
                   {availableSizes.map((s) => (
@@ -357,7 +357,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
                   value={colorFilter}
                   onChange={(e) => setColorFilter(e.target.value)}
                   aria-label="Filter by colour"
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  className="flex-1 min-w-[126px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 >
                   <option value="all">All Colours</option>
                   {availableColors.map((c) => (
@@ -371,7 +371,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
                   value={priceFilter}
                   onChange={(e) => setPriceFilter(e.target.value)}
                   aria-label="Filter by price"
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  className="flex-1 min-w-[126px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 >
                   <option value="all">All Prices</option>
                   <option value="under_1999">Under ₹1,999</option>
@@ -383,7 +383,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value)}
                   aria-label="Sort products"
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  className="flex-1 min-w-[126px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 >
                   <option value="featured">Featured</option>
                   <option value="newest">Newest First</option>
@@ -409,7 +409,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
       )}
 
       {/* Main Content: Dedicated Stitching Dresses Catalog vs Ready-Made Product Grid */}
-      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-8 sm:pt-10">
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 pt-8 sm:pt-10">
         {isStitchingCategory ? (
           <StitchingDressesCatalog />
         ) : filteredProducts.length === 0 ? (

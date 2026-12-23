@@ -360,7 +360,7 @@ export function CartCheckoutPage() {
                 {confirmation.items.map((item, idx) => (
                   <div
                     key={item.id ?? `${item.product_name}-${idx}`}
-                    className="flex items-center gap-3.5 p-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC]/80 dark:border-[#27272C]/80"
+                    className="flex flex-wrap min-[420px]:flex-nowrap items-center gap-3 p-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC]/80 dark:border-[#27272C]/80"
                   >
                     <div className="w-14 h-18 rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
                       <SmartImage
@@ -369,8 +369,8 @@ export function CartCheckoutPage() {
                         className="w-full h-full object-cover"
                       />
                     </div>
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
+                    <div className="flex-1 min-w-[140px] space-y-1">
+                      <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words">
                         {item.product_name}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B6862] dark:text-[#A39F97]">
@@ -393,7 +393,7 @@ export function CartCheckoutPage() {
                         <span>· Qty: <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">{item.quantity}</strong></span>
                       </div>
                     </div>
-                    <div className="text-sm font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE] shrink-0">
+                    <div className="w-full min-[420px]:w-auto text-right text-sm font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE] shrink-0">
                       {formatINR(item.unit_price * item.quantity)}
                     </div>
                   </div>
@@ -524,7 +524,7 @@ export function CartCheckoutPage() {
   }
 
   return (
-    <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 py-6 sm:py-10">
       <div className="pb-5 sm:pb-6 border-b border-[#E8E4DC] dark:border-[#27272C] mb-6 sm:mb-8">
         <h1 className="font-display text-[clamp(1.75rem,3.5vw,2.25rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE]">
           Shopping Basket & Cash on Delivery Checkout
@@ -930,7 +930,7 @@ export function CartCheckoutPage() {
         </div>
 
         {/* Right: Authoritative Order Summary */}
-        <div className="lg:col-span-5 lg:sticky lg:top-24 p-5 sm:p-7 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5 min-w-0">
+        <div className="lg:col-span-5 lg:sticky lg:top-24 p-4 sm:p-7 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-5 min-w-0">
           <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
             Order Summary
           </h2>

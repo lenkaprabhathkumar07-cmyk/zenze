@@ -1765,72 +1765,161 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ policy: updated });
   });
 
-  app.get('/api/admin/simple-orders', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    evaluateAndApplyDelayedDeliveryBenefits();
-    const orders = db.prepare(`SELECT * FROM orders ORDER BY id DESC`).all() as Array<Record<string, unknown>>;
-    const hydrated = orders.map((o) => {
-      const orderId = Number(o.id);
-      const items = db
-        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
-        .all(orderId) as Array<Record<string, unknown>>;
-      const returnReq = db
-        .prepare(`SELECT * FROM return_requests WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
-        .get(orderId) as Record<string, unknown> | undefined;
+  function hydrateSimpleAdminOrder(o: Record<string, unknown>) {
+    const orderId = Number(o.id);
+    const items = db
+      .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+      .all(orderId) as Array<Record<string, unknown>>;
+    const measurements = db
+      .prepare(`SELECT * FROM measurements WHERE order_id = ? ORDER BY id ASC`)
+      .all(orderId) as Array<Record<string, unknown>>;
+    const customizations = db
+      .prepare(`SELECT * FROM customization_requests WHERE order_id = ? ORDER BY id ASC`)
+      .all(orderId) as Array<Record<string, unknown>>;
+    const returnReq = db
+      .prepare(`SELECT * FROM return_requests WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(orderId) as Record<string, unknown> | undefined;
 
-      let refundCalc = null;
-      if (returnReq && items[0]) {
-        refundCalc = calculateReturnRefundBreakdown({
-          orderId,
-          orderItemId: Number(items[0].id),
-          reasonCode: String(returnReq.reason_code || ''),
-        });
+    let refundCalc = null;
+    if (returnReq && items[0]) {
+      refundCalc = calculateReturnRefundBreakdown({
+        orderId,
+        orderItemId: Number(items[0].id),
+        reasonCode: String(returnReq.reason_code || ''),
+      });
+    }
+
+    const refundRec = returnReq
+      ? (db
+          .prepare(`SELECT * FROM refund_records WHERE return_request_id = ?`)
+          .get(Number(returnReq.id)) as Record<string, unknown> | undefined)
+      : undefined;
+
+    const payRow = db
+      .prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(orderId) as { method: string } | undefined;
+
+    const parsedDeliveryAddress = (() => {
+      try {
+        return JSON.parse(String(o.delivery_address_json || '{}')) as Record<string, unknown>;
+      } catch {
+        return {} as Record<string, unknown>;
       }
+    })();
 
-      const refundRec = returnReq
-        ? (db
-            .prepare(`SELECT * FROM refund_records WHERE return_request_id = ?`)
-            .get(Number(returnReq.id)) as Record<string, unknown> | undefined)
-        : undefined;
+    const notesSet = new Set<string>();
+    for (const candidate of [
+      parsedDeliveryAddress.notes,
+      parsedDeliveryAddress.deliveryNotes,
+      parsedDeliveryAddress.customerNotes,
+      parsedDeliveryAddress.instructions,
+    ]) {
+      const txt = String(candidate || '').trim();
+      if (txt) notesSet.add(txt);
+    }
+    for (const it of items) {
+      const txt = String(it.customization_notes || '').trim();
+      if (txt) notesSet.add(txt);
+    }
+    for (const m of measurements) {
+      const txt = String(m.custom_notes || '').trim();
+      if (txt) notesSet.add(txt);
+    }
+    for (const c of customizations) {
+      const txt = String(c.special_instructions || '').trim();
+      if (txt) notesSet.add(txt);
+    }
 
-      const payRow = db
-        .prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
-        .get(orderId) as { method: string } | undefined;
+    const itemsGross = items.reduce(
+      (sum, it) => sum + Number(it.unit_price || 0) * Math.max(1, Number(it.quantity || 1)),
+      0
+    );
+    const dressCostItemsSum = items.reduce(
+      (sum, it) => sum + Number(it.dress_cost_unit || 0) * Math.max(1, Number(it.quantity || 1)),
+      0
+    );
+    const deliveryChargeNum = Number(o.delivery_charge || 0);
+    const originalDeliveryNum = Number(o.original_delivery_charge ?? deliveryChargeNum);
+    const subtotalNum = Number(o.subtotal || 0);
+    const computedDressPrice =
+      dressCostItemsSum > 0
+        ? dressCostItemsSum
+        : subtotalNum > 0
+          ? subtotalNum
+          : Math.max(0, itemsGross - originalDeliveryNum);
 
-      const parsedDeliveryAddress = (() => {
-        try {
-          return JSON.parse(String(o.delivery_address_json || '{}')) as Record<string, unknown>;
-        } catch {
-          return {} as Record<string, unknown>;
-        }
-      })();
+    return {
+      ...o,
+      paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
+      orderPricingType: String(o.order_pricing_type || 'normal'),
+      customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+      pickupLocationCoordinates: String(
+        o.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
+      ),
+      deliveryAddress: parsedDeliveryAddress,
+      deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
+      dressPrice: Math.round(computedDressPrice),
+      customerNotes: Array.from(notesSet),
+      items,
+      measurements,
+      customizations,
+      statusHistory: listOrderStatusHistory(orderId),
+      returnSummary: returnReq
+        ? {
+            returnId: Number(returnReq.id),
+            returnNumber: String(returnReq.return_number),
+            requestType: String(returnReq.request_type),
+            reasonCode: String(returnReq.reason_code),
+            reasonLabel: String(returnReq.reason_label),
+            status: String(returnReq.status),
+            refundStatus: refundRec ? String(refundRec.status) : 'pending',
+            refundCalculation: refundCalc,
+          }
+        : null,
+    };
+  }
 
-      return {
-        ...o,
-        paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
-        orderPricingType: String(o.order_pricing_type || 'normal'),
-        customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
-        pickupLocationCoordinates: String(
-          o.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
-        ),
-        deliveryAddress: parsedDeliveryAddress,
-        deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
-        items,
-        statusHistory: listOrderStatusHistory(orderId),
-        returnSummary: returnReq
-          ? {
-              returnId: Number(returnReq.id),
-              returnNumber: String(returnReq.return_number),
-              requestType: String(returnReq.request_type),
-              reasonCode: String(returnReq.reason_code),
-              reasonLabel: String(returnReq.reason_label),
-              status: String(returnReq.status),
-              refundStatus: refundRec ? String(refundRec.status) : 'pending',
-              refundCalculation: refundCalc,
-            }
-          : null,
-      };
-    });
+  app.get('/api/admin/simple-orders', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    evaluateAndApplyDelayedDeliveryBenefits();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || '').trim();
+
+    const conditions: string[] = [];
+    const params: Array<string> = [];
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push(
+        `(LOWER(order_number) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(customer_phone) LIKE ? OR LOWER(customer_email) LIKE ?)`
+      );
+      params.push(pattern, pattern, pattern, pattern);
+    }
+    if (statusFilter && statusFilter.toLowerCase() !== 'all') {
+      conditions.push(`LOWER(order_status) = LOWER(?)`);
+      params.push(statusFilter);
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const orders = db
+      .prepare(`SELECT * FROM orders ${whereSql} ORDER BY id DESC`)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    const hydrated = orders.map(hydrateSimpleAdminOrder);
     res.json({ orders: hydrated, returnPolicy: getReturnPolicyConfig() });
+  });
+
+  app.get('/api/admin/simple-orders/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    evaluateAndApplyDelayedDeliveryBenefits();
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const row = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ order: hydrateSimpleAdminOrder(row), returnPolicy: getReturnPolicyConfig() });
   });
 
   app.put('/api/admin/orders/:id/simple-update', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -1841,6 +1930,12 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       return;
     }
     const rawBody = (req.body || {}) as Record<string, unknown>;
+    if (rawBody.orderNumber !== undefined || rawBody.order_number !== undefined) {
+      res.status(400).json({
+        error: 'Order number is permanent and cannot be modified.',
+      });
+      return;
+    }
     if (
       rawBody.promisedDeliveryDeadline !== undefined ||
       rawBody.promised_delivery_deadline !== undefined ||

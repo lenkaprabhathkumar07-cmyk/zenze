@@ -1932,6 +1932,12 @@ export interface ProductReviewRecord {
   productId: number;
   productName?: string;
   productSlug?: string;
+  productImageUrl?: string;
+  productType?: ProductType;
+  productSection?: string;
+  categoryName?: string;
+  colorName?: string;
+  sizeCode?: string;
   userId: number;
   customerName: string;
   customerEmail?: string;

@@ -57,7 +57,7 @@ export function CustomerPreRequestsTab() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            My Pre-Requests
+            Get My Dress Requests
           </h2>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
             Track sourcing requests for Girls and Boys dresses, 24-hour response updates, and available Ready-Made listings.
@@ -102,7 +102,7 @@ export function CustomerPreRequestsTab() {
             onClick={() => navigate('/pre-request')}
             className="min-h-[42px] px-5 py-2 text-xs font-semibold bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
           >
-            Explore Pre-Request Dresses
+            Get My Dress
           </button>
         </div>
       ) : (

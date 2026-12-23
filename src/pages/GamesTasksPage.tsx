@@ -97,7 +97,7 @@ export function GamesTasksPage() {
   }, [mechanicFilter, gameSearch]);
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
+    <div className="min-h-screen overflow-x-clip bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
       {/* Minimal Editorial Header */}
       <section className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-[#FAF9F7]">
         <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-10 sm:py-14 flex flex-col md:flex-row md:items-end justify-between gap-6">
@@ -146,7 +146,7 @@ export function GamesTasksPage() {
         {/* Active Customer Mystery Sessions */}
         {activeSessions.length > 0 && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-xl sm:text-2xl font-semibold">
                 Your Active Dress Mystery Challenges
               </h2>
@@ -341,7 +341,7 @@ export function GamesTasksPage() {
                               ? Math.round(Number(product.taskCompletionPrice)) + (product.variants[0]?.priceAdjustment ?? 0)
                               : null;
                           return isUnlocked ? (
-                            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
                               <div className="min-w-0">
                                 <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
                                   Normal Dress Price
@@ -454,28 +454,28 @@ export function GamesTasksPage() {
                 key={game.id}
                 className="p-4 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2"
               >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-mono-tabular text-[11px] font-bold text-[#8C1D2F] dark:text-[#E06D7E]">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="font-mono-tabular text-[11px] font-bold text-[#8C1D2F] dark:text-[#E06D7E] break-words">
                     3D GAME #{String(game.id).padStart(2, '0')} · {game.biome.toUpperCase()}
                   </span>
                   <span className="text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
                     {game.category}
                   </span>
                 </div>
-                <h3 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                <h3 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F3EE] break-words">
                   {game.title}
                 </h3>
-                <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed break-words">
                   {game.tagline}
                 </p>
-                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
-                  <span className="inline-flex items-center gap-1">
-                    <Layers className="w-3 h-3" />
-                    50 3D Levels (L1 Easy → L50 Master Mystery)
+                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
+                  <span className="inline-flex items-center gap-1 min-w-0">
+                    <Layers className="w-3 h-3 shrink-0" />
+                    <span className="break-words">50 3D Levels (L1 Easy → L50 Master Mystery)</span>
                   </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Lightbulb className="w-3 h-3 text-[#B45309] dark:text-[#FCD34D]" />
-                    3 Free Hints
+                  <span className="inline-flex items-center gap-1 shrink-0">
+                    <Lightbulb className="w-3 h-3 shrink-0 text-[#B45309] dark:text-[#FCD34D]" />
+                    <span>3 Free Hints</span>
                   </span>
                 </div>
               </div>

@@ -53,11 +53,11 @@ export function WomensFashionLandingPage() {
               />
               <div className="hidden md:block absolute inset-0 bg-gradient-to-t from-[#0E0E10]/90 via-[#0E0E10]/30 to-transparent" />
             </div>
-            <div className="md:hidden flex-1 flex flex-col justify-between p-2.5 sm:p-4 gap-1.5 bg-[#FFFFFF] dark:bg-[#16161A]">
-              <h2 className="font-display text-sm sm:text-xl font-bold tracking-[0.08em] text-[#141413] dark:text-[#F5F3EE] uppercase leading-tight">
+            <div className="md:hidden flex-1 flex flex-col justify-between p-2 min-[360px]:p-2.5 sm:p-4 gap-1.5 bg-[#FFFFFF] dark:bg-[#16161A]">
+              <h2 className="font-display text-[13px] min-[360px]:text-sm sm:text-xl font-bold tracking-[0.04em] min-[360px]:tracking-[0.08em] text-[#141413] dark:text-[#F5F3EE] uppercase leading-tight">
                 READY-MADE
               </h2>
-              <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.1em] sm:tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
                 <span>Explore</span>
                 <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </span>
@@ -88,11 +88,11 @@ export function WomensFashionLandingPage() {
               />
               <div className="hidden md:block absolute inset-0 bg-gradient-to-t from-[#0E0E10]/90 via-[#0E0E10]/30 to-transparent" />
             </div>
-            <div className="md:hidden flex-1 flex flex-col justify-between p-2.5 sm:p-4 gap-1.5 bg-[#FFFFFF] dark:bg-[#16161A]">
-              <h2 className="font-display text-sm sm:text-xl font-bold tracking-[0.08em] text-[#141413] dark:text-[#F5F3EE] uppercase leading-tight">
+            <div className="md:hidden flex-1 flex flex-col justify-between p-2 min-[360px]:p-2.5 sm:p-4 gap-1.5 bg-[#FFFFFF] dark:bg-[#16161A]">
+              <h2 className="font-display text-[13px] min-[360px]:text-sm sm:text-xl font-bold tracking-[0.04em] min-[360px]:tracking-[0.08em] text-[#141413] dark:text-[#F5F3EE] uppercase leading-tight">
                 STITCHING
               </h2>
-              <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.1em] sm:tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
                 <span>Explore</span>
                 <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </span>

@@ -103,7 +103,7 @@ export function StyleSelectionPage() {
                 handleSelect('Mens');
               }
             }}
-            className={`group relative flex flex-col md:block w-full overflow-hidden rounded-xl md:rounded-2xl border bg-[#FFFFFF] md:bg-[#141413] dark:bg-[#16161A] md:dark:bg-[#141413] text-[#141413] md:text-white dark:text-[#F5F3EE] shadow-md md:shadow-xl cursor-pointer select-none transition-all duration-200 ease-out active:scale-[0.98] hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8C1D2F] md:min-h-[460px] md:aspect-[4/5] md:max-h-[680px] ${
+            className={`group relative flex flex-col md:block w-full overflow-hidden rounded-xl md:rounded-2xl border bg-[#FFFFFF] md:bg-[#141413] dark:bg-[#16161A] md:dark:bg-[#141413] text-[#141413] md:text-white dark:text-[#F5F3EE] shadow-md md:shadow-xl cursor-pointer select-none transition-all duration-200 ease-out active:scale-[0.98] hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8C1D2F] md:min-h-[420px] lg:min-h-[480px] md:aspect-[4/5] md:max-h-[680px] ${
               savedStyle === 'Mens'
                 ? 'border-[#8C1D2F] dark:border-[#E06D7E] ring-1 ring-[#8C1D2F]/25'
                 : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/50 md:hover:border-[#C8A46B]'
@@ -124,11 +124,11 @@ export function StyleSelectionPage() {
             </div>
 
             {/* Compact Mobile Card Label */}
-            <div className="md:hidden flex-1 flex flex-col justify-between p-2.5 sm:p-4 gap-1.5 text-center bg-[#FFFFFF] dark:bg-[#16161A]">
-              <h2 className="font-display text-base sm:text-xl font-bold uppercase tracking-[0.14em] text-[#141413] dark:text-[#F5F3EE] leading-tight">
+            <div className="md:hidden flex-1 flex flex-col justify-between p-2 min-[360px]:p-2.5 sm:p-4 gap-1.5 text-center bg-[#FFFFFF] dark:bg-[#16161A]">
+              <h2 className="font-display text-sm min-[360px]:text-base sm:text-xl font-bold uppercase tracking-[0.08em] min-[360px]:tracking-[0.12em] sm:tracking-[0.14em] text-[#141413] dark:text-[#F5F3EE] leading-tight">
                 {boyLabel}
               </h2>
-              <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.1em] sm:tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
                 <span className="truncate">{selecting === 'Mens' ? 'Opening...' : 'Explore'}</span>
                 <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </div>
@@ -177,7 +177,7 @@ export function StyleSelectionPage() {
                 handleSelect('Womens');
               }
             }}
-            className={`group relative flex flex-col md:block w-full overflow-hidden rounded-xl md:rounded-2xl border bg-[#FFFFFF] md:bg-[#141413] dark:bg-[#16161A] md:dark:bg-[#141413] text-[#141413] md:text-white dark:text-[#F5F3EE] shadow-md md:shadow-xl cursor-pointer select-none transition-all duration-200 ease-out active:scale-[0.98] hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8C1D2F] md:min-h-[460px] md:aspect-[4/5] md:max-h-[680px] ${
+            className={`group relative flex flex-col md:block w-full overflow-hidden rounded-xl md:rounded-2xl border bg-[#FFFFFF] md:bg-[#141413] dark:bg-[#16161A] md:dark:bg-[#141413] text-[#141413] md:text-white dark:text-[#F5F3EE] shadow-md md:shadow-xl cursor-pointer select-none transition-all duration-200 ease-out active:scale-[0.98] hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8C1D2F] md:min-h-[420px] lg:min-h-[480px] md:aspect-[4/5] md:max-h-[680px] ${
               savedStyle === 'Womens'
                 ? 'border-[#8C1D2F] dark:border-[#E06D7E] ring-1 ring-[#8C1D2F]/25'
                 : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/50 md:hover:border-[#C8A46B]'
@@ -198,11 +198,11 @@ export function StyleSelectionPage() {
             </div>
 
             {/* Compact Mobile Card Label */}
-            <div className="md:hidden flex-1 flex flex-col justify-between p-2.5 sm:p-4 gap-1.5 text-center bg-[#FFFFFF] dark:bg-[#16161A]">
-              <h2 className="font-display text-base sm:text-xl font-bold uppercase tracking-[0.14em] text-[#141413] dark:text-[#F5F3EE] leading-tight">
+            <div className="md:hidden flex-1 flex flex-col justify-between p-2 min-[360px]:p-2.5 sm:p-4 gap-1.5 text-center bg-[#FFFFFF] dark:bg-[#16161A]">
+              <h2 className="font-display text-sm min-[360px]:text-base sm:text-xl font-bold uppercase tracking-[0.08em] min-[360px]:tracking-[0.12em] sm:tracking-[0.14em] text-[#141413] dark:text-[#F5F3EE] leading-tight">
                 {girlLabel}
               </h2>
-              <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.1em] sm:tracking-[0.12em] text-[#8C1D2F] dark:text-[#E06D7E]">
                 <span className="truncate">{selecting === 'Womens' ? 'Opening...' : 'Explore'}</span>
                 <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
               </div>

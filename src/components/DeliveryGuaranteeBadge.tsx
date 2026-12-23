@@ -64,12 +64,12 @@ export function DeliveryGuaranteeBadge({
     <div
       className={`p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5 ${className}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
           <Truck className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E] shrink-0" />
-          <span>{DELIVERY_PROMISE_SHORT}</span>
+          <span className="break-words">{DELIVERY_PROMISE_SHORT}</span>
         </div>
-        <span className="px-2 py-0.5 rounded bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E] text-[10px] font-semibold uppercase tracking-wider">
+        <span className="px-2 py-0.5 rounded bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E] text-[10px] font-semibold uppercase tracking-wider max-w-full">
           {DELIVERY_GUARANTEE_TITLE}
         </span>
       </div>

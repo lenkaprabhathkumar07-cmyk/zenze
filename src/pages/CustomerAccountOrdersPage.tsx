@@ -31,15 +31,18 @@ import {
   ShieldCheck,
   Shirt,
   Sparkles,
+  Star,
   Timer,
   Trash2,
   Truck,
   User,
   X,
 } from 'lucide-react';
+import { AnimatedStarRating, StarRatingDisplay } from '../components/AnimatedStarRating';
 import { BrandLogo } from '../components/BrandLogo';
 import { CustomerPreRequestsTab } from '../components/CustomerPreRequestsTab';
 import { CustomerReturnModal } from '../components/CustomerReturnModal';
+import { DressReviewForm } from '../components/DressReviewForm';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -62,6 +65,7 @@ import {
   type OrderStatusHistoryItem,
   type PreferredPaymentMethod,
   type Product,
+  type ProductReviewRecord,
   type ReturnEligibilityInfo,
   type ReturnRequestDetail,
   type SupportTicketCategory,
@@ -72,6 +76,7 @@ import {
 interface CustomerOrderItem {
   id: number;
   product_id?: number;
+  product_slug?: string | null;
   variant_id?: number;
   product_name: string;
   product_type: 'ready_to_ship' | 'custom_stitching';
@@ -81,6 +86,7 @@ interface CustomerOrderItem {
   size_code: string;
   quantity: number;
   unit_price: number;
+  review?: ProductReviewRecord | null;
 }
 
 interface CustomerOrder {
@@ -292,6 +298,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     item: CustomerOrderItem;
     eligibility: ReturnEligibilityInfo;
   } | null>(null);
+  const [activeReviewItemId, setActiveReviewItemId] = useState<number | null>(null);
+  const [prefillStarByItemId, setPrefillStarByItemId] = useState<Record<number, number>>({});
+  const [reviewLightboxUrl, setReviewLightboxUrl] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
@@ -736,7 +745,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       {
         id: 'pre_requests',
         icon: Shirt,
-        title: 'My Pre-Requests',
+        title: 'Get My Dress',
         subtitle: 'Track Girls & Boys sourcing requests, 24-hour updates & availability',
         onClick: () => setAccountSection('pre_requests'),
       },
@@ -1255,7 +1264,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         Eligible Member Benefits
                       </div>
                       <ul className="space-y-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
-                        <li className="flex items-center justify-between">
+                        <li className="flex flex-wrap items-center justify-between gap-2">
                           <span>Patron Unlock Threshold</span>
                           <span className="font-mono-tabular">
                             {Math.min(rewards.completedOrdersCount, 3)} / 3 verified orders
@@ -1293,7 +1302,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         onSubmit={handleSaveAddress}
                         className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-3"
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-sm font-semibold">
                             {editingAddressId ? 'Edit Delivery Address' : 'Add New Delivery Address'}
                           </h3>
@@ -1422,8 +1431,8 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             key={addr.id}
                             className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
                                 <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#24242B]">
                                   {addr.label}
                                 </span>
@@ -1433,7 +1442,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 shrink-0">
                                 {!addr.isDefault && (
                                   <button
                                     type="button"
@@ -1461,10 +1470,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                 </button>
                               </div>
                             </div>
-                            <div className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE]">
+                            <div className="text-sm font-medium text-[#141413] dark:text-[#F5F3EE] break-words">
                               {addr.fullName} · <span className="font-mono-tabular text-xs">{addr.phone}</span>
                             </div>
-                            <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                            <p className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
                               {addr.line1}
                               {addr.line2 ? `, ${addr.line2}` : ''}, {addr.city}, {addr.state} — {addr.postalCode}
                             </p>
@@ -1612,7 +1621,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             type="text"
                             value={ticketOrderNumber}
                             onChange={(e) => setTicketOrderNumber(e.target.value)}
-                            placeholder="e.g. ZK-2026-123456"
+                            placeholder="e.g. 5831047"
                             className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                           />
                         </div>
@@ -1663,16 +1672,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             key={st.id}
                             className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono-tabular font-semibold">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono-tabular font-semibold break-words min-w-0">
                                 {st.ticketNumber} · {st.status}
                               </span>
-                              <span className="text-[11px] text-[#6B6862]">{formatDate(st.createdAt)}</span>
+                              <span className="text-[11px] text-[#6B6862] shrink-0">{formatDate(st.createdAt)}</span>
                             </div>
-                            <div className="font-medium">{st.subject}</div>
-                            <p className="text-[#6B6862]">{st.message}</p>
+                            <div className="font-medium break-words">{st.subject}</div>
+                            <p className="text-[#6B6862] break-words">{st.message}</p>
                             {st.staffReply && (
-                              <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+                              <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] break-words">
                                 <strong className="text-[#15803D]">Reply:</strong> {st.staffReply}
                               </div>
                             )}
@@ -1765,7 +1774,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
 
                     <div className="space-y-3">
                       <label className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-sm font-medium">Order, Stitching & Delivery Updates</div>
                           <div className="text-xs text-[#6B6862]">
                             Payment receipts, measurement reminders, and dispatch alerts.
@@ -1778,12 +1787,12 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           onChange={(e) =>
                             handleUpdatePreferences({ notifyOrderUpdates: e.target.checked })
                           }
-                          className="w-4 h-4 accent-[#8C1D2F]"
+                          className="w-4 h-4 accent-[#8C1D2F] shrink-0"
                         />
                       </label>
 
                       <label className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-sm font-medium">Collection & New Arrival Updates</div>
                           <div className="text-xs text-[#6B6862]">
                             New collection drops and seasonal releases.
@@ -1815,13 +1824,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             key={n.id}
                             className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-1"
                           >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                              <span className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E] break-words min-w-0">
                                 {n.orderNumber ? `Order ${n.orderNumber}` : 'ZENZE Update'}
                               </span>
-                              <span className="text-[#6B6862]">{formatDate(n.createdAt)}</span>
+                              <span className="text-[#6B6862] shrink-0">{formatDate(n.createdAt)}</span>
                             </div>
-                            <p className="text-xs text-[#141413] dark:text-[#F5F3EE]">{n.messageBody}</p>
+                            <p className="text-xs text-[#141413] dark:text-[#F5F3EE] break-words">{n.messageBody}</p>
                             {n.measurementLink && (
                               <button
                                 type="button"
@@ -2209,6 +2218,153 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             )}
                           </div>
                         </div>
+
+                        {/* Rate & Review This Dress — strictly for Delivered Ready-Made dresses */}
+                        {order.order_status === 'Delivered' &&
+                          item.product_type === 'ready_to_ship' &&
+                          Boolean(item.product_id) &&
+                          customerToken && (
+                            <div className="pt-3 mt-1 border-t border-[#E8E4DC]/80 dark:border-[#27272C]/80">
+                              {activeReviewItemId === item.id ? (
+                                <div className="space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0 text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                                      <Star className="w-3.5 h-3.5 shrink-0 text-[#D97706] fill-current" />
+                                      <span className="break-words">
+                                        {item.review ? 'Edit Your Dress Review' : 'Rate & Review This Dress'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveReviewItemId(null)}
+                                      className="text-xs text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+                                    >
+                                      Close
+                                    </button>
+                                  </div>
+                                  <DressReviewForm
+                                    token={customerToken}
+                                    productSlug={item.product_slug || undefined}
+                                    orderItemId={item.id}
+                                    existingReview={item.review || null}
+                                    initialRating={prefillStarByItemId[item.id] || 0}
+                                    compact
+                                    onCancel={() => setActiveReviewItemId(null)}
+                                    onSuccess={async () => {
+                                      setActiveReviewItemId(null);
+                                      setPrefillStarByItemId((prev) => {
+                                        const next = { ...prev };
+                                        delete next[item.id];
+                                        return next;
+                                      });
+                                      showToast(
+                                        item.review
+                                          ? 'Your dress feedback has been updated.'
+                                          : 'Thank you! Your dress feedback has been submitted.'
+                                      );
+                                      await loadOrders();
+                                    }}
+                                  />
+                                </div>
+                              ) : item.review ? (
+                                <div className="space-y-2.5 bg-white dark:bg-[#16161A] rounded-lg border border-[#E8E4DC] dark:border-[#27272C] p-3.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                        Your Review
+                                      </span>
+                                      <StarRatingDisplay rating={item.review.rating} size="sm" showNumeric />
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                          item.review.moderationStatus === 'approved'
+                                            ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                            : item.review.moderationStatus === 'hidden'
+                                              ? 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#24242B] dark:text-[#9CA3AF]'
+                                              : item.review.moderationStatus === 'rejected'
+                                                ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                                                : 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]'
+                                        }`}
+                                      >
+                                        {item.review.moderationStatus === 'approved'
+                                          ? 'Published'
+                                          : item.review.moderationStatus === 'hidden'
+                                            ? 'Hidden by Admin'
+                                            : item.review.moderationStatus === 'rejected'
+                                              ? 'Rejected'
+                                              : 'Pending Review'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveReviewItemId(item.id)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#DCD7CE] dark:border-[#2E2E35] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:border-[#141413] dark:hover:border-[#F5F3EE] cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>Edit Review</span>
+                                    </button>
+                                  </div>
+                                  {item.review.title && (
+                                    <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      {item.review.title}
+                                    </div>
+                                  )}
+                                  <p className="text-xs sm:text-sm text-[#4B4843] dark:text-[#C5C1B9] whitespace-pre-line leading-relaxed">
+                                    {item.review.comment}
+                                  </p>
+                                  {item.review.photoUrls.length > 0 && (
+                                    <div className="flex flex-wrap gap-2 pt-0.5">
+                                      {item.review.photoUrls.map((url, idx) => (
+                                        <button
+                                          key={`${item.review!.id}-p-${idx}`}
+                                          type="button"
+                                          onClick={() => setReviewLightboxUrl(url)}
+                                          className="w-14 h-16 rounded-md overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] hover:opacity-90 cursor-pointer"
+                                        >
+                                          <SmartImage
+                                            src={url}
+                                            alt={`Your review photo ${idx + 1}`}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <div className="text-[11px] text-[#7A766F] dark:text-[#9A968F]">
+                                    Submitted {formatDate(item.review.createdAt)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-[#16161A] rounded-lg border border-[#E8E4DC] dark:border-[#27272C] px-3.5 py-3">
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      <Star className="w-3.5 h-3.5 text-[#D97706] fill-current" />
+                                      <span>Rate &amp; Review This Dress</span>
+                                    </div>
+                                    <AnimatedStarRating
+                                      value={prefillStarByItemId[item.id] || 0}
+                                      onChange={(star) => {
+                                        setPrefillStarByItemId((prev) => ({ ...prev, [item.id]: star }));
+                                        setActiveReviewItemId(item.id);
+                                      }}
+                                      size="sm"
+                                      compact
+                                      showLabel={false}
+                                      ariaLabel={`Rate ${item.product_name}`}
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveReviewItemId(item.id)}
+                                    disabled={!item.product_slug}
+                                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Star className="w-3.5 h-3.5" />
+                                    <span>Write Your Review</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                       </div>
                     );
                   })}
@@ -2687,6 +2843,30 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
             void loadOrders();
           }}
         />
+      )}
+
+      {reviewLightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setReviewLightboxUrl(null)}
+        >
+          <div className="relative max-w-2xl w-full flex justify-center">
+            <button
+              type="button"
+              onClick={() => setReviewLightboxUrl(null)}
+              aria-label="Close photo preview"
+              className="absolute -top-9 right-0 text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={reviewLightboxUrl}
+              alt="Customer review photo"
+              className="max-h-[80vh] rounded-xl object-contain"
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +28,21 @@ try {
   }
 } catch (walErr) {
   console.warn('[ZENZE DB] Skipped WAL mode switch during concurrent access:', walErr);
+}
+
+/**
+ * Generates a unique, exactly 7-digit numeric order number (1000000–9999999).
+ * Must be called inside a transaction (or backed by the orders.order_number UNIQUE constraint).
+ */
+export function generateUnique7DigitOrderNumber(): string {
+  const existsStmt = db.prepare(`SELECT 1 FROM orders WHERE order_number = ? LIMIT 1`);
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const candidate = String(crypto.randomInt(1000000, 10000000));
+    if (!existsStmt.get(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error('Unable to generate a unique 7-digit order number. Please try again.');
 }
 
 export function initDatabase(): void {
@@ -4517,6 +4533,20 @@ function seedInitialData(): void {
 
   seedGirlsTraditionalCatalog(db);
   initPreRequestSchema();
+
+  // Production read/query performance indexes
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_products_type_pub_trend ON products(product_type, is_published, is_trending DESC);
+    CREATE INDEX IF NOT EXISTS idx_products_category_pub ON products(category_id, is_published);
+    CREATE INDEX IF NOT EXISTS idx_product_images_prod_sort ON product_images(product_id, is_primary DESC, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_product_variants_prod_enabled ON product_variants(product_id, is_enabled, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_variant_images_var_sort ON variant_images(variant_id, is_primary DESC, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_orders_user_created ON orders(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(order_status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
+    CREATE INDEX IF NOT EXISTS idx_order_history_order_id ON order_status_history(order_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_product_reviews_prod_mod ON product_reviews(product_id, moderation_status);
+  `);
 }
 
 function seedProducts(): void {

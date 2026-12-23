@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Boxes,
   CheckCircle2,
@@ -45,6 +46,7 @@ import { AdminSimpleOrders } from './AdminSimpleOrders';
 import { AdminStaffManagement } from './AdminStaffManagement';
 import { AdminStitchRequests } from './AdminStitchRequests';
 import { AdminSupportSettings } from './AdminSupportSettings';
+import { AdminSystemHealth } from './AdminSystemHealth';
 import { AdminTasksGames } from './AdminTasksGames';
 
 type AdminNavId =
@@ -65,7 +67,8 @@ type AdminNavId =
   | 'referrals_rewards'
   | 'pickup_video'
   | 'advertisements'
-  | 'support_settings';
+  | 'support_settings'
+  | 'system_health';
 
 const NAV_ITEMS: Array<{
   id: AdminNavId;
@@ -76,17 +79,18 @@ const NAV_ITEMS: Array<{
   { id: 'add_boys_ready_made', label: 'Boys Ready-Made', icon: Plus },
   { id: 'add_girls_ready_made', label: 'Girls Ready-Made', icon: Plus },
   { id: 'stitching_designs', label: 'Stitching Designs', icon: Scissors },
-  { id: 'pre_requests', label: 'Pre-Request Dresses', icon: Shirt },
+  { id: 'pre_requests', label: 'Get My Dress', icon: Shirt },
   { id: 'inventory', label: 'Stock & Inventory', icon: Boxes },
   { id: 'stitch_requests', label: 'Stitching Order Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
-  { id: 'reviews', label: 'Reviews Moderation', icon: Star },
+  { id: 'reviews', label: 'Dress Feedback / Reviews', icon: Star },
   { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
   { id: 'advertisements', label: 'Advertisement Management', icon: Images },
   { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
   { id: 'support_settings', label: 'Customer Care Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
   { id: 'tasks_games', label: 'Mystery Games', icon: Gamepad2 },
+  { id: 'system_health', label: 'System Health', icon: Activity },
 ];
 
 interface AdminOverviewData {
@@ -118,6 +122,7 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'advertisements',
   'pickup_video',
   'support_settings',
+  'system_health',
 ];
 
 export function AdminPanel() {
@@ -512,7 +517,7 @@ export function AdminPanel() {
     : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'Ready-Made Dresses';
 
   return (
-    <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
+    <div className="h-screen supports-[height:100dvh]:h-dvh w-full max-w-full overflow-hidden overflow-x-clip flex bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
       {mobileNavOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/50 md:hidden"
@@ -643,11 +648,10 @@ export function AdminPanel() {
                 selectAdminNav('stitching_designs');
                 mainScrollRef.current?.scrollTo({ top: 0 });
               }}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F] hover:text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F] hover:text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Scissors className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Upload Stitching</span>
-              <span className="sm:hidden">Stitching</span>
+              <span>Upload Stitching</span>
             </button>
             <button
               type="button"
@@ -656,11 +660,10 @@ export function AdminPanel() {
                 selectAdminNav('add_boys_ready_made');
                 mainScrollRef.current?.scrollTo({ top: 0 });
               }}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Boys Ready-Made</span>
-              <span className="sm:hidden">Boys</span>
+              <span>Boys Ready-Made</span>
             </button>
             <button
               type="button"
@@ -669,11 +672,10 @@ export function AdminPanel() {
                 selectAdminNav('add_girls_ready_made');
                 mainScrollRef.current?.scrollTo({ top: 0 });
               }}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Girls Ready-Made</span>
-              <span className="sm:hidden">Girls</span>
+              <span>Girls Ready-Made</span>
             </button>
           </div>
         </header>
@@ -686,9 +688,48 @@ export function AdminPanel() {
             }
           }}
           aria-label="Admin main content"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-clip overscroll-y-contain"
         >
-          <div className="p-4 sm:p-6 lg:p-8 max-w-6xl 2xl:max-w-7xl mx-auto w-full space-y-6">
+          <div className="p-4 sm:p-6 lg:p-8 max-w-6xl 2xl:max-w-7xl mx-auto w-full min-w-0 space-y-6">
+            {/* Mobile Quick-Upload Actions (moved out of top header to prevent horizontal overflow on 320px–639px) */}
+            <div className="sm:hidden flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoOpenStitchUpload(true);
+                  selectAdminNav('stitching_designs');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F] hover:text-white rounded-md cursor-pointer"
+              >
+                <Scissors className="w-3.5 h-3.5 shrink-0" />
+                <span>Stitching</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  selectAdminNav('add_boys_ready_made');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Boys</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  selectAdminNav('add_girls_ready_made');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Girls</span>
+              </button>
+            </div>
             {/* 5 Focused KPI Cards */}
             {overview && !isEditorNav && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -701,7 +742,7 @@ export function AdminPanel() {
                 ].map(([label, val]) => (
                   <div
                     key={String(label)}
-                    className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                    className="min-w-0 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                   >
                     <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mb-1 truncate">{label}</p>
                     <p className="text-lg font-semibold font-mono-tabular">{val}</p>
@@ -715,8 +756,8 @@ export function AdminPanel() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="w-full mb-1">
-                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC]">
-                        <ShoppingBag className="w-3.5 h-3.5" />
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC]">
+                        <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                         <span>Ready-Made Category Only · Never Mixed With Stitching</span>
                       </div>
                       <h2 className="font-display text-xl sm:text-2xl font-semibold">
@@ -801,7 +842,7 @@ export function AdminPanel() {
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
                       placeholder="Search by name, code, category..."
-                      className="px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs min-w-[200px]"
+                      className="w-full sm:w-auto px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] text-xs sm:min-w-[200px]"
                     />
                     <button
                       type="button"
@@ -1111,6 +1152,10 @@ export function AdminPanel() {
 
             {activeNav === 'support_settings' && (
               <AdminSupportSettings token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'system_health' && (
+              <AdminSystemHealth token={adminToken} />
             )}
 
             {activeNav === 'inventory' && (

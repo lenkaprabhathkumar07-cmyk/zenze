@@ -1,20 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
-  Camera,
   Check,
   CheckCircle2,
+  Edit3,
   Heart,
   Lock,
   RotateCw,
   Ruler,
   ShoppingBag,
-  Star,
   X,
 } from 'lucide-react';
-import { BrandLogo } from '../components/BrandLogo';
+import { StarRatingDisplay } from '../components/AnimatedStarRating';
 import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { DirectReadyMadeOrderModal } from '../components/DirectReadyMadeOrderModal';
+import { DressReviewForm } from '../components/DressReviewForm';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReturnPolicyCard } from '../components/ProductReturnPolicyCard';
 import { SmartImage } from '../components/SmartImage';
@@ -92,14 +92,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   // Reviews state
   const [reviewSummary, setReviewSummary] = useState<ProductReviewSummary | null>(null);
   const [reviews, setReviews] = useState<ProductReviewRecord[]>([]);
+  const [myReviews, setMyReviews] = useState<ProductReviewRecord[]>([]);
+  const [editingMyReviewId, setEditingMyReviewId] = useState<number | null>(null);
   const [eligiblePurchases, setEligiblePurchases] = useState<ReviewEligibilityPurchase[]>([]);
   const [selectedOrderItemId, setSelectedOrderItemId] = useState<number>(0);
-  const [reviewRating, setReviewRating] = useState<number>(5);
-  const [reviewTitle, setReviewTitle] = useState('');
-  const [reviewComment, setReviewComment] = useState('');
-  const [reviewPhotos, setReviewPhotos] = useState<string[]>([]);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [submittingReview, setSubmittingReview] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
 
   // You May Also Like recommendations
@@ -135,11 +131,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           summary: ProductReviewSummary;
           reviews: ProductReviewRecord[];
           eligiblePurchases: ReviewEligibilityPurchase[];
+          myReviews?: ProductReviewRecord[];
         }>(`/api/products/${encodeURIComponent(targetSlug)}/reviews`, {
           token: customerToken || undefined,
         });
         setReviewSummary(res.summary);
         setReviews(res.reviews || []);
+        setMyReviews(res.myReviews || []);
         const elig = res.eligiblePurchases || [];
         setEligiblePurchases(elig);
         setSelectedOrderItemId(elig[0]?.orderItemId || 0);
@@ -161,10 +159,9 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setTurntableDeg(0);
     setReviewSummary(null);
     setReviews([]);
+    setMyReviews([]);
+    setEditingMyReviewId(null);
     setEligiblePurchases([]);
-    setReviewPhotos([]);
-    setReviewTitle('');
-    setReviewComment('');
     prevUnlockedRef.current = false;
     apiRequest<{ product: Product }>(`/api/products/${encodeURIComponent(slug)}`, {
       token: customerToken || undefined,
@@ -506,78 +503,17 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const activeColorDisplayName = activeVariant?.colorName?.trim() || '';
   const hasNamedColors = product.variants.some((v) => v.colorName.trim() !== '');
   const showColorSelector = product.variants.length > 1 || hasNamedColors;
+  const readyMadeAvailableColors = !isCustom
+    ? product.variants
+        .map((variant, idx) => ({ variant, idx }))
+        .filter(({ variant }) => {
+          const hasUploadedImage =
+            Array.isArray(variant.images) && variant.images.some((u) => Boolean(u && u.trim()));
+          return hasUploadedImage && isColorVariantAvailable(variant);
+        })
+    : [];
   const isSellingPriceMode =
     (breakdown.priceDisplayMode || product.priceDisplayMode) === 'selling_price';
-
-  const handleReviewPhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0 || !customerToken) return;
-    if (reviewPhotos.length + files.length > 5) {
-      showToast('You can upload up to 5 review photos.');
-      return;
-    }
-    setUploadingPhoto(true);
-    try {
-      const uploadedUrls: string[] = [];
-      for (const file of files) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read image'));
-          reader.readAsDataURL(file);
-        });
-        const res = await apiRequest<{ url: string }>('/api/reviews/upload-photo', {
-          method: 'POST',
-          token: customerToken,
-          body: { dataUrl, fileName: file.name },
-        });
-        uploadedUrls.push(res.url);
-      }
-      setReviewPhotos((prev) => [...prev, ...uploadedUrls].slice(0, 5));
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to upload review photo.');
-    } finally {
-      setUploadingPhoto(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleSubmitReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customerToken) {
-      setAuthModalOpen(true);
-      return;
-    }
-    setSubmittingReview(true);
-    try {
-      const res = await apiRequest<{ review: ProductReviewRecord; summary: ProductReviewSummary }>(
-        `/api/products/${encodeURIComponent(slug)}/reviews`,
-        {
-          method: 'POST',
-          token: customerToken,
-          body: {
-            orderItemId: selectedOrderItemId || undefined,
-            rating: reviewRating,
-            title: reviewTitle.trim(),
-            comment: reviewComment.trim(),
-            photoUrls: reviewPhotos,
-          },
-        }
-      );
-      setReviewSummary(res.summary);
-      setReviews((prev) => [res.review, ...prev]);
-      setEligiblePurchases((prev) => prev.filter((p) => p.orderItemId !== selectedOrderItemId));
-      setReviewTitle('');
-      setReviewComment('');
-      setReviewPhotos([]);
-      setReviewRating(5);
-      showToast('Thank you! Your verified review has been published.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to publish review.');
-    } finally {
-      setSubmittingReview(false);
-    }
-  };
 
   const handleAdd = (goCheckout: boolean) => {
     if (!activeVariant || isAllOutOfStock || !activeColorAvailable) return;
@@ -634,7 +570,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               />
             </div>
             {activeStudioView && (
-              <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded bg-black/75 text-white text-[10px]">
+              <div className="absolute bottom-3 left-3 max-w-[calc(100%-1.5rem)] truncate px-2.5 py-1 rounded bg-black/75 text-white text-[10px]">
                 {activeStudioView.label} · {activeStudioView.caption || 'Derived from uploaded garment photography'}
               </div>
             )}
@@ -704,275 +640,541 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
         {/* Right: Contiguous Purchase Module */}
         <div className="lg:col-span-5 space-y-6 min-w-0">
-          <div className="space-y-2 pb-5 border-b border-[#E8E4DC] dark:border-[#27272C]">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
-              <span>
-                {isCustom ? 'Custom Stitching – Made to Order' : 'Ready-to-Ship'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="text-[#6B6862] dark:text-[#A39F97]">{product.collectionName}</span>
-            </div>
+          {!isCustom ? (
+            <>
+              {/* Ready-Made exact order: Dress Picture (left/top) -> Dress Name -> Available Colours -> Price */}
+              <div className="space-y-4 pb-5 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                {/* 2. Dress Name */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                    <span>Ready-to-Ship</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#6B6862] dark:text-[#A39F97]">{product.collectionName}</span>
+                  </div>
+                  <h1 className="font-display text-[clamp(1.75rem,3.6vw,2.5rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance break-words">
+                    {product.name}
+                  </h1>
+                </div>
 
-            <h1 className="font-display text-[clamp(1.75rem,3.6vw,2.5rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance break-words">
-              {product.name}
-            </h1>
+                {/* 3. Available Colours (only colours actually uploaded by admin and currently available) */}
+                {readyMadeAvailableColors.length > 0 && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-2 font-semibold uppercase tracking-[0.08em] text-[#141413] dark:text-[#F5F3EE]">
+                        <span>Available Colours</span>
+                        {activeColorDisplayName && activeVariant && (
+                          <span className="inline-flex items-center gap-1.5 normal-case tracking-normal font-medium text-[#57544F] dark:text-[#C5C1B9]">
+                            <span
+                              className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                              style={{ backgroundColor: activeVariant.colorHex }}
+                            />
+                            <span>{activeColorDisplayName}</span>
+                          </span>
+                        )}
+                      </span>
+                      {activeVariant && activeVariant.priceAdjustment !== 0 && (
+                        <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                          {activeVariant.priceAdjustment > 0
+                            ? `+${formatINR(activeVariant.priceAdjustment)}`
+                            : formatINR(activeVariant.priceAdjustment)}
+                        </span>
+                      )}
+                    </div>
 
-            {reviewSummary && reviewSummary.reviewCount > 0 && (
-              <a
-                href="#customer-reviews"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:text-[#8C1D2F] dark:hover:text-[#E06D7E]"
-              >
-                <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-                <span className="font-mono-tabular font-semibold">{reviewSummary.averageRating.toFixed(1)}</span>
-                <span className="text-[#6B6862] dark:text-[#A39F97]">
-                  · {reviewSummary.reviewCount} verified {reviewSummary.reviewCount === 1 ? 'review' : 'reviews'}
-                </span>
-              </a>
-            )}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {readyMadeAvailableColors.map(({ variant, idx }) => {
+                        const active = idx === selectedVariantIdx;
+                        const thumb = variant.images.find((u) => Boolean(u && u.trim())) || '';
+                        const namedColor = variant.colorName.trim();
+                        const ariaLabel = namedColor
+                          ? `Select colour ${namedColor}`
+                          : `Select colour option ${idx + 1}`;
+                        return (
+                          <button
+                            key={variant.id}
+                            type="button"
+                            aria-pressed={active}
+                            aria-label={ariaLabel}
+                            title={namedColor || `Colour option ${idx + 1}`}
+                            onClick={() => handleSelectColor(idx)}
+                            className={`flex items-center gap-2 max-w-full rounded-lg border transition-all cursor-pointer ${
+                              namedColor ? 'p-1 pr-2.5' : 'p-1'
+                            } ${
+                              active
+                                ? 'border-[#141413] dark:border-[#F5F3EE] ring-2 ring-[#8C1D2F]/35 dark:ring-[#E5C98B]/40 bg-[#FFFFFF] dark:bg-[#19191F]'
+                                : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/60 bg-[#FAF9F7] dark:bg-[#121216]'
+                            }`}
+                          >
+                            <div
+                              className={`${
+                                namedColor ? 'w-11 h-14' : 'w-14 h-[72px]'
+                              } rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]`}
+                            >
+                              <SmartImage
+                                src={thumb}
+                                alt={namedColor || `${product.name} colour option ${idx + 1}`}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            {namedColor && (
+                              <span className="inline-flex items-center gap-1.5 min-w-0 text-left">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                  style={{ backgroundColor: variant.colorHex }}
+                                />
+                                <span className="text-xs font-medium truncate text-[#141413] dark:text-[#F5F3EE]">
+                                  {namedColor}
+                                </span>
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
-            <p className="pt-1 text-[11px] sm:text-xs text-[#57544F] dark:text-[#B5B0A8] leading-snug">
-              {DELIVERY_POLICY_INLINE_NOTE}
-            </p>
-
-            {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
-                  <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                    Normal Price
-                  </span>
-                  {!isSpecialUnlocked && !isSellingPriceMode && (
-                    <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Dress Price</span>
-                        <span>{formatINR(activeDressCostDisplay)}</span>
+                {/* 4. Price (follows admin Price Model: Selling Price vs Bill Breakdown) */}
+                <div className="pt-1">
+                  {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
+                        <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
+                          Normal Price
+                        </span>
+                        {!isSpecialUnlocked && !isSellingPriceMode && (
+                          <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Dress Price</span>
+                              <span>{formatINR(activeDressCostDisplay)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Delivery Charges</span>
+                              <span>{formatINR(activeDeliveryDisplay)}</span>
+                            </div>
+                          </div>
+                        )}
+                        <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                            {isSellingPriceMode ? 'SELLING PRICE' : 'TOTAL PRICE'}
+                          </span>
+                          <span
+                            className={`text-xl font-semibold font-mono-tabular ${
+                              isSpecialUnlocked
+                                ? 'line-through text-[#8E8980]'
+                                : 'text-[#141413] dark:text-[#F5F3EE]'
+                            }`}
+                          >
+                            {formatINR(normalUnitTotalDisplay)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between gap-2">
+
+                      <div
+                        className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
+                          isSpecialUnlocked
+                            ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
+                            : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
+                        }`}
+                      >
+                        <span
+                          className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
+                            isSpecialUnlocked
+                              ? 'text-[#15803D] dark:text-[#86EFAC]'
+                              : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                          }`}
+                        >
+                          ZENZE UNLOCK Price
+                        </span>
+                        {isSpecialUnlocked && !isSellingPriceMode && (
+                          <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Dress Price</span>
+                              <span>{formatINR(activeDressCostDisplay)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Delivery Charges</span>
+                              <span>{formatINR(activeDeliveryDisplay)}</span>
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                            TOTAL PRICE
+                          </span>
+                          <span
+                            className={`text-xl font-bold font-mono-tabular ${
+                              isSpecialUnlocked
+                                ? 'text-[#15803D] dark:text-[#86EFAC]'
+                                : 'text-[#6B6862] dark:text-[#A39F97]'
+                            }`}
+                          >
+                            {formatINR(zenzeUnlockTotalDisplay)}
+                          </span>
+                        </div>
+                        <div
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                            isSpecialUnlocked
+                              ? 'text-[#15803D] dark:text-[#86EFAC]'
+                              : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                          }`}
+                        >
+                          {isSpecialUnlocked ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Unlocked</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>Locked · Complete 5 Mystery Levels</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : isSellingPriceMode ? (
+                    <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                        Selling Price
+                      </span>
+                      <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                        {formatINR(breakdown.lineTotal)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                        <span>Dress Price</span>
+                        <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                          {formatINR(activeDressCostDisplay)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
                         <span>Delivery Charges</span>
-                        <span>{formatINR(activeDeliveryDisplay)}</span>
+                        <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                          {formatINR(activeDeliveryDisplay)}
+                        </span>
+                      </div>
+                      <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                          TOTAL AMOUNT
+                        </span>
+                        <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                          {formatINR(breakdown.lineTotal)}
+                        </span>
                       </div>
                     </div>
                   )}
-                  <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                      {isSellingPriceMode ? 'SELLING PRICE' : 'TOTAL PRICE'}
-                    </span>
-                    <span
-                      className={`text-xl font-semibold font-mono-tabular ${
-                        isSpecialUnlocked
-                          ? 'line-through text-[#8E8980]'
-                          : 'text-[#141413] dark:text-[#F5F3EE]'
-                      }`}
-                    >
-                      {formatINR(normalUnitTotalDisplay)}
-                    </span>
-                  </div>
                 </div>
 
-                <div
-                  className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
-                    isSpecialUnlocked
-                      ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
-                      : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
-                  }`}
-                >
-                  <span
-                    className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
-                      isSpecialUnlocked
-                        ? 'text-[#15803D] dark:text-[#86EFAC]'
-                        : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                    }`}
+                {reviewSummary && reviewSummary.reviewCount > 0 && (
+                  <a
+                    href="#customer-reviews"
+                    className="inline-flex items-center gap-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:text-[#8C1D2F] dark:hover:text-[#E06D7E]"
                   >
-                    ZENZE UNLOCK Price
-                  </span>
-                  {isSpecialUnlocked && !isSellingPriceMode && (
-                    <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Dress Price</span>
-                        <span>{formatINR(activeDressCostDisplay)}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Delivery Charges</span>
-                        <span>{formatINR(activeDeliveryDisplay)}</span>
+                    <StarRatingDisplay rating={reviewSummary.averageRating} size="sm" showNumeric />
+                    <span className="text-[#6B6862] dark:text-[#A39F97]">
+                      · {reviewSummary.reviewCount} verified {reviewSummary.reviewCount === 1 ? 'review' : 'reviews'}
+                    </span>
+                  </a>
+                )}
+
+                <p className="text-[11px] sm:text-xs text-[#57544F] dark:text-[#B5B0A8] leading-snug">
+                  {DELIVERY_POLICY_INLINE_NOTE}
+                </p>
+              </div>
+
+              <ProductReturnPolicyCard />
+
+              {/* ONE ZENZE UNLOCK Challenge Section */}
+              {hasTasksOffer && effectiveSpecialUnitPrice != null && (
+                <CustomerTaskUnlockPanel
+                  slug={product.slug}
+                  productId={product.id}
+                  customerToken={customerToken}
+                  hidePriceComparison
+                  completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
+                  onUnlockStateChange={handleTaskUnlockChange}
+                />
+              )}
+
+              {product.description?.trim() && (
+                <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                  {product.description}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Custom Stitching pages kept strictly unchanged */}
+              <div className="space-y-2 pb-5 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E]">
+                  <span>Custom Stitching – Made to Order</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#6B6862] dark:text-[#A39F97]">{product.collectionName}</span>
+                </div>
+
+                <h1 className="font-display text-[clamp(1.75rem,3.6vw,2.5rem)] leading-[1.12] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance break-words">
+                  {product.name}
+                </h1>
+
+                {reviewSummary && reviewSummary.reviewCount > 0 && (
+                  <a
+                    href="#customer-reviews"
+                    className="inline-flex items-center gap-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:text-[#8C1D2F] dark:hover:text-[#E06D7E]"
+                  >
+                    <StarRatingDisplay rating={reviewSummary.averageRating} size="sm" showNumeric />
+                    <span className="text-[#6B6862] dark:text-[#A39F97]">
+                      · {reviewSummary.reviewCount} verified {reviewSummary.reviewCount === 1 ? 'review' : 'reviews'}
+                    </span>
+                  </a>
+                )}
+
+                <p className="pt-1 text-[11px] sm:text-xs text-[#57544F] dark:text-[#B5B0A8] leading-snug">
+                  {DELIVERY_POLICY_INLINE_NOTE}
+                </p>
+
+                {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
+                      <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
+                        Normal Price
+                      </span>
+                      {!isSpecialUnlocked && !isSellingPriceMode && (
+                        <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Dress Price</span>
+                            <span>{formatINR(activeDressCostDisplay)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Delivery Charges</span>
+                            <span>{formatINR(activeDeliveryDisplay)}</span>
+                          </div>
+                        </div>
+                      )}
+                      <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          {isSellingPriceMode ? 'SELLING PRICE' : 'TOTAL PRICE'}
+                        </span>
+                        <span
+                          className={`text-xl font-semibold font-mono-tabular ${
+                            isSpecialUnlocked
+                              ? 'line-through text-[#8E8980]'
+                              : 'text-[#141413] dark:text-[#F5F3EE]'
+                          }`}
+                        >
+                          {formatINR(normalUnitTotalDisplay)}
+                        </span>
                       </div>
                     </div>
-                  )}
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                      TOTAL PRICE
-                    </span>
-                    <span
-                      className={`text-xl font-bold font-mono-tabular ${
+
+                    <div
+                      className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
                         isSpecialUnlocked
-                          ? 'text-[#15803D] dark:text-[#86EFAC]'
-                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                          ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
+                          : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
                       }`}
                     >
-                      {formatINR(zenzeUnlockTotalDisplay)}
+                      <span
+                        className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
+                          isSpecialUnlocked
+                            ? 'text-[#15803D] dark:text-[#86EFAC]'
+                            : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                        }`}
+                      >
+                        ZENZE UNLOCK Price
+                      </span>
+                      {isSpecialUnlocked && !isSellingPriceMode && (
+                        <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Dress Price</span>
+                            <span>{formatINR(activeDressCostDisplay)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Delivery Charges</span>
+                            <span>{formatINR(activeDeliveryDisplay)}</span>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          TOTAL PRICE
+                        </span>
+                        <span
+                          className={`text-xl font-bold font-mono-tabular ${
+                            isSpecialUnlocked
+                              ? 'text-[#15803D] dark:text-[#86EFAC]'
+                              : 'text-[#6B6862] dark:text-[#A39F97]'
+                          }`}
+                        >
+                          {formatINR(zenzeUnlockTotalDisplay)}
+                        </span>
+                      </div>
+                      <div
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                          isSpecialUnlocked
+                            ? 'text-[#15803D] dark:text-[#86EFAC]'
+                            : 'text-[#8C1D2F] dark:text-[#E06D7E]'
+                        }`}
+                      >
+                        {isSpecialUnlocked ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Unlocked</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>Locked · Complete 5 Mystery Levels</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : isSellingPriceMode ? (
+                  <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                      Selling Price
+                    </span>
+                    <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                      {formatINR(breakdown.lineTotal)}
                     </span>
                   </div>
-                  <div
-                    className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                      isSpecialUnlocked
-                        ? 'text-[#15803D] dark:text-[#86EFAC]'
-                        : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                    }`}
-                  >
-                    {isSpecialUnlocked ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Unlocked</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-3 h-3 shrink-0" />
-                        <span>Locked · Complete 5 Mystery Levels</span>
-                      </>
-                    )}
+                ) : (
+                  <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                      <span>Dress Price</span>
+                      <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                        {formatINR(activeDressCostDisplay)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                      <span>Delivery Charges</span>
+                      <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
+                        {formatINR(activeDeliveryDisplay)}
+                      </span>
+                    </div>
+                    <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
+                        TOTAL AMOUNT
+                      </span>
+                      <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                        {formatINR(breakdown.lineTotal)}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              </div>
-            ) : isSellingPriceMode ? (
-              <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] flex items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
-                  Selling Price
-                </span>
-                <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                  {formatINR(breakdown.lineTotal)}
-                </span>
-              </div>
-            ) : (
-              <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Dress Price</span>
-                  <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
-                    {formatINR(activeDressCostDisplay)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Delivery Charges</span>
-                  <span className="font-mono-tabular font-medium text-[#141413] dark:text-[#F5F3EE]">
-                    {formatINR(activeDeliveryDisplay)}
-                  </span>
-                </div>
-                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
-                    TOTAL AMOUNT
-                  </span>
-                  <span className="text-2xl font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                    {formatINR(breakdown.lineTotal)}
-                  </span>
-                </div>
-              </div>
-            )}
-
-          </div>
-
-          <ProductReturnPolicyCard />
-
-          {/* ONE ZENZE UNLOCK Challenge Section directly under the two-price section */}
-          {hasTasksOffer && effectiveSpecialUnitPrice != null && (
-            <CustomerTaskUnlockPanel
-              slug={product.slug}
-              productId={product.id}
-              customerToken={customerToken}
-              hidePriceComparison
-              completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
-              onUnlockStateChange={handleTaskUnlockChange}
-            />
-          )}
-
-          {product.description?.trim() && (
-            <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
-              {product.description}
-            </p>
-          )}
-
-          {/* Product Colours Selector (shown when extra colour images or named colours are configured) */}
-          {showColorSelector && product.variants.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-2 font-medium text-[#141413] dark:text-[#F5F3EE]">
-                  <span>{activeColorDisplayName ? 'Colour:' : 'Available Colours'}</span>
-                  {activeColorDisplayName && activeVariant && (
-                    <span
-                      className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                      style={{ backgroundColor: activeVariant.colorHex }}
-                    />
-                  )}
-                  {activeColorDisplayName && (
-                    <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                      {activeColorDisplayName}
-                    </span>
-                  )}
-                  {!activeColorAvailable && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5] text-[10px] font-semibold">
-                      Out of Stock
-                    </span>
-                  )}
-                </span>
-                {activeVariant && activeVariant.priceAdjustment !== 0 && (
-                  <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-                    {activeVariant.priceAdjustment > 0 ? `+${formatINR(activeVariant.priceAdjustment)}` : formatINR(activeVariant.priceAdjustment)}
-                  </span>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                {product.variants.map((variant, idx) => {
-                  const active = idx === selectedVariantIdx;
-                  const available = isColorVariantAvailable(variant);
-                  const thumb = variant.images[0] || product.primaryImages[0] || '';
-                  const namedColor = variant.colorName.trim();
-                  const ariaLabel = namedColor || `Colour option ${idx + 1}`;
-                  return (
-                    <button
-                      key={variant.id}
-                      type="button"
-                      disabled={!available}
-                      aria-disabled={!available}
-                      aria-label={available ? ariaLabel : `${ariaLabel} — Out of Stock`}
-                      title={available ? ariaLabel : `${ariaLabel} — Out of Stock`}
-                      onClick={() => handleSelectColor(idx)}
-                      className={`flex items-center gap-2.5 rounded-lg border transition-all ${
-                        namedColor ? 'p-1.5 pr-3' : 'p-1'
-                      } ${
-                        !available
-                          ? 'border-[#E8E4DC] dark:border-[#27272C] opacity-55 cursor-not-allowed bg-[#FAF9F7] dark:bg-[#121216]'
-                          : active
-                            ? 'border-[#141413] dark:border-[#F5F3EE] ring-1 ring-[#141413] dark:ring-[#F5F3EE] bg-[#FFFFFF] dark:bg-[#19191F] cursor-pointer'
-                            : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/50 cursor-pointer'
-                      }`}
-                    >
-                      <div
-                        className={`${
-                          namedColor ? 'w-8 h-10' : 'w-12 h-14'
-                        } rounded overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]`}
-                      >
-                        <SmartImage src={thumb} alt={ariaLabel} className="w-full h-full object-cover" />
-                      </div>
-                      {namedColor && (
-                        <div className="text-left">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                              style={{ backgroundColor: variant.colorHex }}
-                            />
-                            <span className={`text-xs font-medium whitespace-nowrap ${!available ? 'line-through text-[#6B6862] dark:text-[#A39F97]' : 'text-[#141413] dark:text-[#F5F3EE]'}`}>
-                              {namedColor}
-                            </span>
-                          </div>
-                          {!available && (
-                            <span className="block text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
-                              Out of Stock
-                            </span>
-                          )}
-                        </div>
+              <ProductReturnPolicyCard />
+
+              {/* ONE ZENZE UNLOCK Challenge Section directly under the two-price section */}
+              {hasTasksOffer && effectiveSpecialUnitPrice != null && (
+                <CustomerTaskUnlockPanel
+                  slug={product.slug}
+                  productId={product.id}
+                  customerToken={customerToken}
+                  hidePriceComparison
+                  completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
+                  onUnlockStateChange={handleTaskUnlockChange}
+                />
+              )}
+
+              {product.description?.trim() && (
+                <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                  {product.description}
+                </p>
+              )}
+
+              {/* Product Colours Selector (shown when extra colour images or named colours are configured) */}
+              {showColorSelector && product.variants.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-2 font-medium text-[#141413] dark:text-[#F5F3EE]">
+                      <span>{activeColorDisplayName ? 'Colour:' : 'Available Colours'}</span>
+                      {activeColorDisplayName && activeVariant && (
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                          style={{ backgroundColor: activeVariant.colorHex }}
+                        />
                       )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      {activeColorDisplayName && (
+                        <span className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          {activeColorDisplayName}
+                        </span>
+                      )}
+                      {!activeColorAvailable && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5] text-[10px] font-semibold">
+                          Out of Stock
+                        </span>
+                      )}
+                    </span>
+                    {activeVariant && activeVariant.priceAdjustment !== 0 && (
+                      <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                        {activeVariant.priceAdjustment > 0 ? `+${formatINR(activeVariant.priceAdjustment)}` : formatINR(activeVariant.priceAdjustment)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {product.variants.map((variant, idx) => {
+                      const active = idx === selectedVariantIdx;
+                      const available = isColorVariantAvailable(variant);
+                      const thumb = variant.images[0] || product.primaryImages[0] || '';
+                      const namedColor = variant.colorName.trim();
+                      const ariaLabel = namedColor || `Colour option ${idx + 1}`;
+                      return (
+                        <button
+                          key={variant.id}
+                          type="button"
+                          disabled={!available}
+                          aria-disabled={!available}
+                          aria-label={available ? ariaLabel : `${ariaLabel} — Out of Stock`}
+                          title={available ? ariaLabel : `${ariaLabel} — Out of Stock`}
+                          onClick={() => handleSelectColor(idx)}
+                          className={`flex items-center gap-2.5 max-w-full rounded-lg border transition-all ${
+                            namedColor ? 'p-1.5 pr-3' : 'p-1'
+                          } ${
+                            !available
+                              ? 'border-[#E8E4DC] dark:border-[#27272C] opacity-55 cursor-not-allowed bg-[#FAF9F7] dark:bg-[#121216]'
+                              : active
+                                ? 'border-[#141413] dark:border-[#F5F3EE] ring-1 ring-[#141413] dark:ring-[#F5F3EE] bg-[#FFFFFF] dark:bg-[#19191F] cursor-pointer'
+                                : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/50 cursor-pointer'
+                          }`}
+                        >
+                          <div
+                            className={`${
+                              namedColor ? 'w-8 h-10' : 'w-12 h-14'
+                            } rounded overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]`}
+                          >
+                            <SmartImage src={thumb} alt={ariaLabel} className="w-full h-full object-cover" />
+                          </div>
+                          {namedColor && (
+                            <div className="text-left min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                  style={{ backgroundColor: variant.colorHex }}
+                                />
+                                <span className={`text-xs font-medium truncate ${!available ? 'line-through text-[#6B6862] dark:text-[#A39F97]' : 'text-[#141413] dark:text-[#F5F3EE]'}`}>
+                                  {namedColor}
+                                </span>
+                              </div>
+                              {!available && (
+                                <span className="block text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                                  Out of Stock
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           {/* Size & Stock Selector (Strictly shows sizes available for selected colour) */}
@@ -1261,12 +1463,17 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           ['Origin', product.countryOfOrigin],
         ].filter(([, val]) => Boolean(val && val.trim() !== '' && val.trim() !== '·'));
 
-        if (specRows.length === 0 && !(isCustom && product.customizationOptions.length > 0)) {
+        const hasCustomizations = isCustom && product.customizationOptions.length > 0;
+        if (specRows.length === 0 && !hasCustomizations) {
           return null;
         }
 
         return (
-          <section className="mt-12 sm:mt-16 pt-10 sm:pt-12 border-t border-[#E8E4DC] dark:border-[#27272C] grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-10">
+          <section
+            className={`mt-12 sm:mt-16 pt-10 sm:pt-12 border-t border-[#E8E4DC] dark:border-[#27272C] grid grid-cols-1 gap-8 lg:gap-10 ${
+              specRows.length > 0 && hasCustomizations ? 'lg:grid-cols-2' : ''
+            }`}
+          >
             {specRows.length > 0 && (
               <div className="space-y-4 min-w-0">
                 <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
@@ -1283,8 +1490,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
             )}
 
-        <div className="space-y-6">
-          {isCustom && product.customizationOptions.length > 0 && (
+        {hasCustomizations && (
+          <div className="space-y-6">
             <div className="p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-3">
               <h3 className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
                 Available Customizations
@@ -1298,31 +1505,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 ))}
               </ul>
             </div>
-          )}
-
-          <div className="p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#141418] flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-            <div className="space-y-1.5">
-              <div className="text-[11px] uppercase tracking-[0.2em] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
-                Authentic Finishing
-              </div>
-              <h3 className="font-display text-lg font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Woven Garment Label &amp; Keepsake Box
-              </h3>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
-                Every piece ships with our woven ZENZE monogram tag and signature monochrome presentation packaging.
-              </p>
-            </div>
-            <div className="shrink-0 flex items-center justify-center px-5 py-3.5 rounded-lg bg-[#FFFFFF] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
-              <BrandLogo
-                variant="secondary"
-                imgClassName="h-9"
-                showTagline
-                align="center"
-                taglineClassName="mt-1.5 text-[8px] font-semibold tracking-[0.24em]"
-              />
-            </div>
           </div>
-        </div>
+        )}
       </section>
         );
       })()}
@@ -1343,10 +1527,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           </div>
           {reviewSummary && reviewSummary.reviewCount > 0 && (
             <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]">
-              <div className="flex items-center gap-1 text-lg font-bold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                <Star className="w-5 h-5 fill-[#B45309] text-[#B45309]" />
-                <span>{reviewSummary.averageRating.toFixed(1)}</span>
-              </div>
+              <StarRatingDisplay rating={reviewSummary.averageRating} size="md" showNumeric />
               <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
                 Based on {reviewSummary.reviewCount} verified {reviewSummary.reviewCount === 1 ? 'review' : 'reviews'}
               </div>
@@ -1384,13 +1565,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             <div className="p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-4">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
                 <CheckCircle2 className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
-                <span>Write a Verified Review</span>
+                <span>Rate &amp; Review This Dress</span>
               </div>
 
-              {!customerUser ? (
+              {!customerUser || !customerToken ? (
                 <div className="space-y-3">
                   <p className="text-xs text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
-                    Sign in to review dresses you have purchased and received as Delivered.
+                    Sign in to rate dresses you have purchased and received as Delivered.
                   </p>
                   <button
                     type="button"
@@ -1400,120 +1581,109 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     Sign In to Review
                   </button>
                 </div>
-              ) : eligiblePurchases.length === 0 ? (
-                <p className="text-xs text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
-                  Only customers with a verified Delivered purchase of this dress (not yet reviewed) can post a review.
-                </p>
               ) : (
-                <form onSubmit={handleSubmitReview} className="space-y-3.5 text-xs">
-                  {eligiblePurchases.length > 1 && (
-                    <div>
-                      <label className="block font-medium mb-1">Select Delivered Purchase</label>
-                      <select
-                        value={selectedOrderItemId}
-                        onChange={(e) => setSelectedOrderItemId(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                      >
-                        {eligiblePurchases.map((ep) => (
-                          <option key={ep.orderItemId} value={ep.orderItemId}>
-                            {ep.orderNumber} · {ep.colorName} ({ep.sizeCode})
-                          </option>
-                        ))}
-                      </select>
+                <div className="space-y-4">
+                  {eligiblePurchases.length > 0 ? (
+                    <div className="space-y-3">
+                      {eligiblePurchases.length > 1 && (
+                        <div>
+                          <label className="block text-xs font-medium mb-1">Select Delivered Purchase</label>
+                          <select
+                            value={selectedOrderItemId}
+                            onChange={(e) => setSelectedOrderItemId(Number(e.target.value))}
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                          >
+                            {eligiblePurchases.map((ep) => (
+                              <option key={ep.orderItemId} value={ep.orderItemId}>
+                                {ep.orderNumber} · {ep.colorName} ({ep.sizeCode})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <DressReviewForm
+                        token={customerToken}
+                        productSlug={slug}
+                        orderItemId={selectedOrderItemId || eligiblePurchases[0]?.orderItemId}
+                        compact
+                        onSuccess={async (res) => {
+                          if (res.summary) setReviewSummary(res.summary);
+                          await loadReviews(slug);
+                          showToast('Thank you! Your dress feedback has been published.');
+                        }}
+                      />
+                    </div>
+                  ) : myReviews.length === 0 ? (
+                    <p className="text-xs text-[#6B6862] dark:text-[#A39F97] leading-relaxed">
+                      Only customers with a verified Delivered purchase of this dress can submit a review. You can also rate delivered dresses anytime inside <strong>My Orders → Order Details</strong>.
+                    </p>
+                  ) : null}
+
+                  {myReviews.length > 0 && (
+                    <div className="space-y-3 pt-2 border-t border-[#E8E4DC]/80 dark:border-[#27272C]/80">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
+                        Your Submitted Feedback
+                      </div>
+                      {myReviews.map((mr) =>
+                        editingMyReviewId === mr.id ? (
+                          <DressReviewForm
+                            key={mr.id}
+                            token={customerToken}
+                            existingReview={mr}
+                            compact
+                            onCancel={() => setEditingMyReviewId(null)}
+                            onSuccess={async (res) => {
+                              setEditingMyReviewId(null);
+                              if (res.summary) setReviewSummary(res.summary);
+                              await loadReviews(slug);
+                              showToast('Your dress feedback has been updated.');
+                            }}
+                          />
+                        ) : (
+                          <div
+                            key={mr.id}
+                            className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <StarRatingDisplay rating={mr.rating} size="xs" showNumeric />
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                    mr.moderationStatus === 'approved'
+                                      ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                      : mr.moderationStatus === 'hidden'
+                                        ? 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#24242B] dark:text-[#9CA3AF]'
+                                        : mr.moderationStatus === 'rejected'
+                                          ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                                          : 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]'
+                                  }`}
+                                >
+                                  {mr.moderationStatus === 'approved'
+                                    ? 'Published'
+                                    : mr.moderationStatus === 'hidden'
+                                      ? 'Hidden'
+                                      : mr.moderationStatus === 'rejected'
+                                        ? 'Rejected'
+                                        : 'Pending'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setEditingMyReviewId(mr.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DCD7CE] dark:border-[#2E2E35] text-[11px] font-medium hover:border-[#141413] dark:hover:border-[#F5F3EE] cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            </div>
+                            {mr.title && <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">{mr.title}</div>}
+                            <p className="text-[#57544F] dark:text-[#B5B0A8] whitespace-pre-line">{mr.comment}</p>
+                          </div>
+                        )
+                      )}
                     </div>
                   )}
-
-                  <div>
-                    <label className="block font-medium mb-1.5">Your Rating</label>
-                    <div className="flex items-center gap-1.5">
-                      {[1, 2, 3, 4, 5].map((star) => (
-                        <button
-                          key={star}
-                          type="button"
-                          onClick={() => setReviewRating(star)}
-                          aria-label={`Rate ${star} stars`}
-                          className="p-1 cursor-pointer"
-                        >
-                          <Star
-                            className={`w-6 h-6 transition-colors ${
-                              star <= reviewRating
-                                ? 'fill-[#B45309] text-[#B45309]'
-                                : 'text-[#D1CBC0] dark:text-[#3A3A44]'
-                            }`}
-                          />
-                        </button>
-                      ))}
-                      <span className="ml-2 font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-                        {reviewRating} / 5
-                      </span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-medium mb-1">Review Title (optional)</label>
-                    <input
-                      type="text"
-                      maxLength={120}
-                      value={reviewTitle}
-                      onChange={(e) => setReviewTitle(e.target.value)}
-                      placeholder="e.g. Gorgeous silk drape & true fit"
-                      className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-medium mb-1">Your Review</label>
-                    <textarea
-                      required
-                      minLength={5}
-                      maxLength={2000}
-                      rows={3}
-                      value={reviewComment}
-                      onChange={(e) => setReviewComment(e.target.value)}
-                      placeholder="Share fabric quality, stitching accuracy, and how it fits..."
-                      className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block font-medium">Upload Real Product Photos (up to 5)</label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[#8C1D2F]/50 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/5 cursor-pointer">
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>{uploadingPhoto ? 'Uploading...' : 'Add Photos'}</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          multiple
-                          disabled={uploadingPhoto || reviewPhotos.length >= 5}
-                          onChange={handleReviewPhotoSelect}
-                          className="hidden"
-                        />
-                      </label>
-                      {reviewPhotos.map((url, idx) => (
-                        <div key={url} className="relative w-14 h-14 rounded-lg overflow-hidden border border-[#E8E4DC]">
-                          <SmartImage src={url} alt={`Upload ${idx + 1}`} className="w-full h-full object-cover" />
-                          <button
-                            type="button"
-                            onClick={() => setReviewPhotos((prev) => prev.filter((_, i) => i !== idx))}
-                            aria-label="Remove uploaded photo"
-                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center cursor-pointer"
-                          >
-                            <X className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={submittingReview || uploadingPhoto}
-                    className="w-full min-h-[40px] py-2.5 px-4 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {submittingReview ? 'Submitting Review...' : 'Submit Verified Review'}
-                  </button>
-                </form>
+                </div>
               )}
             </div>
           </div>
@@ -1533,17 +1703,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   className="p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center gap-0.5">
-                        {[1, 2, 3, 4, 5].map((s) => (
-                          <Star
-                            key={s}
-                            className={`w-3.5 h-3.5 ${
-                              s <= rev.rating ? 'fill-[#B45309] text-[#B45309]' : 'text-[#D1CBC0]'
-                            }`}
-                          />
-                        ))}
-                      </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StarRatingDisplay rating={rev.rating} size="sm" />
                       <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
                         {rev.customerName}
                       </span>

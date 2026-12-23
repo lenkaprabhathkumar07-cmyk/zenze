@@ -1278,7 +1278,7 @@ export function AdminPreRequestManager({
             </div>
             <div>
               <label className="block text-xs font-medium mb-1">Initial Stock per Size</label>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-2">
                 {(['S', 'M', 'L', 'XL'] as const).map((sz) => (
                   <label key={sz} className="text-[11px] font-medium space-y-1">
                     <span>{sz}</span>

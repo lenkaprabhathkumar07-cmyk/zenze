@@ -246,7 +246,7 @@ export function DirectReadyMadeOrderModal({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
+          <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
             <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
               <SmartImage
                 src={previewImg}
@@ -263,7 +263,7 @@ export function DirectReadyMadeOrderModal({
                 <p className="text-[10px] text-[#57544F] dark:text-[#B5B0A8] leading-snug">
                   {DELIVERY_POLICY_INLINE_NOTE}
                 </p>
-                <div className="flex items-center justify-between text-xs pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs pt-0.5">
                   <span className="font-mono-tabular font-semibold">{formatINR(unitPrice)}</span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
                     <Truck className="w-3 h-3" />

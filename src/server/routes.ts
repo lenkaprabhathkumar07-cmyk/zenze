@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
-import { db, UPLOAD_ROOT } from './db.ts';
+import { db, generateUnique7DigitOrderNumber, UPLOAD_ROOT } from './db.ts';
 import {
   clearAdminSessionCookie,
   clearCustomerSessionCookie,
@@ -66,6 +66,7 @@ import {
   registerSmartAdminAndTaskRoutes,
 } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
+import { registerSystemAdminRoutes } from './systemRoutes.ts';
 
 function hashSignal(raw: string): string {
   return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 16);
@@ -204,6 +205,7 @@ import {
   deleteAdminReview,
   evaluateOrderReferralReward,
   getCustomerReferralOverview,
+  getCustomerReviewsByOrderItemIds,
   getPersonalizedRecommendations,
   getProductReviewsData,
   getReferralProgramConfig,
@@ -218,6 +220,7 @@ import {
   saveReferralProgramConfig,
   saveSupportCenterSettings,
   setManualOrderStatus,
+  updateVerifiedReview,
 } from './featureService.ts';
 import {
   InsufficientStockError,
@@ -520,8 +523,23 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 }
 
 export function registerApiRoutes(app: Express): void {
-  app.use(express.json({ limit: '20mb' }));
-  app.use('/uploads', express.static(UPLOAD_ROOT));
+  const largeJsonParser = express.json({ limit: '20mb' });
+  const defaultJsonParser = express.json({ limit: '2mb' });
+  const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
+  app.use((req, res, next) => {
+    if (LARGE_PAYLOAD_PATH_RE.test(req.path)) {
+      largeJsonParser(req, res, next);
+    } else {
+      defaultJsonParser(req, res, next);
+    }
+  });
+  app.use('/uploads', express.static(UPLOAD_ROOT, {
+    dotfiles: 'deny',
+    maxAge: '7d',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  }));
 
   const resolveDirectOrderUserId = (authUser?: AuthenticatedRequest['user']): number => {
     if (authUser?.id && Number(authUser.id) > 0) {
@@ -971,8 +989,35 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
+    fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
     fs.writeFileSync(resolvedPath, buffer);
     res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  app.put('/api/reviews/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const reviewId = Number(req.params.id);
+    const body = (req.body || {}) as {
+      rating?: number;
+      title?: string;
+      comment?: string;
+      photoUrls?: string[];
+    };
+    const result = updateVerifiedReview({
+      reviewId,
+      userId: req.user!.id,
+      rating: Number(body.rating),
+      title: body.title,
+      comment: String(body.comment || ''),
+      photoUrls: body.photoUrls,
+    });
+    if (result.error) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      review: result.review,
+      summary: result.summary,
+    });
   });
 
   app.get('/api/products/:slug', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2913,7 +2958,7 @@ export function registerApiRoutes(app: Express): void {
 
       const summaryType =
         hasReady && hasCustom ? 'mixed' : hasCustom ? 'custom_stitching' : 'ready_to_ship';
-      const orderNumber = `ZK-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+      let orderNumber = '';
       const extendedPrepared = preparedItems as unknown as Array<{
         product: Record<string, unknown>;
         variant: Record<string, unknown>;
@@ -2989,6 +3034,8 @@ export function registerApiRoutes(app: Express): void {
             return;
           }
         }
+
+        orderNumber = generateUnique7DigitOrderNumber();
 
         const orderRes = db
           .prepare(
@@ -3376,7 +3423,7 @@ export function registerApiRoutes(app: Express): void {
       const packagingCharge = breakdown.packagingCharge * qty;
       const totalAmount = breakdown.lineTotal;
 
-      const orderNumber = `ZK-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+      let orderNumber = '';
       const detectedPublicIp = extractPublicClientIp(req) || '';
       const guaranteeEligible =
         prod.four_day_guarantee_enabled === undefined ||
@@ -3421,6 +3468,8 @@ export function registerApiRoutes(app: Express): void {
             return;
           }
         }
+
+        orderNumber = generateUnique7DigitOrderNumber();
 
         const orderRes = db
           .prepare(
@@ -3562,9 +3611,22 @@ export function registerApiRoutes(app: Express): void {
       .all(req.user!.id) as Array<Record<string, unknown>>;
     const hydrated = orders.map((o) => {
       const orderId = Number(o.id);
-      const items = db
-        .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
+      const itemsRaw = db
+        .prepare(
+          `SELECT oi.*, p.slug AS product_slug
+           FROM order_items oi
+           LEFT JOIN products p ON p.id = oi.product_id
+           WHERE oi.order_id = ?`
+        )
         .all(orderId) as Array<Record<string, unknown>>;
+      const reviewsByItemId = getCustomerReviewsByOrderItemIds(
+        req.user!.id,
+        itemsRaw.map((i) => Number(i.id))
+      );
+      const items: Array<Record<string, unknown>> = itemsRaw.map((i) => ({
+        ...i,
+        review: reviewsByItemId[Number(i.id)] || null,
+      }));
       const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(orderId);
       const notifications = db.prepare(`SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC`).all(orderId);
       const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(orderId);
@@ -3648,7 +3710,22 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const items = db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(order.id));
+    const itemsRaw = db
+      .prepare(
+        `SELECT oi.*, p.slug AS product_slug
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = ?`
+      )
+      .all(Number(order.id)) as Array<Record<string, unknown>>;
+    const reviewsByItemId = getCustomerReviewsByOrderItemIds(
+      req.user!.id,
+      itemsRaw.map((i) => Number(i.id))
+    );
+    const items: Array<Record<string, unknown>> = itemsRaw.map((i) => ({
+      ...i,
+      review: reviewsByItemId[Number(i.id)] || null,
+    }));
     const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(order.id));
     const customizations = db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(order.id));
     const payments = db.prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC`).all(Number(order.id));
@@ -6060,6 +6137,12 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     const rawBody = (req.body || {}) as Record<string, unknown>;
+    if (rawBody.orderNumber !== undefined || rawBody.order_number !== undefined) {
+      res.status(400).json({
+        error: 'Order number is permanent and cannot be modified.',
+      });
+      return;
+    }
     if (
       rawBody.promisedDeliveryDeadline !== undefined ||
       rawBody.promised_delivery_deadline !== undefined ||
@@ -12433,7 +12516,7 @@ export function registerApiRoutes(app: Express): void {
         .filter(Boolean)
         .join(' | ');
 
-      orderNumber = `ZK-SMD-${crypto.randomInt(100000, 999999)}`;
+      orderNumber = generateUnique7DigitOrderNumber();
       const priceSnapshot = {
         baseDressPrice: Number(reqRow.fabric_price_snapshot || 0),
         fabricPrice: Number(reqRow.fabric_price_snapshot || 0),
@@ -13159,5 +13242,6 @@ export function registerApiRoutes(app: Express): void {
   });
 
   registerPreRequestRoutes(app);
+  registerSystemAdminRoutes(app);
   registerSmartAdminAndTaskRoutes(app);
 }

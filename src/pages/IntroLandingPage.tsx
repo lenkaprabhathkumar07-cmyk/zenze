@@ -104,14 +104,14 @@ export function IntroLandingPage() {
   return (
     <div className="min-h-[100dvh] bg-[#0B0B0D] text-[#FAF9F7] flex flex-col overflow-x-clip">
       {/* Minimal Single-Row Header */}
-      <header className="w-full max-w-7xl mx-auto px-5 sm:px-8 py-5 sm:py-6 flex items-center justify-between gap-4 border-b border-[#FAF9F7]/10">
-        <div className="inline-flex items-center gap-3 whitespace-nowrap shrink-0">
-          <BrandLogo variant="submark" tone="dark" imgClassName="h-8 sm:h-9 w-auto" alt={`${brandName} Logo`} />
-          <div className="flex flex-col leading-none">
-            <span className="font-display text-xl sm:text-2xl font-semibold tracking-[0.26em] text-[#FAF9F7]">
+      <header className="w-full max-w-7xl 2xl:max-w-[1440px] mx-auto px-3.5 sm:px-8 py-4 sm:py-6 flex items-center justify-between gap-2 sm:gap-4 border-b border-[#FAF9F7]/10">
+        <div className="inline-flex flex-1 items-center gap-2 sm:gap-3 min-w-0 max-w-full overflow-hidden">
+          <BrandLogo variant="submark" tone="dark" className="shrink-0" imgClassName="h-7 sm:h-9 w-auto max-w-full shrink-0" alt={`${brandName} Logo`} />
+          <div className="flex flex-col leading-none min-w-0">
+            <span className="font-display text-lg min-[360px]:text-xl sm:text-2xl font-semibold tracking-[0.16em] min-[360px]:tracking-[0.22em] sm:tracking-[0.26em] text-[#FAF9F7] truncate">
               {brandName}
             </span>
-            <span className="mt-1 text-[7.5px] sm:text-[8.5px] font-medium uppercase tracking-[0.2em] text-[#C9C2B6]">
+            <span className="mt-1 text-[6.5px] min-[360px]:text-[7.5px] sm:text-[8.5px] font-medium uppercase tracking-[0.13em] sm:tracking-[0.2em] text-[#C9C2B6] truncate">
               STYLE WITHOUT LIMITS.
             </span>
           </div>
@@ -120,37 +120,37 @@ export function IntroLandingPage() {
         <button
           type="button"
           onClick={() => scrollToAuth('auth-section')}
-          className="min-h-[40px] px-4 py-2 text-xs font-medium tracking-[0.12em] uppercase text-[#D6D1C7] hover:text-[#FFFFFF] border border-[#FAF9F7]/20 hover:border-[#FAF9F7]/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="min-h-[40px] px-3 sm:px-4 py-2 text-xs font-medium tracking-[0.1em] sm:tracking-[0.12em] uppercase text-[#D6D1C7] hover:text-[#FFFFFF] border border-[#FAF9F7]/20 hover:border-[#FAF9F7]/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           Login
         </button>
       </header>
 
       {/* Main Editorial Hero Split */}
-      <main className="w-full max-w-7xl mx-auto px-5 sm:px-8 py-10 sm:py-14 lg:py-16">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+      <main className="w-full max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-8 py-8 sm:py-14 lg:py-16">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           {/* Left Identity & Feature Highlights Column */}
           <motion.section
             initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: prefersReducedMotion ? 0.1 : 0.4, ease: [0.16, 1, 0.3, 1] }}
-            className="lg:col-span-6 xl:col-span-6 flex flex-col justify-center space-y-6 sm:space-y-7"
+            className="lg:col-span-6 xl:col-span-6 flex flex-col justify-center space-y-5 sm:space-y-7 min-w-0"
           >
             {/* Brand Identity */}
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center rounded-xl bg-[#151519] border border-[#27272C] shrink-0">
+            <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+              <div className="w-12 h-12 sm:w-16 sm:h-16 flex items-center justify-center rounded-xl bg-[#151519] border border-[#27272C] shrink-0">
                 <BrandLogo
                   variant="submark"
                   tone="dark"
-                  imgClassName="w-8 h-8 sm:w-10 sm:h-10"
+                  imgClassName="w-7 h-7 sm:w-10 sm:h-10"
                   alt={`${brandName} Emblem`}
                 />
               </div>
               <div className="min-w-0">
-                <p className="font-display text-3xl sm:text-4xl font-semibold tracking-[0.22em] leading-none text-[#FFFFFF]">
+                <p className="font-display text-2xl min-[360px]:text-3xl sm:text-4xl font-semibold tracking-[0.16em] sm:tracking-[0.22em] leading-none text-[#FFFFFF]">
                   {brandName}
                 </p>
-                <p className="mt-1.5 text-[10px] sm:text-[11px] font-semibold tracking-[0.28em] uppercase text-[#C9C2B6]">
+                <p className="mt-1.5 text-[9.5px] sm:text-[11px] font-semibold tracking-[0.18em] sm:tracking-[0.28em] uppercase text-[#C9C2B6]">
                   STYLE WITHOUT LIMITS.
                 </p>
               </div>
@@ -200,7 +200,7 @@ export function IntroLandingPage() {
               <button
                 type="button"
                 onClick={() => scrollToAuth('auth-section')}
-                className="min-h-[46px] px-7 py-3 inline-flex items-center justify-center gap-2.5 rounded-lg bg-[#FAF9F7] text-[#141413] hover:bg-[#FFFFFF] text-xs font-semibold tracking-[0.16em] uppercase transition-colors whitespace-nowrap cursor-pointer"
+                className="w-full sm:w-auto min-h-[46px] px-5 sm:px-7 py-3 inline-flex items-center justify-center gap-2 rounded-lg bg-[#FAF9F7] text-[#141413] hover:bg-[#FFFFFF] text-xs font-semibold tracking-[0.12em] sm:tracking-[0.16em] uppercase transition-colors cursor-pointer"
               >
                 <span>Login / Create Account</span>
                 <ArrowDown className="w-3.5 h-3.5 shrink-0" />
@@ -304,12 +304,12 @@ export function IntroLandingPage() {
         id="auth-section"
         className="w-full border-t border-[#FAF9F7]/10 bg-[#0F0F13] py-14 sm:py-20 scroll-mt-4"
       >
-        <div className="max-w-7xl mx-auto px-5 sm:px-8 space-y-10">
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-8 space-y-8 sm:space-y-10">
           <div className="text-center max-w-xl mx-auto space-y-2.5">
             <p className="text-[11px] font-semibold uppercase tracking-[0.26em] text-[#C9C2B6]">
               Account Access
             </p>
-            <h2 className="font-display text-3xl sm:text-4xl font-medium text-[#FFFFFF]">
+            <h2 className="font-display text-2xl min-[360px]:text-3xl sm:text-4xl font-medium text-[#FFFFFF]">
               Sign In or Create Your Account
             </h2>
             <p className="text-xs sm:text-sm text-[#A39F97] leading-relaxed">
@@ -317,9 +317,9 @@ export function IntroLandingPage() {
             </p>
           </div>
 
-          <div className="dark grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8 items-start">
+          <div className="dark grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-8 items-start">
             {/* Login Card */}
-            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-6 sm:p-8 space-y-5">
+            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-4 min-[360px]:p-5 sm:p-8 space-y-5 min-w-0">
               <div className="space-y-1 pb-4 border-b border-[#27272C]">
                 <h3 className="font-display text-2xl font-semibold text-[#FAF9F7]">
                   Login
@@ -339,7 +339,7 @@ export function IntroLandingPage() {
             </div>
 
             {/* Create Account Card */}
-            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-6 sm:p-8 space-y-5">
+            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-4 min-[360px]:p-5 sm:p-8 space-y-5 min-w-0">
               <div className="space-y-1 pb-4 border-b border-[#27272C]">
                 <h3 className="font-display text-2xl font-semibold text-[#FAF9F7]">
                   Create Account
@@ -362,7 +362,7 @@ export function IntroLandingPage() {
       </section>
 
       {/* Quiet Footer */}
-      <footer className="w-full max-w-7xl mx-auto px-5 sm:px-8 py-5 border-t border-[#FAF9F7]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8E8980]">
+      <footer className="w-full max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-8 py-5 border-t border-[#FAF9F7]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8E8980]">
         <span>{brandName} · Fashion Shopping Platform</span>
         <span className="uppercase tracking-[0.2em] text-[#C9C2B6]">STYLE WITHOUT LIMITS.</span>
       </footer>

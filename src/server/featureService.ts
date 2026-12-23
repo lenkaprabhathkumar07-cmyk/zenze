@@ -19,6 +19,7 @@ import {
   type Product,
   type ProductReviewRecord,
   type ProductReviewSummary,
+  type ProductType,
   type ReferralProgramConfig,
   type ReviewEligibilityPurchase,
   type RewardTransactionRecord,
@@ -244,6 +245,12 @@ function mapReviewRow(r: Record<string, unknown>, includeAdminFields = false): P
     productId: Number(r.product_id),
     productName: r.product_name ? String(r.product_name) : undefined,
     productSlug: r.product_slug ? String(r.product_slug) : undefined,
+    productImageUrl: r.product_image_url ? String(r.product_image_url) : undefined,
+    productType: r.product_type ? (String(r.product_type) as ProductType) : undefined,
+    productSection: r.product_section ? String(r.product_section) : undefined,
+    categoryName: r.category_name ? String(r.category_name) : undefined,
+    colorName: r.color_name ? String(r.color_name) : undefined,
+    sizeCode: r.size_code ? String(r.size_code) : undefined,
     userId: Number(r.user_id),
     customerName: String(r.customer_name || 'ZENZE Customer'),
     customerEmail: includeAdminFields && r.customer_email ? String(r.customer_email) : undefined,
@@ -321,6 +328,39 @@ export function getEligibleOrderItemsForReview(productId: number, userId: number
   }));
 }
 
+export function getCustomerReviewsByOrderItemIds(
+  userId: number,
+  orderItemIds: number[]
+): Record<number, ProductReviewRecord> {
+  const uniqueIds = Array.from(
+    new Set(orderItemIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+  );
+  if (uniqueIds.length === 0) return {};
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT pr.*, u.name AS customer_name, o.order_number,
+              p.name AS product_name, p.slug AS product_slug, p.product_type,
+              c.name AS category_name, c.parent_section AS product_section,
+              oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
+       FROM product_reviews pr
+       JOIN users u ON u.id = pr.user_id
+       JOIN orders o ON o.id = pr.order_id
+       JOIN products p ON p.id = pr.product_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN order_items oi ON oi.id = pr.order_item_id
+       WHERE pr.user_id = ? AND pr.order_item_id IN (${placeholders})`
+    )
+    .all(userId, ...uniqueIds) as Array<Record<string, unknown>>;
+
+  const map: Record<number, ProductReviewRecord> = {};
+  for (const row of rows) {
+    const mapped = mapReviewRow(row, false);
+    map[mapped.orderItemId] = mapped;
+  }
+  return map;
+}
+
 export function getProductReviewsData(
   productId: number,
   userId?: number | null
@@ -328,24 +368,43 @@ export function getProductReviewsData(
   summary: ProductReviewSummary;
   reviews: ProductReviewRecord[];
   eligiblePurchases: ReviewEligibilityPurchase[];
+  myReviews: ProductReviewRecord[];
 } {
   const summary = getProductReviewSummary(productId);
   const rows = db
     .prepare(
-      `SELECT pr.*, u.name AS customer_name, o.order_number
+      `SELECT pr.*, u.name AS customer_name, o.order_number,
+              oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
        FROM product_reviews pr
        JOIN users u ON u.id = pr.user_id
        JOIN orders o ON o.id = pr.order_id
+       LEFT JOIN order_items oi ON oi.id = pr.order_item_id
        WHERE pr.product_id = ? AND pr.moderation_status = 'approved'
        ORDER BY pr.created_at DESC, pr.id DESC`
     )
     .all(productId) as Array<Record<string, unknown>>;
 
   const eligiblePurchases = userId ? getEligibleOrderItemsForReview(productId, userId) : [];
+  const myReviewRows = userId
+    ? (db
+        .prepare(
+          `SELECT pr.*, u.name AS customer_name, o.order_number,
+                  oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
+           FROM product_reviews pr
+           JOIN users u ON u.id = pr.user_id
+           JOIN orders o ON o.id = pr.order_id
+           LEFT JOIN order_items oi ON oi.id = pr.order_item_id
+           WHERE pr.product_id = ? AND pr.user_id = ?
+           ORDER BY pr.updated_at DESC, pr.id DESC`
+        )
+        .all(productId, userId) as Array<Record<string, unknown>>)
+    : [];
+
   return {
     summary,
     reviews: rows.map((r) => mapReviewRow(r, false)),
     eligiblePurchases,
+    myReviews: myReviewRows.map((r) => mapReviewRow(r, false)),
   };
 }
 
@@ -438,10 +497,16 @@ export function createVerifiedReview(params: {
 
   const created = db
     .prepare(
-      `SELECT pr.*, u.name AS customer_name, o.order_number
+      `SELECT pr.*, u.name AS customer_name, o.order_number,
+              p.name AS product_name, p.slug AS product_slug, p.product_type,
+              c.name AS category_name, c.parent_section AS product_section,
+              oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
        FROM product_reviews pr
        JOIN users u ON u.id = pr.user_id
        JOIN orders o ON o.id = pr.order_id
+       JOIN products p ON p.id = pr.product_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN order_items oi ON oi.id = pr.order_item_id
        WHERE pr.id = ?`
     )
     .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
@@ -452,34 +517,109 @@ export function createVerifiedReview(params: {
   };
 }
 
+export function updateVerifiedReview(params: {
+  reviewId: number;
+  userId: number;
+  rating: number;
+  title?: string;
+  comment: string;
+  photoUrls?: string[];
+}): { review?: ProductReviewRecord; summary?: ProductReviewSummary; error?: string; statusCode?: number } {
+  const reviewId = Number(params.reviewId);
+  if (!Number.isInteger(reviewId) || reviewId <= 0) {
+    return { error: 'Invalid review ID.', statusCode: 400 };
+  }
+
+  const ratingInt = Math.round(Number(params.rating));
+  if (!Number.isInteger(ratingInt) || ratingInt < 1 || ratingInt > 5) {
+    return { error: 'Please select a rating between 1 and 5 stars.', statusCode: 400 };
+  }
+
+  const comment = String(params.comment || '').trim();
+  if (comment.length < 5 || comment.length > 2000) {
+    return { error: 'Please write a review between 5 and 2000 characters.', statusCode: 400 };
+  }
+
+  const title = String(params.title || '').trim().slice(0, 120);
+  const rawPhotos = Array.isArray(params.photoUrls) ? params.photoUrls : [];
+  const safePhotos = rawPhotos
+    .map((u) => String(u || '').trim())
+    .filter((u) => u.startsWith('/uploads/') && !u.includes('..'))
+    .slice(0, 5);
+
+  const existing = db
+    .prepare(
+      `SELECT pr.id, pr.product_id, pr.user_id, pr.moderation_status, o.order_status
+       FROM product_reviews pr
+       JOIN orders o ON o.id = pr.order_id
+       WHERE pr.id = ?`
+    )
+    .get(reviewId) as
+    | { id: number; product_id: number; user_id: number; moderation_status: string; order_status: string }
+    | undefined;
+
+  if (!existing) {
+    return { error: 'Review not found.', statusCode: 404 };
+  }
+  if (Number(existing.user_id) !== Number(params.userId)) {
+    return { error: 'You can only edit your own reviews.', statusCode: 403 };
+  }
+  if (String(existing.order_status) !== 'Delivered') {
+    return { error: 'Only reviews for Delivered orders can be edited.', statusCode: 403 };
+  }
+
+  // Intentionally preserve moderation_status so buyers cannot bypass hidden/rejected moderation
+  db.prepare(
+    `UPDATE product_reviews
+     SET rating = ?,
+         title = ?,
+         comment = ?,
+         photo_urls_json = ?,
+         updated_at = datetime('now')
+     WHERE id = ? AND user_id = ?`
+  ).run(ratingInt, title, comment, JSON.stringify(safePhotos), reviewId, params.userId);
+
+  const updated = db
+    .prepare(
+      `SELECT pr.*, u.name AS customer_name, o.order_number,
+              p.name AS product_name, p.slug AS product_slug, p.product_type,
+              c.name AS category_name, c.parent_section AS product_section,
+              oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
+       FROM product_reviews pr
+       JOIN users u ON u.id = pr.user_id
+       JOIN orders o ON o.id = pr.order_id
+       JOIN products p ON p.id = pr.product_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN order_items oi ON oi.id = pr.order_item_id
+       WHERE pr.id = ?`
+    )
+    .get(reviewId) as Record<string, unknown>;
+
+  return {
+    review: mapReviewRow(updated, false),
+    summary: getProductReviewSummary(Number(existing.product_id)),
+  };
+}
+
 export function listAdminReviews(statusFilter?: string): ProductReviewRecord[] {
   const cleanFilter = String(statusFilter || 'all').trim();
   const validStatuses = ['approved', 'pending', 'rejected', 'hidden'];
   const where = validStatuses.includes(cleanFilter) ? `WHERE pr.moderation_status = ?` : '';
+  const sql = `SELECT pr.*, u.name AS customer_name, u.email AS customer_email, o.order_number,
+                      p.name AS product_name, p.slug AS product_slug, p.product_type,
+                      c.name AS category_name, c.parent_section AS product_section,
+                      oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
+               FROM product_reviews pr
+               JOIN users u ON u.id = pr.user_id
+               JOIN orders o ON o.id = pr.order_id
+               JOIN products p ON p.id = pr.product_id
+               LEFT JOIN categories c ON c.id = p.category_id
+               LEFT JOIN order_items oi ON oi.id = pr.order_item_id
+               ${where}
+               ORDER BY pr.created_at DESC, pr.id DESC`;
   const rows = validStatuses.includes(cleanFilter)
-    ? (db
-        .prepare(
-          `SELECT pr.*, u.name AS customer_name, u.email AS customer_email, o.order_number,
-                  p.name AS product_name, p.slug AS product_slug
-           FROM product_reviews pr
-           JOIN users u ON u.id = pr.user_id
-           JOIN orders o ON o.id = pr.order_id
-           JOIN products p ON p.id = pr.product_id
-           ${where}
-           ORDER BY pr.created_at DESC, pr.id DESC`
-        )
-        .all(cleanFilter) as Array<Record<string, unknown>>)
-    : (db
-        .prepare(
-          `SELECT pr.*, u.name AS customer_name, u.email AS customer_email, o.order_number,
-                  p.name AS product_name, p.slug AS product_slug
-           FROM product_reviews pr
-           JOIN users u ON u.id = pr.user_id
-           JOIN orders o ON o.id = pr.order_id
-           JOIN products p ON p.id = pr.product_id
-           ORDER BY pr.created_at DESC, pr.id DESC`
-        )
-        .all() as Array<Record<string, unknown>>);
+    ? (db.prepare(sql).all(cleanFilter) as Array<Record<string, unknown>>)
+    : (db.prepare(sql).all() as Array<Record<string, unknown>>);
 
   return rows.map((r) => mapReviewRow(r, true));
 }
@@ -509,11 +649,15 @@ export function moderateReview(
   const updated = db
     .prepare(
       `SELECT pr.*, u.name AS customer_name, u.email AS customer_email, o.order_number,
-              p.name AS product_name, p.slug AS product_slug
+              p.name AS product_name, p.slug AS product_slug, p.product_type,
+              c.name AS category_name, c.parent_section AS product_section,
+              oi.color_name, oi.size_code, oi.color_image_url AS product_image_url
        FROM product_reviews pr
        JOIN users u ON u.id = pr.user_id
        JOIN orders o ON o.id = pr.order_id
        JOIN products p ON p.id = pr.product_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN order_items oi ON oi.id = pr.order_item_id
        WHERE pr.id = ?`
     )
     .get(reviewId) as Record<string, unknown>;

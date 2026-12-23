@@ -615,13 +615,13 @@ export function AdminReturnManagement({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[220px]">
               <Search className="w-3.5 h-3.5 text-[#9A958D] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={lookupQuery}
                 onChange={(e) => setLookupQuery(e.target.value)}
-                placeholder="Search by Order # (e.g. ZK-...), Customer Name, Phone, or Email..."
+                placeholder="Search by Order # (e.g. 5831047), Customer Name, Phone, or Email..."
                 className="w-full pl-8 pr-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
             </div>
@@ -1315,7 +1315,7 @@ export function AdminReturnManagement({
                       value={wfNotes}
                       onChange={(e) => setWfNotes(e.target.value)}
                       placeholder="Optional customer-visible workflow note..."
-                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                      className="w-full sm:w-auto sm:flex-1 sm:min-w-[200px] px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                     />
                     <button
                       type="button"

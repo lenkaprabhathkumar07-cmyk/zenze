@@ -4,8 +4,14 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import { db, initDatabase } from './src/server/db.ts';
+import { startBackupScheduler } from './src/server/backup.ts';
 import { startDeliveryGuaranteeScheduler } from './src/server/deliveryGuaranteeService.ts';
+import { validateEnvironmentOnStartup } from './src/server/envConfig.ts';
+import { logger, requestContextAndLoggingMiddleware } from './src/server/logger.ts';
+import { checkDatabaseHealth, incrementCounter, recordRequestSample } from './src/server/monitoring.ts';
+import { rateLimitMiddleware } from './src/server/rateLimit.ts';
 import { registerApiRoutes } from './src/server/routes.ts';
+import { corsAllowlistMiddleware, securityHeadersMiddleware } from './src/server/security.ts';
 
 dotenv.config({ quiet: true });
 
@@ -29,17 +35,70 @@ const HOST = parseCliFlag('--host') || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer(): Promise<void> {
+  validateEnvironmentOnStartup();
   initDatabase();
   startDeliveryGuaranteeScheduler();
+  startBackupScheduler();
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
 
+  app.use(securityHeadersMiddleware);
+  app.use(corsAllowlistMiddleware);
+  app.use(requestContextAndLoggingMiddleware(recordRequestSample));
+
+  // Public liveness check (no internal details exposed)
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, status: 'healthy' });
   });
 
+  // Public readiness check for essential dependencies (DB ping only, no internals exposed)
+  app.get('/api/health/ready', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const dbCheck = checkDatabaseHealth();
+    if (!dbCheck.ok) {
+      res.status(503).json({ ready: false, status: 'unavailable' });
+      return;
+    }
+    res.json({ ready: true, status: 'ready' });
+  });
+
+  app.use(rateLimitMiddleware);
+
   registerApiRoutes(app);
+
+  // Centralized Express error handler (payload limits, invalid JSON, unexpected errors)
+  app.use((err: Error & { status?: number; type?: string }, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      logger.security('WARN', 'payload_too_large', `Rejected oversized request on ${req.method} ${req.path}`, {
+        method: req.method,
+        path: req.path,
+        status: 413,
+      });
+      res.status(413).json({ error: 'Request payload is too large.' });
+      return;
+    }
+    if (err?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+    if (status >= 500) {
+      incrementCounter('serverExceptions');
+      logger.error('unhandled_route_error', err?.message || 'Unexpected server error', {
+        method: req.method,
+        path: req.path,
+        status,
+      });
+    }
+    res.status(status).json({ error: status >= 500 ? 'Internal server error.' : err.message });
+  });
 
   const server = http.createServer(app);
   let viteInstance: { close: () => Promise<void> } | null = null;
@@ -110,10 +169,15 @@ async function startServer(): Promise<void> {
   });
 
   server.listen(PORT, HOST, () => {
+    logger.info('server_started', `ZENZE server listening on http://${HOST}:${PORT}`, {
+      meta: { port: PORT, nodeEnv: process.env.NODE_ENV || 'development' },
+    });
     console.log(`ZENZE server listening on http://${HOST}:${PORT}`);
   });
 
   server.on('error', (err) => {
+    incrementCounter('serverExceptions');
+    logger.error('server_listen_error', err.message);
     console.error('ZENZE HTTP server error:', err);
     process.exit(1);
   });
@@ -122,6 +186,7 @@ async function startServer(): Promise<void> {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    logger.info('server_shutdown', `Received ${signal}; shutting down ZENZE server cleanly.`);
     console.log(`Received ${signal}; shutting down ZENZE server cleanly.`);
     try {
       server.closeAllConnections?.();
@@ -169,18 +234,24 @@ const TRANSIENT_SOCKET_ERROR_CODES = new Set([
 process.on('uncaughtException', (err: NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) => {
   const code = err?.code || err?.cause?.code || '';
   if (TRANSIENT_SOCKET_ERROR_CODES.has(code)) {
-    console.warn('Ignored transient socket error in ZENZE server:', code);
+    logger.warn('transient_socket_error', `Ignored transient socket error: ${code}`);
     return;
   }
+  incrementCounter('serverExceptions');
+  logger.error('uncaught_exception', err?.message || 'Uncaught exception');
   console.error('Uncaught exception in ZENZE server:', err);
   process.exit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
+  incrementCounter('serverExceptions');
+  logger.error('unhandled_rejection', reason instanceof Error ? reason.message : String(reason));
   console.error('Unhandled promise rejection in ZENZE server:', reason);
 });
 
 startServer().catch((err) => {
+  incrementCounter('serverExceptions');
+  logger.error('server_start_failed', err instanceof Error ? err.message : String(err));
   console.error('Failed to start ZENZE server:', err);
   process.exit(1);
 });

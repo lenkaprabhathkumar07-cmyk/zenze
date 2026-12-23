@@ -38,14 +38,14 @@ export function AboutPage() {
         };
 
   return (
-    <div className="w-full max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-16 lg:py-20 space-y-10 sm:space-y-14">
+    <div className="w-full max-w-6xl 2xl:max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-8 sm:py-16 lg:py-20 space-y-8 sm:space-y-14">
       {/* 1. Brand Introduction */}
       <motion.section
         aria-label="Brand Introduction"
         initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: prefersReducedMotion ? 0.05 : 0.6, ease: [0.16, 1, 0.3, 1] }}
-        className="relative overflow-hidden rounded-2xl bg-[#0B0B0D] text-[#FAF9F7] border border-[#D4B475]/30 px-6 py-12 sm:px-14 sm:py-16 lg:py-20 text-center shadow-[0_28px_80px_-32px_rgba(0,0,0,0.65)]"
+        className="relative overflow-hidden rounded-2xl bg-[#0B0B0D] text-[#FAF9F7] border border-[#D4B475]/30 px-4 py-10 sm:px-14 sm:py-16 lg:py-20 text-center shadow-[0_28px_80px_-32px_rgba(0,0,0,0.65)]"
       >
         <div
           aria-hidden="true"
@@ -79,7 +79,7 @@ export function AboutPage() {
       <section className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8">
         <motion.article
           {...fadeUp(0)}
-          className="group relative rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] hover:border-[#D4B475]/65 dark:hover:border-[#D4B475]/55 bg-[#FFFFFF] dark:bg-[#131317] p-8 sm:p-10 transition-colors duration-300 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.22)]"
+          className="group relative rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] hover:border-[#D4B475]/65 dark:hover:border-[#D4B475]/55 bg-[#FFFFFF] dark:bg-[#131317] p-5 sm:p-10 transition-colors duration-300 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.22)]"
         >
           <div className="flex items-center justify-between mb-6">
             <div className="w-11 h-11 rounded-xl border border-[#D4B475]/40 bg-[#FAF7F0] dark:bg-[#1A1A20] flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
@@ -101,7 +101,7 @@ export function AboutPage() {
 
         <motion.article
           {...fadeUp(0.08)}
-          className="group relative rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] hover:border-[#D4B475]/65 dark:hover:border-[#D4B475]/55 bg-[#FFFFFF] dark:bg-[#131317] p-8 sm:p-10 transition-colors duration-300 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.22)]"
+          className="group relative rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] hover:border-[#D4B475]/65 dark:hover:border-[#D4B475]/55 bg-[#FFFFFF] dark:bg-[#131317] p-5 sm:p-10 transition-colors duration-300 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.22)]"
         >
           <div className="flex items-center justify-between mb-6">
             <div className="w-11 h-11 rounded-xl border border-[#D4B475]/40 bg-[#FAF7F0] dark:bg-[#1A1A20] flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
@@ -126,7 +126,7 @@ export function AboutPage() {
       <motion.section
         {...fadeUp(0.05)}
         aria-label="What Makes ZENZE Different"
-        className="rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#111115] px-6 py-10 sm:px-12 sm:py-14 space-y-10 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.2)]"
+        className="rounded-2xl border border-[#E6DFD3] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#111115] px-4 py-8 sm:px-12 sm:py-14 space-y-8 sm:space-y-10 shadow-[0_12px_40px_-28px_rgba(20,20,19,0.2)]"
       >
         <div className="max-w-2xl mx-auto text-center space-y-3">
           <div className="flex items-center justify-center gap-3">

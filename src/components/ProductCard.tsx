@@ -249,7 +249,7 @@ export function ProductCard({
 
         <div className="space-y-2 pt-1.5 min-w-0">
           {hasTasksPriceOption && specialDisplayPrice !== null ? (
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-1.5 min-[420px]:gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
               <div className="min-w-0">
                 <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] truncate">
                   Total Price
@@ -264,7 +264,7 @@ export function ProductCard({
                   {formatINR(normalDisplayPrice)}
                 </span>
               </div>
-              <div className="min-w-0 text-right">
+              <div className="min-w-0 min-[420px]:text-right">
                 <span
                   className={`block text-[10px] uppercase tracking-wider font-semibold truncate ${
                     isTaskSpecialApplied
@@ -275,7 +275,7 @@ export function ProductCard({
                   ZENZE UNLOCK
                 </span>
                 <span
-                  className={`text-sm font-bold font-mono-tabular ${
+                  className={`text-xs min-[420px]:text-sm font-bold font-mono-tabular break-words ${
                     isTaskSpecialApplied
                       ? 'text-[#15803D] dark:text-[#86EFAC]'
                       : 'text-[#6B6862] dark:text-[#A39F97]'
@@ -284,7 +284,7 @@ export function ProductCard({
                   {formatINR(specialDisplayPrice)} {isTaskSpecialApplied ? '· Unlocked' : '· Locked'}
                 </span>
               </div>
-              <span className="col-span-2 text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
+              <span className="min-[420px]:col-span-2 text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
                 Cash on Delivery Available
               </span>
             </div>
@@ -304,22 +304,22 @@ export function ProductCard({
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col min-[420px]:flex-row items-stretch min-[420px]:items-center gap-1.5 min-[420px]:gap-2">
             {product.productType === 'ready_to_ship' && (
               <button
                 type="button"
                 disabled={!activeVariantAvailable || availableSizes.length === 0}
                 onClick={() => setOrderModalOpen(true)}
-                className="min-h-[40px] px-3 py-2 rounded-md bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                className="min-h-[40px] px-3 py-2 rounded-md bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 min-[420px]:shrink-0"
               >
-                <ShoppingBag className="w-3.5 h-3.5" />
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                 <span>Order</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => navigate(`/product/${product.slug}`)}
-              className="flex-1 min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer"
+              className="flex-1 min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer whitespace-nowrap"
             >
               View Product
             </button>

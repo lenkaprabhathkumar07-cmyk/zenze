@@ -3133,7 +3133,7 @@ export function Mystery3DViewport({
                   : 'Solve the Vault Lock First';
               }
               return (
-                <div className="mt-4 px-4 py-2.5 bg-[#101014]/96 border border-[#F2D27C] text-center shadow-2xl min-w-[210px]">
+                <div className="mt-4 px-3.5 sm:px-4 py-2 sm:py-2.5 bg-[#101014]/96 border border-[#F2D27C] text-center shadow-2xl max-w-[calc(100vw-2rem)] sm:min-w-[210px]">
                   <div className="text-[10px] font-mono-tabular font-bold tracking-[0.18em] text-[#FDE047] leading-tight">
                     {badgeLine}
                   </div>

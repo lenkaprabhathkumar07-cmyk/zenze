@@ -345,14 +345,14 @@ export function CustomerTaskUnlockPanel({
           });
         }}
         aria-expanded={isExpanded}
-        className="group relative w-full min-h-[62px] px-6 py-4 bg-[#0B0B0D] hover:bg-[#141418] text-white border border-[#C6A769]/60 hover:border-[#D8BA73] shadow-[0_12px_28px_-16px_rgba(11,11,13,0.65)] flex items-center justify-between transition-all duration-300 cursor-pointer"
+        className="group relative w-full min-h-[62px] px-4 sm:px-6 py-4 gap-2 bg-[#0B0B0D] hover:bg-[#141418] text-white border border-[#C6A769]/60 hover:border-[#D8BA73] shadow-[0_12px_28px_-16px_rgba(11,11,13,0.65)] flex items-center justify-between transition-all duration-300 cursor-pointer"
       >
         <span className="w-5 shrink-0 flex items-center justify-center">
           {session.unlockedSpecialPrice && (
             <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />
           )}
         </span>
-        <span className="font-display text-lg sm:text-xl font-semibold tracking-[0.22em] text-white">
+        <span className="font-display text-base min-[360px]:text-lg sm:text-xl font-semibold tracking-[0.14em] sm:tracking-[0.22em] text-white min-w-0 truncate">
           ZENZE UNLOCK
         </span>
         <ChevronDown
@@ -398,7 +398,7 @@ export function CustomerTaskUnlockPanel({
                   onMouseEnter={() => {
                     if (isUnlocked) warmSlotTextures(slot);
                   }}
-                  className={`flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5 sm:py-4 border transition-colors duration-200 ${
+                  className={`flex items-center justify-between gap-2.5 sm:gap-4 px-3.5 py-3.5 sm:px-5 sm:py-4 border transition-colors duration-200 min-w-0 ${
                     isCompleted
                       ? 'bg-[#F0FDF4] dark:bg-[#0F1F16] border-emerald-500/45'
                       : isUnlocked

@@ -70,7 +70,7 @@ export function DepartmentProductGallery({
           : 'bg-[#FAF9F7] dark:bg-[#0E0E10]'
       } text-[#141413] dark:text-[#F5F3EE]`}
     >
-      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-16 sm:pb-24 space-y-8 sm:space-y-12">
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 pt-6 sm:pt-12 pb-14 sm:pb-24 space-y-6 sm:space-y-12">
         {/* Element 1: Clean Search Bar */}
         <div className="max-w-xl mx-auto">
           <div className="relative group">
@@ -141,7 +141,7 @@ export function DepartmentProductGallery({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10 lg:gap-x-7 lg:gap-y-12">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-6 sm:gap-x-6 sm:gap-y-10 lg:gap-x-7 lg:gap-y-12">
             {filteredProducts.map((product) => {
               const imageSrc = getProductImage(product);
               const price = getProductPrice(product);

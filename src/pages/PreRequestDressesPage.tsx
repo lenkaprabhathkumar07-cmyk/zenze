@@ -276,7 +276,7 @@ export function PreRequestDressesPage() {
 
   return (
     <div className="bg-[#FAF9F7] dark:bg-[#0E0E10] min-h-[calc(100dvh-10rem)]">
-      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 sm:space-y-10">
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-12 space-y-6 sm:space-y-10">
         {/* Heading & Intro */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[#E8E4DC] dark:border-[#27272C] pb-8">
           <div className="max-w-2xl space-y-2.5">
@@ -284,7 +284,7 @@ export function PreRequestDressesPage() {
               Dress Sourcing Request · 24-Hour Response
             </p>
             <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#141413] dark:text-[#F5F3EE] text-balance">
-              Pre-Request Dresses
+              Get My Dress
             </h1>
             <p className="text-sm sm:text-base text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
               Pick a style from our Girls or Boys reference catalog, or upload photos of the exact dress you want. This is a sourcing request, not a confirmed purchase.
@@ -362,7 +362,7 @@ export function PreRequestDressesPage() {
 
         {/* Category Filters & Upload Action */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
             <button
               type="button"
               onClick={() => setSelectedCategory('all')}
@@ -500,7 +500,7 @@ export function PreRequestDressesPage() {
           aria-modal="true"
           aria-labelledby="prereq-request-title"
         >
-          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] p-5 sm:p-6 space-y-5">
+          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-14 aspect-[3/4] rounded-lg overflow-hidden bg-[#EFECE6] dark:bg-[#1E1E24] shrink-0">
@@ -607,7 +607,7 @@ export function PreRequestDressesPage() {
           aria-modal="true"
           aria-labelledby="prereq-upload-title"
         >
-          <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] p-5 sm:p-6 space-y-5">
+          <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium">

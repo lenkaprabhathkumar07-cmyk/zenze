@@ -91,7 +91,7 @@ function SingleLogoImg({
     <img
       src={src}
       alt={alt || `${brandName} ${variant} logo`}
-      className={`object-contain w-auto select-none shrink-0 ${className || ''}`}
+      className={`object-contain w-auto max-w-full select-none shrink-0 ${className || ''}`}
       referrerPolicy="no-referrer"
       onError={() => setErrored(true)}
     />
@@ -129,8 +129,8 @@ export function BrandLogo({
     const desktopSrc = resolveBrandLogoSrc(merged, 'secondary', resolvedSurface);
     const mobileSrc = resolveBrandLogoSrc(merged, 'simplified', resolvedSurface);
     return (
-      <span className={`inline-flex flex-col justify-center ${alignClass} ${className}`}>
-        <span className="hidden md:inline-flex items-center">
+      <span className={`inline-flex flex-col justify-center max-w-full min-w-0 ${alignClass} ${className}`}>
+        <span className="hidden md:inline-flex items-center max-w-full min-w-0">
           <SingleLogoImg
             src={desktopSrc}
             variant="secondary"
@@ -140,7 +140,7 @@ export function BrandLogo({
             className={imgClassName}
           />
         </span>
-        <span className="inline-flex md:hidden items-center">
+        <span className="inline-flex md:hidden items-center max-w-full min-w-0">
           <SingleLogoImg
             src={mobileSrc}
             variant="simplified"
@@ -152,7 +152,7 @@ export function BrandLogo({
         </span>
         {showTagline && resolvedTagline && (
           <span
-            className={`mt-1 font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
+            className={`mt-1 max-w-full truncate font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
               taglineClassName || 'text-[9px] sm:text-[10px] tracking-[0.22em]'
             }`}
           >
@@ -165,7 +165,7 @@ export function BrandLogo({
 
   const src = resolveBrandLogoSrc(merged, variant, resolvedSurface);
   return (
-    <span className={`inline-flex flex-col justify-center ${alignClass} ${className}`}>
+    <span className={`inline-flex flex-col justify-center max-w-full min-w-0 ${alignClass} ${className}`}>
       <SingleLogoImg
         src={src}
         variant={variant}
@@ -176,7 +176,7 @@ export function BrandLogo({
       />
       {showTagline && resolvedTagline && (
         <span
-          className={`mt-1.5 font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
+          className={`mt-1.5 max-w-full truncate font-medium uppercase leading-none whitespace-nowrap ${taglineToneClass} ${
             taglineClassName || 'text-[9px] sm:text-[10px] tracking-[0.24em]'
           }`}
         >

@@ -548,11 +548,11 @@ export function ShopPage({
                   className="w-full h-full object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.04]"
                 />
               </div>
-              <div className="p-3 sm:p-5 space-y-1 flex-1 flex flex-col justify-center">
-                <span className="font-display text-lg sm:text-2xl font-bold uppercase tracking-[0.16em] text-[#141413] dark:text-[#F5F3EE]">
+              <div className="p-2.5 sm:p-5 space-y-1 flex-1 flex flex-col justify-center">
+                <span className="font-display text-base min-[360px]:text-lg sm:text-2xl font-bold uppercase tracking-[0.1em] sm:tracking-[0.16em] text-[#141413] dark:text-[#F5F3EE]">
                   {card.label}
                 </span>
-                <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E5C98B]">
+                <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.1em] sm:tracking-[0.14em] text-[#8C1D2F] dark:text-[#E5C98B]">
                   <span>Explore</span>
                   <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 transition-transform group-hover:translate-x-0.5" />
                 </span>
@@ -565,7 +565,7 @@ export function ShopPage({
   }
 
   return (
-    <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-10">
+    <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 py-6 sm:py-10">
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
         <div>
@@ -658,7 +658,7 @@ export function ShopPage({
 
             {exploreGender === 'boys' && mensCategories.length > 0 && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#141413] dark:text-[#F5F3EE]">
                     Men&apos;s Categories
                   </h3>
@@ -720,7 +720,7 @@ export function ShopPage({
 
             {exploreGender === 'girls' && girlsCategories.length > 0 && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
                     Girls&apos; Categories
                   </h3>
@@ -983,7 +983,7 @@ export function ShopPage({
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
             aria-label="Filter by product type"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="all">All Types</option>
             <option value="ready_to_ship">Ready-to-Ship</option>
@@ -995,7 +995,7 @@ export function ShopPage({
               value={sectionFilter}
               onChange={(e) => setSectionFilter(e.target.value)}
               aria-label="Filter by department"
-              className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+              className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
             >
               <option value="all">All Departments</option>
               <option value="Girls">Girls&apos; Fashion</option>
@@ -1010,7 +1010,7 @@ export function ShopPage({
             value={colorFilter}
             onChange={(e) => setColorFilter(e.target.value)}
             aria-label="Filter by colour"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="all">All Colours</option>
             {availableColors.map(([cName]) => (
@@ -1024,7 +1024,7 @@ export function ShopPage({
             value={sizeFilter}
             onChange={(e) => setSizeFilter(e.target.value)}
             aria-label="Filter by size"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="all">All Sizes</option>
             {availableSizes.map((sz) => (
@@ -1038,7 +1038,7 @@ export function ShopPage({
             value={priceRangeFilter}
             onChange={(e) => setPriceRangeFilter(e.target.value)}
             aria-label="Filter by price range"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="all">All Prices</option>
             <option value="under_999">Under ₹999</option>
@@ -1051,7 +1051,7 @@ export function ShopPage({
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             aria-label="Sort products"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            className="flex-1 min-w-[130px] sm:flex-none sm:min-w-0 min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
           >
             <option value="featured">Featured</option>
             <option value="best_selling">Popular &amp; Best-Selling</option>

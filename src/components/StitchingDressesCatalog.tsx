@@ -911,7 +911,7 @@ export function StitchingDressesCatalog({ compact = false }: { compact?: boolean
             </div>
 
             {/* Step Indicator Bar */}
-            <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+            <div className="grid grid-cols-4 gap-1 min-[360px]:gap-1.5 sm:gap-2">
               {STEP_META.map((st, idx) => {
                 const isActive = st.id === orderStep;
                 const isDone = idx < currentStepIndex;
@@ -926,7 +926,7 @@ export function StitchingDressesCatalog({ compact = false }: { compact?: boolean
                       }
                     }}
                     disabled={idx > currentStepIndex}
-                    className={`px-2 py-2 rounded-lg border text-center text-[11px] font-semibold transition-colors ${
+                    className={`min-w-0 px-1 min-[360px]:px-2 py-2 rounded-lg border text-center text-[10px] min-[360px]:text-[11px] font-semibold transition-colors leading-tight ${
                       isActive
                         ? 'border-[#141413] bg-[#141413] text-white dark:border-[#C8A46B] dark:bg-[#C8A46B] dark:text-[#141413] cursor-pointer'
                         : isDone
@@ -934,9 +934,9 @@ export function StitchingDressesCatalog({ compact = false }: { compact?: boolean
                           : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#6B6862] opacity-70 cursor-not-allowed'
                     }`}
                   >
-                    <span className="font-mono-tabular mr-1">{st.stepNum}.</span>
+                    <span className="font-mono-tabular mr-0.5 sm:mr-1">{st.stepNum}.</span>
                     <span className="hidden sm:inline">{st.label}</span>
-                    <span className="sm:hidden">{st.label.split(' ')[0]}</span>
+                    <span className="sm:hidden truncate">{st.label.split(' ')[0]}</span>
                   </button>
                 );
               })}

@@ -40,8 +40,8 @@ export function CustomerFooter() {
         className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[min(90vw,780px)] h-56 rounded-full bg-[#D4B475]/[0.045] blur-3xl"
       />
 
-      <div className="relative max-w-7xl 2xl:max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-10 pt-14 sm:pt-20 pb-12 sm:pb-16">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-start">
+      <div className="relative max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-10 pt-12 sm:pt-20 pb-10 sm:pb-16">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-10 items-start">
           {/* Refined Brand Identity Column */}
           <div className="lg:col-span-4 flex flex-col items-start space-y-6">
             <button
@@ -79,7 +79,7 @@ export function CustomerFooter() {
                   </p>
                   <h3
                     id="footer-explore-heading"
-                    className="font-display text-[22px] sm:text-2xl font-medium tracking-[0.14em] uppercase text-[#FFFFFF] leading-none"
+                    className="font-display text-[19px] min-[360px]:text-[22px] sm:text-2xl font-medium tracking-[0.08em] sm:tracking-[0.14em] uppercase text-[#FFFFFF] leading-tight"
                   >
                     Explore Collections
                   </h3>
@@ -93,7 +93,7 @@ export function CustomerFooter() {
                     <button
                       type="button"
                       onClick={() => navigate(item.to)}
-                      className="group relative w-full py-3.5 sm:py-4 flex items-center justify-between gap-4 text-left cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#D4B475] transition-colors duration-300 hover:bg-[#D4B475]/[0.035] px-1.5 -mx-1.5 motion-reduce:transition-none"
+                      className="group relative w-full py-3.5 sm:py-4 flex items-center justify-between gap-4 text-left cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#D4B475] transition-colors duration-300 hover:bg-[#D4B475]/[0.035] px-0 sm:px-1.5 sm:-mx-1.5 motion-reduce:transition-none"
                     >
                       <span className="flex items-baseline gap-4 min-w-0">
                         <span className="font-mono-tabular text-[10px] tracking-[0.18em] text-[#D4B475]/70 group-hover:text-[#E5C98B] transition-colors duration-300 shrink-0 motion-reduce:transition-none">
@@ -126,7 +126,7 @@ export function CustomerFooter() {
                   </p>
                   <h3
                     id="footer-service-heading"
-                    className="font-display text-[22px] sm:text-2xl font-medium tracking-[0.14em] uppercase text-[#FFFFFF] leading-none"
+                    className="font-display text-[19px] min-[360px]:text-[22px] sm:text-2xl font-medium tracking-[0.08em] sm:tracking-[0.14em] uppercase text-[#FFFFFF] leading-tight"
                   >
                     Customer Service
                   </h3>
@@ -140,13 +140,13 @@ export function CustomerFooter() {
                     <button
                       type="button"
                       onClick={() => navigate(item.to)}
-                      className="group relative w-full px-5 py-5 sm:py-6 rounded-lg border border-[#FAF9F7]/[0.09] hover:border-[#D4B475]/55 bg-[#0F0F13] hover:bg-[#141310] flex items-center justify-between gap-4 text-left cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#D4B475] transition-all duration-300 motion-reduce:transition-none"
+                      className="group relative w-full px-4 sm:px-5 py-4 sm:py-6 rounded-lg border border-[#FAF9F7]/[0.09] hover:border-[#D4B475]/55 bg-[#0F0F13] hover:bg-[#141310] flex items-center justify-between gap-3 sm:gap-4 text-left cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#D4B475] transition-all duration-300 motion-reduce:transition-none"
                     >
-                      <span className="flex items-baseline gap-4 min-w-0">
+                      <span className="flex items-baseline gap-3 sm:gap-4 min-w-0">
                         <span className="font-mono-tabular text-[10px] tracking-[0.18em] text-[#D4B475]/75 group-hover:text-[#E5C98B] transition-colors duration-300 shrink-0 motion-reduce:transition-none">
                           {item.index}
                         </span>
-                        <span className="font-display text-xl sm:text-[22px] font-medium tracking-[0.06em] text-[#F5F3EE] group-hover:text-[#FFFFFF] group-hover:translate-x-1 transition-all duration-300 truncate motion-reduce:transition-none">
+                        <span className="font-display text-lg min-[360px]:text-xl sm:text-[22px] font-medium tracking-[0.05em] sm:tracking-[0.06em] text-[#F5F3EE] group-hover:text-[#FFFFFF] group-hover:translate-x-1 transition-all duration-300 truncate motion-reduce:transition-none">
                           {item.label}
                         </span>
                       </span>
@@ -171,7 +171,7 @@ export function CustomerFooter() {
 
       {/* Minimal Copyright Baseline */}
       <div className="border-t border-[#FAF9F7]/[0.08]">
-        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-10 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] tracking-[0.08em] text-[#8E8A82]">
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-10 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left text-[11px] tracking-[0.06em] sm:tracking-[0.08em] text-[#8E8A82]">
           <span>© {new Date().getFullYear()} {brandName}. All rights reserved.</span>
           <span className="inline-flex items-center gap-2 uppercase tracking-[0.26em] text-[#D4B475]/80">
             <span aria-hidden="true" className="w-1 h-1 rotate-45 bg-[#D4B475]/80" />

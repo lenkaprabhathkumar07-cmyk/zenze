@@ -129,16 +129,16 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
     const targetAfterAuth = resolveSafeRedirect(route);
     return (
       <div className="min-h-[100dvh] bg-[#0B0B0D] text-[#FAF9F7] flex flex-col overflow-x-clip">
-        <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4 border-b border-[#FAF9F7]/10">
+        <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-[#FAF9F7]/10">
           <button
             type="button"
             onClick={() => goBack('/')}
-            className="inline-flex items-center gap-2 min-h-[40px] px-2 py-1 text-xs font-medium text-[#C9C2B6] hover:text-[#FFFFFF] cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-[40px] px-2 py-1 text-xs font-medium text-[#C9C2B6] hover:text-[#FFFFFF] shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Back</span>
           </button>
-          <span className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#C9C2B6]">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.18em] sm:tracking-[0.24em] text-[#C9C2B6] truncate min-w-0 text-right">
             STYLE WITHOUT LIMITS.
           </span>
         </header>
@@ -336,7 +336,7 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
                 list="customer-order-numbers"
                 value={orderNumber}
                 onChange={(e) => setOrderNumber(e.target.value)}
-                placeholder="e.g. ZK-2026-123456"
+                placeholder="e.g. 5831047"
                 className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
               />
               <datalist id="customer-order-numbers">
