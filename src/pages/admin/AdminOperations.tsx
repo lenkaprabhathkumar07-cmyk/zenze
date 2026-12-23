@@ -353,6 +353,11 @@ export function AdminOperations({
                             Security IP: {String(o.customerIpAddress)}
                           </div>
                         )}
+                        {Boolean(o.deliveryIpAddress) && (
+                          <div className="text-[10px] font-mono-tabular text-[#3F3C37] dark:text-[#D5D1C8] mt-0.5 break-all">
+                            IP Address: {String(o.deliveryIpAddress)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 pr-4">
                         <div className="space-y-1.5">

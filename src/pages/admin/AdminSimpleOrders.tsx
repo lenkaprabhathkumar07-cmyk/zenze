@@ -30,6 +30,8 @@ import {
   type ReturnPolicyConfig,
 } from '../../shared/types';
 import { SmartImage } from '../../components/SmartImage';
+import { IpAddressInput } from '../../components/IpAddressInput';
+import { validateOptionalIpAddress } from '../../shared/ipAddress';
 import { AdminReturnManagement } from './AdminReturnManagement';
 
 interface Props {
@@ -111,6 +113,7 @@ interface SimpleOrderRecord {
   original_delivery_charge?: number;
   deliveryGuarantee?: DeliveryGuaranteeSummary | null;
   customerIpAddress?: string;
+  deliveryIpAddress?: string;
   pickupLocationCoordinates?: string;
   customerNotes?: string[];
   deliveryAddress?: {
@@ -127,6 +130,7 @@ interface SimpleOrderRecord {
     postalCode?: string;
     country?: string;
     pickupLocationCoordinates?: string;
+    ipAddress?: string;
     notes?: string;
   };
   items: SimpleOrderItem[];
@@ -257,6 +261,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedOrderNo, setCopiedOrderNo] = useState<string | null>(null);
+  const [copiedOrderIpId, setCopiedOrderIpId] = useState<number | null>(null);
+  const [editingIpOrderId, setEditingIpOrderId] = useState<number | null>(null);
+  const [draftIpAddress, setDraftIpAddress] = useState('');
+  const [savingIpOrderId, setSavingIpOrderId] = useState<number | null>(null);
+  const [ipSaveError, setIpSaveError] = useState<string | null>(null);
   const [draftStatusById, setDraftStatusById] = useState<Record<number, string>>({});
   const [draftPaymentById, setDraftPaymentById] = useState<Record<number, string>>({});
   const [draftNoteById, setDraftNoteById] = useState<Record<number, string>>({});
@@ -320,6 +329,9 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const closeOrderDetails = () => {
     setSelectedOrderId(null);
     setSelectedOrderDetail(null);
+    setEditingIpOrderId(null);
+    setDraftIpAddress('');
+    setIpSaveError(null);
   };
 
   const handleCopyOrderNumber = async (orderNo: string) => {
@@ -329,6 +341,49 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
       window.setTimeout(() => setCopiedOrderNo((prev) => (prev === orderNo ? null : prev)), 1800);
     } catch {
       // Ignore clipboard failures in restricted iframes.
+    }
+  };
+
+  const handleCopyOrderIp = async (orderId: number, ipValue: string) => {
+    try {
+      await navigator.clipboard.writeText(ipValue);
+      setCopiedOrderIpId(orderId);
+      window.setTimeout(() => setCopiedOrderIpId((prev) => (prev === orderId ? null : prev)), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted iframes.
+    }
+  };
+
+  const handleSaveOrderIp = async (orderId: number) => {
+    const validation = validateOptionalIpAddress(draftIpAddress);
+    if (validation.error) {
+      setIpSaveError(validation.error);
+      return;
+    }
+    setSavingIpOrderId(orderId);
+    setIpSaveError(null);
+    setToast(null);
+    try {
+      const res = await apiRequest<{ updated: boolean; deliveryIpAddress: string; order?: SimpleOrderRecord }>(
+        `/api/admin/orders/${orderId}/ip-address`,
+        {
+          method: 'PUT',
+          token,
+          body: { ipAddress: validation.value },
+        }
+      );
+      if (res.order) {
+        setSelectedOrderDetail(res.order);
+        setOrders((prev) => prev.map((o) => (o.id === res.order!.id ? res.order! : o)));
+      }
+      setEditingIpOrderId(null);
+      setDraftIpAddress('');
+      setToast(res.deliveryIpAddress ? 'Order IP address saved.' : 'Order IP address cleared.');
+      await onRefresh();
+    } catch (err) {
+      setIpSaveError(err instanceof Error ? err.message : 'Unable to save IP address.');
+    } finally {
+      setSavingIpOrderId(null);
     }
   };
 
@@ -1034,6 +1089,101 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                         )}
                       </div>
                     )}
+                    {(() => {
+                      const savedIp = String(
+                        ord.deliveryIpAddress || ord.deliveryAddress?.ipAddress || ''
+                      ).trim();
+                      const isEditingIp = editingIpOrderId === ord.id;
+                      return (
+                        <div className="pt-2 mt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                              IP Address
+                            </span>
+                            {!isEditingIp && (
+                              <div className="flex items-center gap-1.5">
+                                {savedIp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyOrderIp(ord.id, savedIp)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[10px] font-medium cursor-pointer"
+                                  >
+                                    {copiedOrderIpId === ord.id ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-[#15803D]" />
+                                        <span>Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingIpOrderId(ord.id);
+                                    setDraftIpAddress(savedIp);
+                                    setIpSaveError(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[10px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] cursor-pointer"
+                                >
+                                  <span>{savedIp ? 'Edit' : 'Add'}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {!isEditingIp ? (
+                            <div className="text-[11px] font-mono-tabular text-[#3F3C37] dark:text-[#D5D1C8] break-all">
+                              {savedIp || <span className="font-sans text-[#6B6862]">Not provided</span>}
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <IpAddressInput
+                                id={`admin-order-ip-${ord.id}`}
+                                label=""
+                                value={draftIpAddress}
+                                onChange={(next) => {
+                                  setDraftIpAddress(next);
+                                  setIpSaveError(null);
+                                }}
+                                helperText="Reference only — not treated as a physical delivery location."
+                                inputClassName="w-full px-2.5 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[#141413] dark:text-[#F5F3EE]"
+                                compact
+                                onNotify={(msg) => setToast(msg)}
+                              />
+                              {ipSaveError && (
+                                <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5]">{ipSaveError}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingIpOrderId === ord.id}
+                                  onClick={() => void handleSaveOrderIp(ord.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                                >
+                                  {savingIpOrderId === ord.id ? 'Saving…' : 'Save IP'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingIpOrderId === ord.id}
+                                  onClick={() => {
+                                    setEditingIpOrderId(null);
+                                    setDraftIpAddress('');
+                                    setIpSaveError(null);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-medium cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
-  Film,
   Gamepad2,
   Headphones,
   Images,
@@ -23,7 +22,6 @@ import {
   Star,
   Sun,
   Trash2,
-  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -33,21 +31,23 @@ import { useStore } from '../../context/StoreContext';
 import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
-import type { Category, Product, UserProfile } from '../../shared/types';
+import {
+  filterApprovedReadyMadeProducts,
+  filterApprovedStitchingDesigns,
+} from '../../shared/approvedCatalogue';
+import type { Category, Product, TailorDesignRecord, UserProfile } from '../../shared/types';
 import { AdminPreRequestManager } from '../../components/admin/AdminPreRequestManager';
 import { AdminStitchingDesignsManager } from '../../components/admin/AdminStitchingDesignsManager';
 import { AdminAdvertisements } from './AdminAdvertisements';
 import { AdminInventoryPanel } from './AdminInventoryPanel';
-import { AdminPickupTutorialVideo } from './AdminPickupTutorialVideo';
+import { AdminIpTutorialVideo } from './AdminIpTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
-import { AdminStaffManagement } from './AdminStaffManagement';
 import { AdminStitchRequests } from './AdminStitchRequests';
 import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminSystemHealth } from './AdminSystemHealth';
 import { AdminTasksGames } from './AdminTasksGames';
-import { AdminVideoManagement } from './AdminVideoManagement';
 
 type AdminNavId =
   | 'products'
@@ -60,12 +60,10 @@ type AdminNavId =
   | 'pre_requests'
   | 'inventory'
   | 'stitch_requests'
-  | 'staff_tailors'
   | 'tasks_games'
   | 'orders'
   | 'reviews'
-  | 'video_management'
-  | 'pickup_video'
+  | 'ip_tutorial_video'
   | 'advertisements'
   | 'support_settings'
   | 'system_health';
@@ -73,24 +71,23 @@ type AdminNavId =
 const NAV_ITEMS: Array<{
   id: AdminNavId;
   label: string;
+  section: 'Catalog & Orders' | 'Website Content & Settings' | 'Team & Operations';
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'products', label: 'Ready-Made Dresses', icon: ShoppingBag },
-  { id: 'add_boys_ready_made', label: 'Boys Ready-Made', icon: Plus },
-  { id: 'add_girls_ready_made', label: 'Girls Ready-Made', icon: Plus },
-  { id: 'stitching_designs', label: 'Stitching Designs', icon: Scissors },
-  { id: 'pre_requests', label: 'Get My Dress', icon: Shirt },
-  { id: 'inventory', label: 'Stock & Inventory', icon: Boxes },
-  { id: 'stitch_requests', label: 'Stitching Order Requests', icon: Scissors },
-  { id: 'orders', label: 'Orders', icon: Package },
-  { id: 'reviews', label: 'Dress Feedback / Reviews', icon: Star },
-  { id: 'advertisements', label: 'Advertisement Management', icon: Images },
-  { id: 'video_management', label: 'Video Management', icon: Film },
-  { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
-  { id: 'support_settings', label: 'Customer Care Settings', icon: Headphones },
-  { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
-  { id: 'tasks_games', label: 'Mystery Games', icon: Gamepad2 },
-  { id: 'system_health', label: 'System Health', icon: Activity },
+  { id: 'products', label: 'Ready-Made Dresses', section: 'Catalog & Orders', icon: ShoppingBag },
+  { id: 'add_boys_ready_made', label: 'Boys Ready-Made', section: 'Catalog & Orders', icon: Plus },
+  { id: 'add_girls_ready_made', label: 'Girls Ready-Made', section: 'Catalog & Orders', icon: Plus },
+  { id: 'stitching_designs', label: 'Stitching Designs', section: 'Catalog & Orders', icon: Scissors },
+  { id: 'pre_requests', label: 'Get My Dress', section: 'Catalog & Orders', icon: Shirt },
+  { id: 'inventory', label: 'Stock & Inventory', section: 'Catalog & Orders', icon: Boxes },
+  { id: 'stitch_requests', label: 'Stitching Order Requests', section: 'Catalog & Orders', icon: Scissors },
+  { id: 'orders', label: 'Orders', section: 'Catalog & Orders', icon: Package },
+  { id: 'reviews', label: 'Dress Feedback / Reviews', section: 'Catalog & Orders', icon: Star },
+  { id: 'advertisements', label: 'Advertisement Management', section: 'Website Content & Settings', icon: Images },
+  { id: 'ip_tutorial_video', label: 'IP Address Tutorial Video', section: 'Website Content & Settings', icon: Video },
+  { id: 'support_settings', label: 'Customer Care Settings', section: 'Website Content & Settings', icon: Headphones },
+  { id: 'tasks_games', label: 'Mystery Games', section: 'Team & Operations', icon: Gamepad2 },
+  { id: 'system_health', label: 'System Health', section: 'Team & Operations', icon: Activity },
 ];
 
 interface AdminOverviewData {
@@ -114,13 +111,11 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'pre_requests',
   'inventory',
   'stitch_requests',
-  'staff_tailors',
   'tasks_games',
   'orders',
   'reviews',
   'advertisements',
-  'video_management',
-  'pickup_video',
+  'ip_tutorial_video',
   'support_settings',
   'system_health',
 ];
@@ -141,6 +136,8 @@ export function AdminPanel() {
   } = useStore();
   const pathPart = (route || '/admin').split('?')[0].replace(/\/+$/, '');
   const subSlug = pathPart.startsWith('/admin/') ? pathPart.slice('/admin/'.length) : '';
+  const isRemovedSubSlug =
+    subSlug === 'pickup_video' || subSlug === 'delivery_areas' || subSlug === 'staff_tailors';
   const rawNav: AdminNavId = VALID_ADMIN_NAV_IDS.includes(subSlug as AdminNavId)
     ? (subSlug as AdminNavId)
     : 'products';
@@ -150,6 +147,12 @@ export function AdminPanel() {
       : rawNav === 'add_ready_made' || rawNav === 'add_product'
         ? 'add_girls_ready_made'
         : rawNav;
+
+  useEffect(() => {
+    if (isRemovedSubSlug) {
+      navigate('/admin', { replace: true });
+    }
+  }, [isRemovedSubSlug, navigate]);
   const isEditorNav = activeNav === 'add_boys_ready_made' || activeNav === 'add_girls_ready_made';
   const editorDepartment: 'boys' | 'girls' =
     activeNav === 'add_boys_ready_made' ? 'boys' : 'girls';
@@ -160,15 +163,16 @@ export function AdminPanel() {
     },
     [navigate]
   );
-  const [productFilter, setProductFilter] = useState<
-    'all' | 'girls' | 'mens' | 'real_only' | 'demo_only'
-  >(() => getPageState('admin_product_filter', 'all'));
+  const [productFilter, setProductFilter] = useState<'all' | 'girls' | 'mens'>(() => {
+    const saved = getPageState<string>('admin_product_filter', 'all');
+    return saved === 'girls' || saved === 'mens' ? saved : 'all';
+  });
   const [productCategoryFilter, setProductCategoryFilter] = useState<string>(() =>
     getPageState('admin_product_cat', 'all')
   );
   const [productSearch, setProductSearch] = useState(() => getPageState('admin_product_search', ''));
   const adminRouteRef = useRef(route);
-  const [demoBulkBusy, setDemoBulkBusy] = useState(false);
+  const [approvedStitchingCount, setApprovedStitchingCount] = useState<number>(0);
   const [setupState, setSetupState] = useState<{
     requiresSetup: boolean;
     hasEnvAdmin: boolean;
@@ -263,13 +267,17 @@ export function AdminPanel() {
 
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
-    const [ov, pr, ca] = await Promise.all([
+    const [ov, pr, ca, td] = await Promise.all([
       apiRequest<AdminOverviewData>('/api/admin/overview', { token: adminToken }),
       apiRequest<{ products: Product[] }>('/api/admin/products', { token: adminToken }),
       apiRequest<{ categories: Array<Record<string, unknown>> }>('/api/admin/categories', { token: adminToken }),
+      apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', { token: adminToken }).catch(() => ({
+        designs: [] as TailorDesignRecord[],
+      })),
     ]);
     setOverview(ov);
-    setAdminProducts(pr.products);
+    setAdminProducts(filterApprovedReadyMadeProducts(pr.products || []));
+    setApprovedStitchingCount(filterApprovedStitchingDesigns(td.designs || []).length);
     setAdminCategories(
       ca.categories.map((c) => ({
         id: Number(c.id),
@@ -582,17 +590,12 @@ export function AdminPanel() {
   const readyMadeProducts = adminProducts.filter(
     (p) => p.productType === 'ready_to_ship' && !stitchingCategoryIds.has(p.categoryId)
   );
-  const realProductsCount = readyMadeProducts.filter((p) => !p.isDemo).length;
-  const demoProductsCount = readyMadeProducts.filter((p) => p.isDemo).length;
-  const publishedDemoCount = readyMadeProducts.filter((p) => p.isDemo && p.isPublished).length;
   const girlsReadyCount = readyMadeProducts.filter((p) => isGirlsParentSection(p.parentSection)).length;
   const mensReadyCount = readyMadeProducts.filter((p) => isMensParentSection(p.parentSection)).length;
 
   const filteredProducts = readyMadeProducts.filter((p) => {
     if (productFilter === 'girls' && !isGirlsParentSection(p.parentSection)) return false;
     if (productFilter === 'mens' && !isMensParentSection(p.parentSection)) return false;
-    if (productFilter === 'real_only' && p.isDemo) return false;
-    if (productFilter === 'demo_only' && !p.isDemo) return false;
     if (productCategoryFilter !== 'all' && String(p.categoryId) !== productCategoryFilter) return false;
     if (productSearch.trim()) {
       const q = productSearch.trim().toLowerCase();
@@ -643,33 +646,42 @@ export function AdminPanel() {
           </div>
         </div>
 
-        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeNav === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'add_boys_ready_made' || item.id === 'add_girls_ready_made') {
-                    setEditingProduct(null);
-                  }
-                  setMobileNavOpen(false);
-                  selectAdminNav(item.id);
-                  mainScrollRef.current?.scrollTo({ top: 0 });
-                }}
-                className={`w-full min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
-                  active
-                    ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
-                    : 'text-[#57544F] dark:text-[#A39F97] hover:bg-[#F2EFE9] dark:hover:bg-[#1E1E24]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 space-y-4">
+          {(['Catalog & Orders', 'Website Content & Settings', 'Team & Operations'] as const).map(
+            (section) => (
+              <div key={section} className="space-y-1">
+                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8C867E] dark:text-[#7E7A74]">
+                  {section}
+                </div>
+                {NAV_ITEMS.filter((item) => item.section === section).map((item) => {
+                  const Icon = item.icon;
+                  const active = activeNav === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.id === 'add_boys_ready_made' || item.id === 'add_girls_ready_made') {
+                          setEditingProduct(null);
+                        }
+                        setMobileNavOpen(false);
+                        selectAdminNav(item.id);
+                        mainScrollRef.current?.scrollTo({ top: 0 });
+                      }}
+                      className={`w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
+                        active
+                          ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                          : 'text-[#57544F] dark:text-[#A39F97] hover:bg-[#F2EFE9] dark:hover:bg-[#1E1E24]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          )}
         </nav>
 
         <div className="shrink-0 p-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
@@ -830,7 +842,7 @@ export function AdminPanel() {
             {overview && !isEditorNav && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {[
-                  ['Total Products', overview.kpis.totalProducts],
+                  ['Total Products', readyMadeProducts.length + approvedStitchingCount],
                   ['Total Orders', overview.kpis.totalOrders],
                   ['Pending Orders', overview.kpis.pendingOrders],
                   ['Task-Completed Orders', overview.kpis.taskCompletedOrders ?? 0],
@@ -863,10 +875,8 @@ export function AdminPanel() {
                     {(
                       [
                         ['all', `All (${readyMadeProducts.length})`],
-                        ['girls', `Girls (${girlsReadyCount})`],
-                        ['mens', `Men's (${mensReadyCount})`],
-                        ['real_only', `Real (${realProductsCount})`],
-                        ['demo_only', `Demo / Test (${demoProductsCount})`],
+                        ['mens', `Boys Ready-Made (${mensReadyCount})`],
+                        ['girls', `Girls Ready-Made (${girlsReadyCount})`],
                       ] as const
                     ).map(([key, label]) => (
                       <button
@@ -983,34 +993,6 @@ export function AdminPanel() {
                   </div>
                 )}
 
-                {demoProductsCount > 0 && (
-                  <div className="p-3.5 rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/70 dark:bg-[#422006]/40 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="text-[#92400E] dark:text-[#FCD34D]">
-                      <strong>DEMO / TEST CATALOG:</strong> {demoProductsCount} testing products ({publishedDemoCount} visible on storefront, {demoProductsCount - publishedDemoCount} hidden). Real products: {realProductsCount}.
-                    </div>
-                    <button
-                      type="button"
-                      disabled={demoBulkBusy}
-                      onClick={async () => {
-                        setDemoBulkBusy(true);
-                        try {
-                          await apiRequest('/api/admin/demo-products/visibility', {
-                            method: 'POST',
-                            token: adminToken,
-                            body: { isPublished: publishedDemoCount === 0 },
-                          });
-                          await refreshAll();
-                        } finally {
-                          setDemoBulkBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-md border border-[#141413]/20 dark:border-white/20 bg-white dark:bg-[#16161A] font-medium cursor-pointer disabled:opacity-50"
-                    >
-                      {publishedDemoCount > 0 ? 'Hide All Demo Products' : 'Publish All Demo Products'}
-                    </button>
-                  </div>
-                )}
-
                 <div className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
                   <table className="w-full min-w-[820px] text-left text-xs">
                     <thead>
@@ -1049,11 +1031,6 @@ export function AdminPanel() {
                               <div>
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-semibold">{p.name}</span>
-                                  {p.isDemo && (
-                                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#422006] dark:text-[#FCD34D] text-[10px] font-semibold">
-                                      DEMO
-                                    </span>
-                                  )}
                                 </div>
                                 <div className="text-[11px] text-[#6B6862]">
                                   <span className="font-mono-tabular">{p.productCode}</span> · {p.parentSection} · {p.categoryName}
@@ -1214,10 +1191,6 @@ export function AdminPanel() {
               />
             )}
 
-            {activeNav === 'staff_tailors' && (
-              <AdminStaffManagement adminToken={adminToken} />
-            )}
-
             {activeNav === 'tasks_games' && (
               <AdminTasksGames
                 token={adminToken}
@@ -1238,12 +1211,8 @@ export function AdminPanel() {
               <AdminAdvertisements token={adminToken} />
             )}
 
-            {activeNav === 'video_management' && (
-              <AdminVideoManagement token={adminToken} />
-            )}
-
-            {activeNav === 'pickup_video' && (
-              <AdminPickupTutorialVideo token={adminToken} onRefresh={refreshAll} />
+            {activeNav === 'ip_tutorial_video' && (
+              <AdminIpTutorialVideo token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'support_settings' && (

@@ -1,5 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
+import {
+  filterApprovedReadyMadeProducts,
+  filterApprovedStitchingDesigns,
+} from '../shared/approvedCatalogue';
 import { DEFAULT_BRAND_IDENTITY } from '../lib/brand';
 import type {
   BrandIdentityConfig,
@@ -96,12 +100,6 @@ interface StoreContextValue {
   adminUser: UserProfile | null;
   adminToken: string | null;
   setAdminAuth: (user: UserProfile | null, token: string | null) => void;
-  staffUser: UserProfile | null;
-  staffToken: string | null;
-  setStaffAuth: (user: UserProfile | null, token: string | null) => void;
-  driverUser: UserProfile | null;
-  driverToken: string | null;
-  setDriverAuth: (user: UserProfile | null, token: string | null) => void;
   cart: CartItem[];
   addToCart: (item: Omit<CartItem, 'key'>) => void;
   updateCartQty: (key: string, qty: number) => void;
@@ -127,10 +125,6 @@ function isNonIntroUtilityRoute(pathname: string): boolean {
   return (
     pathname === '/admin' ||
     pathname.startsWith('/admin/') ||
-    pathname === '/staff' ||
-    pathname.startsWith('/staff/') ||
-    pathname === '/driver' ||
-    pathname.startsWith('/driver/') ||
     pathname.startsWith('/measurements/')
   );
 }
@@ -169,8 +163,6 @@ export function getParentRoute(fullRoute: string): string {
   if (path.startsWith('/customer/') && path !== '/customer') return '/customer';
   if (path.startsWith('/measurements/')) return '/orders';
   if (path.startsWith('/admin/') && path !== '/admin') return '/admin';
-  if (path.startsWith('/staff/') && path !== '/staff') return '/staff';
-  if (path.startsWith('/driver/') && path !== '/driver') return '/driver';
   if (path === '/login' || path === '/register') return '/';
   return '/style-select';
 }
@@ -344,10 +336,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   customerTokenRef.current = customerToken;
   const [adminUser, setAdminUser] = useState<UserProfile | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [staffUser, setStaffUser] = useState<UserProfile | null>(null);
-  const [staffToken, setStaffToken] = useState<string | null>(null);
-  const [driverUser, setDriverUser] = useState<UserProfile | null>(null);
-  const [driverToken, setDriverToken] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
@@ -842,12 +830,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (data.brandIdentity) {
         setBrandIdentity({ ...DEFAULT_BRAND_IDENTITY, ...data.brandIdentity });
       }
+      const approvedProducts = filterApprovedReadyMadeProducts(data.products || []);
+      const approvedDesigns = filterApprovedStitchingDesigns(data.tailorDesigns || []);
       setCategories(data.categories);
       setSizes(data.sizes);
-      setProducts(data.products);
+      setProducts(approvedProducts);
       setCart((prev) => {
         if (prev.length === 0) return prev;
-        const byId = new Map(data.products.map((p) => [p.id, p]));
+        const byId = new Map(approvedProducts.map((p) => [p.id, p]));
         return prev.map((item) => {
           const updatedProduct = byId.get(item.product.id);
           if (!updatedProduct) return item;
@@ -868,7 +858,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setActiveCoupons(data.activeCoupons || []);
       if (data.fashionConfig) setFashionConfig(data.fashionConfig);
       setFashionSections(data.fashionSections || []);
-      setTailorDesigns(data.tailorDesigns || []);
+      setTailorDesigns(approvedDesigns);
       if (data.taxConfig) setTaxConfig(data.taxConfig);
       if (data.pricingAddons) setPricingAddons(data.pricingAddons);
       setPaymentGateway(data.paymentGateway);
@@ -944,16 +934,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const setAdminAuth = useCallback((user: UserProfile | null, token: string | null) => {
     setAdminUser(user);
     setAdminToken(token);
-  }, []);
-
-  const setStaffAuth = useCallback((user: UserProfile | null, token: string | null) => {
-    setStaffUser(user);
-    setStaffToken(token);
-  }, []);
-
-  const setDriverAuth = useCallback((user: UserProfile | null, token: string | null) => {
-    setDriverUser(user);
-    setDriverToken(token);
   }, []);
 
   useEffect(() => {
@@ -1157,12 +1137,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         adminUser,
         adminToken,
         setAdminAuth,
-        staffUser,
-        staffToken,
-        setStaffAuth,
-        driverUser,
-        driverToken,
-        setDriverAuth,
         cart,
         addToCart,
         updateCartQty,

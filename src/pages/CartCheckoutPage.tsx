@@ -2,15 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Play, RotateCcw, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
+import { IpAddressInput } from '../components/IpAddressInput';
+import { IpAddressTutorialBox } from '../components/IpAddressTutorialBox';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
 import {
+  ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
+  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
   validateCheckoutAddress,
   validatePickupLocationCoordinates,
 } from '../shared/checkoutValidation';
+import { normalizeIpAddressInput } from '../shared/ipAddress';
 import {
   calculatePromisedDeliveryDeadline,
   type DeliveryGuaranteeSummary,
@@ -107,11 +113,16 @@ export function CartCheckoutPage() {
   const [phone, setPhone] = useState(customerUser?.phone || '');
   const [email, setEmail] = useState(customerUser?.email || '');
   const [houseFlatNumber, setHouseFlatNumber] = useState('');
-  const [streetArea, setStreetArea] = useState('');
-  const [city, setCity] = useState('');
+  const [street, setStreet] = useState('');
+  const [area, setArea] = useState('');
+  const [landmark, setLandmark] = useState('');
   const [postalCode, setPostalCode] = useState('');
-  const [stateName, setStateName] = useState<string>(ALLOWED_DELIVERY_STATE);
   const [pickupLocationCoordinates, setPickupLocationCoordinates] = useState('');
+  const [ipAddress, setIpAddress] = useState('');
+  const [ipAttempted, setIpAttempted] = useState(false);
+  const { checkPinCode, loading: loadingServiceAreas, pincodes: serviceablePinCodes } =
+    useServiceablePinCodes();
+  const pinCheck = checkPinCode(postalCode);
   const [tutorialVideoStatus, setTutorialVideoStatus] = useState<{
     checked: boolean;
     available: boolean;
@@ -210,21 +221,44 @@ export function CartCheckoutPage() {
       showToast('Please sign in or create an account to complete checkout.');
       return;
     }
+    const streetAreaCombined = [
+      street.trim(),
+      area.trim(),
+      landmark.trim() ? `Landmark: ${landmark.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    setIpAttempted(true);
     const validation = validateCheckoutAddress({
       fullName,
       phone,
       email,
       houseFlatNumber,
-      streetArea,
-      city,
+      street,
+      area,
+      landmark,
+      streetArea: streetAreaCombined,
+      city: ALLOWED_DELIVERY_CITY,
       postalCode,
-      state: stateName,
+      state: ALLOWED_DELIVERY_STATE,
       pickupLocationCoordinates,
+      ipAddress: normalizeIpAddressInput(ipAddress),
     });
     if (!validation.address) {
       const msg = validation.error || 'Please enter a complete delivery address.';
       setError(msg);
       showToast(msg);
+      return;
+    }
+    if (loadingServiceAreas) {
+      const msg = 'Checking Hyderabad delivery availability. Please try again in a moment.';
+      setError(msg);
+      showToast(msg);
+      return;
+    }
+    if (!pinCheck.serviceable) {
+      setError(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
+      showToast(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
       return;
     }
 
@@ -670,7 +704,7 @@ export function CartCheckoutPage() {
                 </h2>
               </div>
               <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                Please enter your complete delivery address manually. Currently delivering across Telangana only.
+                Currently delivering only in selected areas of <strong>{ALLOWED_DELIVERY_CITY}, {ALLOWED_DELIVERY_STATE}</strong>.
               </p>
             </div>
 
@@ -731,33 +765,84 @@ export function CartCheckoutPage() {
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label htmlFor="checkout-street-area" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  5. Street / Area <span className="text-[#8C1D2F]">*</span>
+              <div>
+                <label htmlFor="checkout-street" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  5. Street <span className="text-[#8C1D2F]">*</span>
                 </label>
                 <input
-                  id="checkout-street-area"
+                  id="checkout-street"
                   type="text"
                   required
-                  value={streetArea}
-                  onChange={(e) => setStreetArea(e.target.value)}
-                  placeholder="Street Name, Colony, Locality / Landmark"
+                  value={street}
+                  onChange={(e) => setStreet(e.target.value)}
+                  placeholder="Street / Road Name"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                />
+              </div>
+              <div>
+                <label htmlFor="checkout-area" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  6. Area / Locality <span className="text-[#8C1D2F]">*</span>
+                </label>
+                <input
+                  id="checkout-area"
+                  type="text"
+                  required
+                  value={area}
+                  onChange={(e) => setArea(e.target.value)}
+                  placeholder="Colony / Neighbourhood / Area"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="checkout-landmark" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  Landmark <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
+                </label>
+                <input
+                  id="checkout-landmark"
+                  type="text"
+                  value={landmark}
+                  onChange={(e) => setLandmark(e.target.value)}
+                  placeholder="Near school, temple, metro station, etc."
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
                 />
               </div>
               <div>
                 <label htmlFor="checkout-city" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  6. City <span className="text-[#8C1D2F]">*</span>
+                  City <span className="text-[#8C1D2F]">*</span>
                 </label>
-                <input
-                  id="checkout-city"
-                  type="text"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="e.g. Hyderabad, Warangal"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                />
+                <div className="relative">
+                  <input
+                    id="checkout-city"
+                    type="text"
+                    readOnly
+                    value={ALLOWED_DELIVERY_CITY}
+                    aria-readonly="true"
+                    className="w-full px-3.5 py-2.5 pr-9 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] text-[#141413] dark:text-[#F5F3EE] cursor-not-allowed font-medium"
+                  />
+                  <Lock className="w-3.5 h-3.5 text-[#6B6862] absolute right-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                </div>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+                  Fixed — delivering within Hyderabad only.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="checkout-state" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
+                  State <span className="text-[#8C1D2F]">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    id="checkout-state"
+                    type="text"
+                    readOnly
+                    value={ALLOWED_DELIVERY_STATE}
+                    aria-readonly="true"
+                    className="w-full px-3.5 py-2.5 pr-9 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] text-[#141413] dark:text-[#F5F3EE] cursor-not-allowed font-medium"
+                  />
+                  <Lock className="w-3.5 h-3.5 text-[#6B6862] absolute right-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                </div>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
+                  Fixed — Telangana only.
+                </p>
               </div>
               <div>
                 <label htmlFor="checkout-pincode" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
@@ -771,26 +856,30 @@ export function CartCheckoutPage() {
                   required
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="6-digit PIN Code (e.g. 500001)"
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
+                  placeholder="6-digit Hyderabad PIN Code"
+                  className={`w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-lg border bg-[#FFFFFF] dark:bg-[#16161A] ${
+                    postalCode.length === 6 && !loadingServiceAreas && !pinCheck.serviceable
+                      ? 'border-[#DC2626] dark:border-[#F87171]'
+                      : 'border-[#E8E4DC] dark:border-[#27272C]'
+                  }`}
                 />
-              </div>
-              <div>
-                <label htmlFor="checkout-state" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  State <span className="text-[#8C1D2F]">*</span>
-                </label>
-                <select
-                  id="checkout-state"
-                  required
-                  value={stateName}
-                  onChange={(e) => setStateName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                >
-                  <option value={ALLOWED_DELIVERY_STATE}>{ALLOWED_DELIVERY_STATE}</option>
-                </select>
-                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1">
-                  Delivering across Telangana only.
-                </p>
+                {pinCheck.message ? (
+                  <p
+                    className={`text-[11px] mt-1 font-medium ${
+                      pinCheck.serviceable
+                        ? 'text-[#15803D] dark:text-[#86EFAC]'
+                        : postalCode.length === 6 && !loadingServiceAreas
+                          ? 'text-[#DC2626] dark:text-[#FCA5A5]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
+                    }`}
+                  >
+                    {pinCheck.message}
+                  </p>
+                ) : !loadingServiceAreas && serviceablePinCodes.length === 0 ? (
+                  <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] mt-1">
+                    {UNSUPPORTED_DELIVERY_AREA_MESSAGE}
+                  </p>
+                ) : null}
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
@@ -904,6 +993,21 @@ export function CartCheckoutPage() {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Mandatory IP Address (Reference only — never treated as physical delivery location) */}
+              <div className="sm:col-span-2 space-y-3">
+                <IpAddressInput
+                  id="checkout-ip-address"
+                  label="IP Address"
+                  value={ipAddress}
+                  onChange={setIpAddress}
+                  placeholder="Enter or paste IPv4 / IPv6 address (e.g. 192.168.1.10)"
+                  required
+                  showErrorWhenEmpty={ipAttempted}
+                  onNotify={(msg) => showToast(msg)}
+                />
+                <IpAddressTutorialBox />
               </div>
             </div>
 

@@ -108,13 +108,6 @@ const ENV_REGISTRY: EnvVarDefinition[] = [
     note: 'Admin session expiry window in hours (default: 12 hours, range 1–72).',
   },
   {
-    name: 'VIDEO_UPLOAD_MAX_MB',
-    category: 'Core',
-    requiredInProd: false,
-    isSecret: false,
-    note: 'Maximum video upload size in MB for Admin Video Management (default: 50, range 5–200).',
-  },
-  {
     name: 'BACKUP_INTERVAL_HOURS',
     category: 'Backups',
     requiredInProd: false,

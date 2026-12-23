@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
+import { filterApprovedStitchingDesigns } from '../../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../../lib/format';
 import type {
   CustomDesignRequestRecord,
@@ -203,17 +204,18 @@ export function AdminFashionManagement({
         apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
           token: adminToken,
         }).then((r) => {
-          setTailorDesigns(r.designs);
+          const approved = filterApprovedStitchingDesigns(r.designs || []);
+          setTailorDesigns(approved);
           setTdEditTasks((prev) => {
             const next: Record<number, boolean> = {};
-            r.designs.forEach((d) => {
+            approved.forEach((d) => {
               next[d.id] = prev[d.id] !== undefined ? prev[d.id] : Boolean(d.tasksEnabled);
             });
             return next;
           });
           setTdEditPrices((prev) => {
             const next: Record<number, string> = {};
-            r.designs.forEach((d) => {
+            approved.forEach((d) => {
               next[d.id] =
                 prev[d.id] !== undefined
                   ? prev[d.id]

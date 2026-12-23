@@ -30,8 +30,6 @@ function resolveSafeRedirect(routeStr: string): string {
       raw.startsWith('/') &&
       !raw.startsWith('//') &&
       !raw.startsWith('/admin') &&
-      !raw.startsWith('/staff') &&
-      !raw.startsWith('/driver') &&
       !raw.startsWith('/login') &&
       !raw.startsWith('/register')
     ) {

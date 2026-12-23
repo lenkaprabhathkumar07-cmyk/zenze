@@ -58,8 +58,22 @@ import {
 } from './catalog.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
 import { calculatePromisedDeliveryDeadline } from '../shared/deliveryGuarantee.ts';
-import { validateCheckoutAddress } from '../shared/checkoutValidation.ts';
-import { extractPublicClientIp, normalizePublicIp } from './ipUtils.ts';
+import {
+  ALLOWED_DELIVERY_CITY,
+  ALLOWED_DELIVERY_STATE,
+  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
+  validateCheckoutAddress,
+} from '../shared/checkoutValidation.ts';
+import {
+  registerDeliveryAreaRoutes,
+  validateHyderabadDeliveryArea,
+} from './deliveryAreas.ts';
+import {
+  extractPublicClientIp,
+  normalizePublicIp,
+  validateRequiredUserIpAddress,
+} from './ipUtils.ts';
+import { registerIpTutorialVideoRoutes } from './ipTutorialVideo.ts';
 import {
   buildDeliveryGuaranteeOrderSummary,
   evaluateAndApplyDelayedDeliveryBenefits,
@@ -81,7 +95,6 @@ import {
 } from './mysteryService.ts';
 import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
-import { registerVideoRoutes } from './videoRoutes.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
 import {
   addSalaryAdjustment,
@@ -517,7 +530,7 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 export function registerApiRoutes(app: Express): void {
   const largeJsonParser = express.json({ limit: '20mb' });
   const defaultJsonParser = express.json({ limit: '2mb' });
-  const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/admin\/videos|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
+  const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
   app.use((req, res, next) => {
     if (LARGE_PAYLOAD_PATH_RE.test(req.path)) {
       largeJsonParser(req, res, next);
@@ -2467,6 +2480,12 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const serviceArea = validateHyderabadDeliveryArea({ city, state, postalCode });
+    if (!serviceArea.ok) {
+      res.status(400).json({ error: serviceArea.error });
+      return;
+    }
+
     const existingCount = db
       .prepare(`SELECT COUNT(*) AS cnt FROM addresses WHERE user_id = ?`)
       .get(req.user!.id) as { cnt: number };
@@ -2489,9 +2508,9 @@ export function registerApiRoutes(app: Express): void {
           phone,
           line1,
           String(a.line2 || '').trim(),
-          city,
-          state,
-          postalCode,
+          serviceArea.city,
+          serviceArea.state,
+          serviceArea.postalCode,
           String(a.country || 'India').trim() || 'India',
           Number(a.distanceKm) || 12,
           makeDefault ? 1 : 0
@@ -2530,6 +2549,31 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const updatesAddressFields =
+      a.fullName !== undefined ||
+      a.phone !== undefined ||
+      a.line1 !== undefined ||
+      a.line2 !== undefined ||
+      a.city !== undefined ||
+      a.state !== undefined ||
+      a.postalCode !== undefined ||
+      a.country !== undefined;
+
+    let finalCity = city;
+    let finalState = state;
+    let finalPostalCode = postalCode;
+
+    if (updatesAddressFields) {
+      const serviceArea = validateHyderabadDeliveryArea({ city, state, postalCode });
+      if (!serviceArea.ok) {
+        res.status(400).json({ error: serviceArea.error });
+        return;
+      }
+      finalCity = serviceArea.city;
+      finalState = serviceArea.state;
+      finalPostalCode = serviceArea.postalCode;
+    }
+
     const makeDefault = a.isDefault !== undefined ? Boolean(a.isDefault) : Boolean(existing.is_default);
 
     db.exec('BEGIN');
@@ -2547,9 +2591,9 @@ export function registerApiRoutes(app: Express): void {
         phone,
         line1,
         String(a.line2 ?? existing.line2 ?? '').trim(),
-        city,
-        state,
-        postalCode,
+        finalCity,
+        finalState,
+        finalPostalCode,
         String(a.country ?? existing.country ?? 'India').trim() || 'India',
         a.distanceKm !== undefined ? Number(a.distanceKm) || 12 : Number(existing.distance_km) || 12,
         makeDefault ? 1 : 0,
@@ -2853,6 +2897,9 @@ export function registerApiRoutes(app: Express): void {
           phone?: string;
           email?: string;
           houseFlatNumber?: string;
+          street?: string;
+          area?: string;
+          landmark?: string;
           streetArea?: string;
           line1?: string;
           line2?: string;
@@ -2860,6 +2907,7 @@ export function registerApiRoutes(app: Express): void {
           state?: string;
           postalCode?: string;
           pickupLocationCoordinates?: string;
+          ipAddress?: string;
           country?: string;
           distanceKm?: number;
         };
@@ -2912,6 +2960,23 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       const validatedAddress = addressValidation.address;
+      const serviceAreaCheck = validateHyderabadDeliveryArea({
+        city: validatedAddress.city,
+        state: validatedAddress.state,
+        postalCode: validatedAddress.postalCode,
+      });
+      if (!serviceAreaCheck.ok) {
+        res.status(400).json({ error: serviceAreaCheck.error });
+        return;
+      }
+      const enteredIpValidation = validateRequiredUserIpAddress(
+        validatedAddress.ipAddress ?? body.address?.ipAddress
+      );
+      if (enteredIpValidation.error || !enteredIpValidation.value) {
+        res.status(400).json({ error: enteredIpValidation.error || 'IP Address is required.' });
+        return;
+      }
+      const deliveryIpAddress = enteredIpValidation.value;
       const detectedPublicIp = extractPublicClientIp(req) || '';
 
       if (
@@ -3219,7 +3284,7 @@ export function registerApiRoutes(app: Express): void {
           .prepare(
             `INSERT INTO orders (
               order_number, user_id, customer_name, customer_email, customer_phone,
-              delivery_address_json, customer_ip_address, pickup_location_coordinates,
+              delivery_address_json, customer_ip_address, delivery_ip_address, pickup_location_coordinates,
               product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
@@ -3227,7 +3292,7 @@ export function registerApiRoutes(app: Express): void {
               order_pricing_type, task_session_key,
               order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
               idempotency_key, stock_reserved, stock_restored
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
           )
           .run(
             orderNumber,
@@ -3237,6 +3302,7 @@ export function registerApiRoutes(app: Express): void {
             validatedAddress.phone,
             JSON.stringify(validatedAddress),
             detectedPublicIp,
+            deliveryIpAddress,
             validatedAddress.pickupLocationCoordinates,
             summaryType,
             subtotal,
@@ -3493,6 +3559,20 @@ export function registerApiRoutes(app: Express): void {
       const rawPhone = String(b.phone ?? '').trim();
       const email = String(b.email ?? '').trim().toLowerCase();
       const fullDeliveryAddress = String(b.fullDeliveryAddress ?? b.address ?? '').trim();
+      const houseFlatNumber = String(b.houseFlatNumber ?? b.line1 ?? '').trim();
+      const street = String(b.street ?? '').trim();
+      const area = String(b.area ?? '').trim();
+      const landmark = String(b.landmark ?? '').trim();
+      const cityRaw = String(b.city ?? '').trim();
+      const stateRaw = String(b.state ?? '').trim();
+      const postalCodeRaw = String(b.postalCode ?? b.pincode ?? '').trim();
+
+      const enteredIpValidation = validateRequiredUserIpAddress(b.ipAddress ?? b.deliveryIpAddress);
+      if (enteredIpValidation.error || !enteredIpValidation.value) {
+        res.status(400).json({ error: enteredIpValidation.error || 'IP Address is required.' });
+        return;
+      }
+      const deliveryIpAddress = enteredIpValidation.value;
 
       if (!Number.isInteger(productId) || productId <= 0) {
         res.status(400).json({ error: 'Valid dress selection is required.' });
@@ -3511,8 +3591,44 @@ export function registerApiRoutes(app: Express): void {
         res.status(400).json({ error: 'Please enter a valid email address.' });
         return;
       }
-      if (fullDeliveryAddress.length < 6 || fullDeliveryAddress.length > 500) {
-        res.status(400).json({ error: 'Please enter your Full Delivery Address.' });
+      if (cityRaw && stateRaw) {
+        const areaCheckDirect = validateHyderabadDeliveryArea({
+          city: cityRaw,
+          state: stateRaw,
+          postalCode: postalCodeRaw,
+        });
+        if (!areaCheckDirect.ok) {
+          res.status(400).json({ error: areaCheckDirect.error });
+          return;
+        }
+      } else {
+        // Require explicit Hyderabad, Telangana & serviceable PIN code for all new direct orders
+        res.status(400).json({ error: UNSUPPORTED_DELIVERY_AREA_MESSAGE });
+        return;
+      }
+      const streetAreaCombined = [street, area, landmark ? `Landmark: ${landmark}` : '']
+        .filter(Boolean)
+        .join(', ');
+      const effectiveHouseFlat = houseFlatNumber || fullDeliveryAddress;
+      const effectiveFullAddress =
+        fullDeliveryAddress ||
+        [effectiveHouseFlat, streetAreaCombined, `${ALLOWED_DELIVERY_CITY}, ${ALLOWED_DELIVERY_STATE} - ${postalCodeRaw}`]
+          .filter(Boolean)
+          .join(', ');
+      if (!effectiveHouseFlat || effectiveFullAddress.length < 6 || effectiveFullAddress.length > 500) {
+        res.status(400).json({ error: 'Please enter your complete Hyderabad delivery address.' });
+        return;
+      }
+      if (street && street.length > 160) {
+        res.status(400).json({ error: 'Street name is too long.' });
+        return;
+      }
+      if (area && area.length > 160) {
+        res.status(400).json({ error: 'Area name is too long.' });
+        return;
+      }
+      if (landmark && landmark.length > 160) {
+        res.status(400).json({ error: 'Landmark is too long.' });
         return;
       }
       if (!sizeCode) {
@@ -3613,15 +3729,19 @@ export function registerApiRoutes(app: Express): void {
         fullName,
         phone: rawPhone,
         email,
-        fullDeliveryAddress,
-        houseFlatNumber: fullDeliveryAddress,
-        line1: fullDeliveryAddress,
-        streetArea: '',
-        line2: '',
-        city: '',
-        state: '',
-        postalCode: '',
+        fullDeliveryAddress: effectiveFullAddress,
+        houseFlatNumber: effectiveHouseFlat,
+        ...(street ? { street } : {}),
+        ...(area ? { area } : {}),
+        ...(landmark ? { landmark } : {}),
+        line1: effectiveHouseFlat,
+        streetArea: streetAreaCombined,
+        line2: streetAreaCombined,
+        city: ALLOWED_DELIVERY_CITY,
+        state: ALLOWED_DELIVERY_STATE,
+        postalCode: postalCodeRaw,
         pickupLocationCoordinates: '',
+        ...(deliveryIpAddress ? { ipAddress: deliveryIpAddress } : {}),
         country: 'India',
       };
 
@@ -3651,7 +3771,7 @@ export function registerApiRoutes(app: Express): void {
           .prepare(
             `INSERT INTO orders (
               order_number, user_id, customer_name, customer_email, customer_phone,
-              delivery_address_json, customer_ip_address, pickup_location_coordinates,
+              delivery_address_json, customer_ip_address, delivery_ip_address, pickup_location_coordinates,
               product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
@@ -3659,7 +3779,7 @@ export function registerApiRoutes(app: Express): void {
               order_pricing_type, task_session_key,
               order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
               idempotency_key, stock_reserved, stock_restored
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?, ?, 1, 0)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?, ?, 1, 0)`
           )
           .run(
             orderNumber,
@@ -3669,6 +3789,7 @@ export function registerApiRoutes(app: Express): void {
             rawPhone,
             JSON.stringify(deliveryAddressPayload),
             detectedPublicIp,
+            deliveryIpAddress,
             subtotal,
             JSON.stringify([breakdown]),
             discountTotal,
@@ -3853,6 +3974,7 @@ export function registerApiRoutes(app: Express): void {
         ...o,
         paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(o.delivery_address_json),
+        deliveryIpAddress: String(o.delivery_ip_address || ''),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
         items,
         measurements,
@@ -3928,6 +4050,7 @@ export function registerApiRoutes(app: Express): void {
         ...order,
         paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryIpAddress: String(order.delivery_ip_address || ''),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
         items,
         measurements,
@@ -4003,6 +4126,7 @@ export function registerApiRoutes(app: Express): void {
         ...order,
         paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
         deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryIpAddress: String(order.delivery_ip_address || ''),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
         items,
         measurements,
@@ -6398,6 +6522,7 @@ export function registerApiRoutes(app: Express): void {
             o.pickup_location_coordinates || parsedAddr.pickupLocationCoordinates || ''
           ),
           customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+          deliveryIpAddress: String(o.delivery_ip_address || parsedAddr.ipAddress || ''),
           deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
           items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
           measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
@@ -12771,6 +12896,20 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
 
+      const stitchServiceArea = validateHyderabadDeliveryArea({
+        city: deliveryAddress.city,
+        state: deliveryAddress.state,
+        postalCode: deliveryAddress.postalCode,
+      });
+      if (!stitchServiceArea.ok) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: stitchServiceArea.error });
+        return;
+      }
+      deliveryAddress.city = stitchServiceArea.city;
+      deliveryAddress.state = stitchServiceArea.state;
+      deliveryAddress.postalCode = stitchServiceArea.postalCode;
+
       const designTitle = String(reqRow.design_title_snapshot || reqRow.design_title || 'Custom Tailor Design');
       const tailorStaffId = reqRow.tailor_staff_id
         ? Number(reqRow.tailor_staff_id)
@@ -13521,8 +13660,9 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true, advertisements: listAllAdminAds() });
   });
 
+  registerDeliveryAreaRoutes(app);
+  registerIpTutorialVideoRoutes(app);
   registerPreRequestRoutes(app);
-  registerVideoRoutes(app);
   registerSystemAdminRoutes(app);
   registerSmartAdminAndTaskRoutes(app);
 }

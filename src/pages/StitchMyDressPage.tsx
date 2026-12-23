@@ -25,6 +25,7 @@ import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
+import { filterApprovedStitchingDesigns } from '../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../lib/format';
 import type {
   CustomDesignRequestRecord,
@@ -233,7 +234,7 @@ export function StitchMyDressPage() {
     try {
       const res = await apiRequest<{ designs: TailorDesignRecord[] }>('/api/tailor-designs');
       if (Array.isArray(res.designs)) {
-        setMarketplaceDesigns(res.designs);
+        setMarketplaceDesigns(filterApprovedStitchingDesigns(res.designs));
       }
     } catch {
       // Fallback to context storefront tailorDesigns if needed

@@ -24,6 +24,7 @@ import {
 } from './DesignDetailsEditor';
 import { SmartImage } from '../SmartImage';
 import { apiRequest } from '../../lib/api';
+import { filterApprovedStitchingDesigns } from '../../shared/approvedCatalogue';
 import { formatINR } from '../../lib/format';
 import type { TailorDesignApprovalStatus, TailorDesignRecord } from '../../shared/types';
 
@@ -95,7 +96,7 @@ export function AdminStitchingDesignsManager({
       const res = await apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
         token,
       });
-      const loaded = Array.isArray(res.designs) ? res.designs : [];
+      const loaded = filterApprovedStitchingDesigns(Array.isArray(res.designs) ? res.designs : []);
       setDesigns(loaded);
       setReviewNotes((prev) => {
         const next: Record<number, string> = {};

@@ -11,7 +11,6 @@ import { CartCheckoutPage } from './pages/CartCheckoutPage';
 import { ContactPage } from './pages/ContactPage';
 import { CustomerAccountOrdersPage } from './pages/CustomerAccountOrdersPage';
 import { CustomerPortalPage } from './pages/CustomerPortalPage';
-import { DriverPickupDashboard } from './pages/DriverPickupDashboard';
 import { GamesTasksPage } from './pages/GamesTasksPage';
 import { GirlsCategoryPage } from './pages/GirlsCategoryPage';
 import { IntroLandingPage } from './pages/IntroLandingPage';
@@ -20,12 +19,10 @@ import { MensFashionPage } from './pages/MensFashionPage';
 import { PreRequestDressesPage } from './pages/PreRequestDressesPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ShopPage } from './pages/ShopPage';
-import { StaffPortal } from './pages/StaffPortal';
 import { StitchMyDressPage } from './pages/StitchMyDressPage';
 import { StyleSelectionPage } from './pages/StyleSelectionPage';
 import { WomensFashionLandingPage } from './pages/WomensFashionLandingPage';
 import { WomensInstantPage } from './pages/WomensInstantPage';
-import { ZenzeVideosPage } from './pages/ZenzeVideosPage';
 
 function ToastBanner({ toast }: { toast: string | null }) {
   if (!toast) return null;
@@ -47,8 +44,6 @@ function sanitizePostLoginTarget(searchQuery: string): string {
       raw.startsWith('/') &&
       !raw.startsWith('//') &&
       !raw.startsWith('/admin') &&
-      !raw.startsWith('/staff') &&
-      !raw.startsWith('/driver') &&
       !raw.startsWith('/login') &&
       !raw.startsWith('/register')
     ) {
@@ -163,10 +158,6 @@ function RouterView() {
   const isPortalOrUtility =
     path === '/admin' ||
     path.startsWith('/admin/') ||
-    path === '/staff' ||
-    path.startsWith('/staff/') ||
-    path === '/driver' ||
-    path.startsWith('/driver/') ||
     path.startsWith('/measurements/');
 
   const isCustomerAuthenticated = Boolean(customerUser && customerToken);
@@ -188,26 +179,6 @@ function RouterView() {
     return (
       <>
         <AdminPanel />
-        <ToastBanner toast={toast} />
-      </>
-    );
-  }
-
-  // Separate Employee / Tailor Portal (/staff) — never modified or intercepted by customer flow
-  if (path === '/staff' || path.startsWith('/staff/')) {
-    return (
-      <>
-        <StaffPortal />
-        <ToastBanner toast={toast} />
-      </>
-    );
-  }
-
-  // Separate Delivery Person Portal (/driver) — never modified or intercepted by customer flow
-  if (path === '/driver' || path.startsWith('/driver/')) {
-    return (
-      <>
-        <DriverPickupDashboard />
         <ToastBanner toast={toast} />
       </>
     );
@@ -278,8 +249,6 @@ function RouterView() {
     content = <AboutPage />;
   } else if (path === '/contact' || path === '/support') {
     content = <ContactPage />;
-  } else if (path === '/videos') {
-    content = <ZenzeVideosPage />;
   } else if (path === '/shop') {
     content = <ShopPage mode="shop" />;
   } else if (path === '/explore' || path === '/categories') {

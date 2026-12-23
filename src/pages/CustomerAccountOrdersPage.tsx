@@ -46,6 +46,12 @@ import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
+import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
+import {
+  ALLOWED_DELIVERY_CITY,
+  ALLOWED_DELIVERY_STATE,
+  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
+} from '../shared/checkoutValidation';
 import {
   DELIVERY_DELAYED_CUSTOMER_MESSAGE,
   DELIVERY_GUARANTEE_TITLE,
@@ -105,11 +111,14 @@ interface CustomerOrder {
   delivery_charge?: number;
   original_delivery_charge?: number;
   deliveryGuarantee?: DeliveryGuaranteeSummary | null;
+  deliveryIpAddress?: string;
+  delivery_ip_address?: string;
   deliveryAddress?: (Partial<Address> & {
     fullDeliveryAddress?: string;
     houseFlatNumber?: string;
     streetArea?: string;
     landmark?: string;
+    ipAddress?: string;
   }) | null;
   statusHistory?: OrderStatusHistoryItem[];
   items: CustomerOrderItem[];
@@ -325,6 +334,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [orderDetailLoading, setOrderDetailLoading] = useState(false);
   const [orderDetailError, setOrderDetailError] = useState<string | null>(null);
   const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
+  const [copiedOrderIp, setCopiedOrderIp] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
@@ -359,9 +369,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [addrPhone, setAddrPhone] = useState('');
   const [addrLine1, setAddrLine1] = useState('');
   const [addrLine2, setAddrLine2] = useState('');
-  const [addrCity, setAddrCity] = useState('');
-  const [addrState, setAddrState] = useState('');
   const [addrPostalCode, setAddrPostalCode] = useState('');
+  const { checkPinCode: checkAccountPinCode, loading: loadingServiceAreas } =
+    useServiceablePinCodes();
+  const accountPinCheck = checkAccountPinCode(addrPostalCode);
   const [addrIsDefault, setAddrIsDefault] = useState(false);
   const [savingAddress, setSavingAddress] = useState(false);
 
@@ -539,8 +550,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrPhone(customerUser?.phone || '');
     setAddrLine1('');
     setAddrLine2('');
-    setAddrCity('');
-    setAddrState('');
     setAddrPostalCode('');
     setAddrIsDefault((overview?.addresses.length || 0) === 0);
     setShowAddressForm(true);
@@ -553,8 +562,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrPhone(addr.phone);
     setAddrLine1(addr.line1);
     setAddrLine2(addr.line2 || '');
-    setAddrCity(addr.city);
-    setAddrState(addr.state);
     setAddrPostalCode(addr.postalCode);
     setAddrIsDefault(addr.isDefault);
     setShowAddressForm(true);
@@ -563,6 +570,14 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
+    if (loadingServiceAreas) {
+      showToast('Checking Hyderabad delivery availability. Please try again in a moment.');
+      return;
+    }
+    if (!accountPinCheck.serviceable) {
+      showToast(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
+      return;
+    }
     setSavingAddress(true);
     try {
       const payload = {
@@ -571,9 +586,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         phone: addrPhone,
         line1: addrLine1,
         line2: addrLine2,
-        city: addrCity,
-        state: addrState,
-        postalCode: addrPostalCode,
+        city: ALLOWED_DELIVERY_CITY,
+        state: ALLOWED_DELIVERY_STATE,
+        postalCode: addrPostalCode.trim(),
         isDefault: addrIsDefault,
       };
       if (editingAddressId) {
@@ -681,6 +696,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       setOrderDetailError(err instanceof Error ? err.message : 'Unable to load latest order details.');
     } finally {
       setOrderDetailLoading(false);
+    }
+  };
+
+  const handleCopyOrderIp = async (ipValue: string) => {
+    try {
+      await navigator.clipboard.writeText(ipValue);
+      setCopiedOrderIp(true);
+      window.setTimeout(() => setCopiedOrderIp(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted iframes.
     }
   };
 
@@ -1184,56 +1209,84 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                           </div>
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[#57544F] mb-1">House / Street / Flat</label>
+                          <label className="block text-[11px] text-[#57544F] mb-1">House / Flat Number</label>
                           <input
                             type="text"
                             required
                             value={addrLine1}
                             onChange={(e) => setAddrLine1(e.target.value)}
+                            placeholder="House / Flat No., Building Name"
                             className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[#57544F] mb-1">Landmark / Area (Optional)</label>
+                          <label className="block text-[11px] text-[#57544F] mb-1">Street, Area &amp; Landmark</label>
                           <input
                             type="text"
                             value={addrLine2}
                             onChange={(e) => setAddrLine2(e.target.value)}
+                            placeholder="Street, Colony / Area, Landmark (optional)"
                             className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
                           />
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
                             <label className="block text-[11px] text-[#57544F] mb-1">City</label>
-                            <input
-                              type="text"
-                              required
-                              value={addrCity}
-                              onChange={(e) => setAddrCity(e.target.value)}
-                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
-                            />
+                            <div className="relative">
+                              <input
+                                type="text"
+                                readOnly
+                                aria-readonly="true"
+                                value={ALLOWED_DELIVERY_CITY}
+                                className="w-full px-3 py-2 pr-8 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] font-medium cursor-not-allowed"
+                              />
+                              <Lock className="w-3.5 h-3.5 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                            </div>
                           </div>
                           <div>
                             <label className="block text-[11px] text-[#57544F] mb-1">State</label>
-                            <input
-                              type="text"
-                              required
-                              value={addrState}
-                              onChange={(e) => setAddrState(e.target.value)}
-                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
-                            />
+                            <div className="relative">
+                              <input
+                                type="text"
+                                readOnly
+                                aria-readonly="true"
+                                value={ALLOWED_DELIVERY_STATE}
+                                className="w-full px-3 py-2 pr-8 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] font-medium cursor-not-allowed"
+                              />
+                              <Lock className="w-3.5 h-3.5 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                            </div>
                           </div>
                           <div>
                             <label className="block text-[11px] text-[#57544F] mb-1">PIN Code</label>
                             <input
                               type="text"
+                              inputMode="numeric"
+                              maxLength={6}
                               required
                               value={addrPostalCode}
-                              onChange={(e) => setAddrPostalCode(e.target.value)}
-                              className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                              onChange={(e) => setAddrPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="6-digit PIN"
+                              className={`w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border bg-white dark:bg-[#16161A] ${
+                                addrPostalCode.length === 6 && !loadingServiceAreas && !accountPinCheck.serviceable
+                                  ? 'border-[#DC2626] dark:border-[#F87171]'
+                                  : 'border-[#E8E4DC] dark:border-[#27272C]'
+                              }`}
                             />
                           </div>
                         </div>
+                        {accountPinCheck.message && (
+                          <p
+                            className={`text-[11px] font-medium ${
+                              accountPinCheck.serviceable
+                                ? 'text-[#15803D] dark:text-[#86EFAC]'
+                                : addrPostalCode.length === 6 && !loadingServiceAreas
+                                  ? 'text-[#DC2626] dark:text-[#FCA5A5]'
+                                  : 'text-[#6B6862] dark:text-[#A39F97]'
+                            }`}
+                          >
+                            {accountPinCheck.message}
+                          </p>
+                        )}
                         <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                           <input
                             type="checkbox"
@@ -2938,6 +2991,49 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                   </div>
                 </div>
               )}
+
+              {/* Customer-provided IP Address (Owner-only reference, never used as physical delivery location) */}
+              {(() => {
+                const savedOrderIp = String(
+                  activeOrder.deliveryIpAddress ||
+                    activeOrder.delivery_ip_address ||
+                    addr?.ipAddress ||
+                    ''
+                ).trim();
+                if (!savedOrderIp) return null;
+                return (
+                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        IP Address
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyOrderIp(savedOrderIp)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px] font-medium hover:border-[#8C1D2F] cursor-pointer"
+                      >
+                        {copiedOrderIp ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#16A34A]" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE] break-all">
+                      {savedOrderIp}
+                    </p>
+                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                      Stored as optional order reference only — not used as your physical delivery location.
+                    </p>
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end pt-1">
                 <button

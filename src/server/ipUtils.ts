@@ -1,5 +1,11 @@
 import net from 'node:net';
 import type { Request } from 'express';
+import {
+  INVALID_IP_ADDRESS_ERROR,
+  normalizeIpAddressInput,
+  REQUIRED_IP_ADDRESS_EMPTY_ERROR,
+  REQUIRED_IP_ADDRESS_INVALID_ERROR,
+} from '../shared/ipAddress.ts';
 
 function stripIpFormatting(raw: string): string {
   let candidate = raw.trim();
@@ -146,4 +152,51 @@ export function extractPublicClientIp(req: Request): string | null {
   }
 
   return null;
+}
+
+/**
+ * Validates an optional customer- or admin-entered IP address (IPv4 or IPv6).
+ * Uses Node's authoritative net.isIP parser and allows any valid IPv4/IPv6 literal.
+ * Empty/whitespace-only input is accepted because the field is optional.
+ */
+export function validateOptionalUserIpAddress(raw: unknown): {
+  value: string;
+  version?: 4 | 6;
+  error?: string;
+} {
+  const cleaned = normalizeIpAddressInput(raw);
+  if (!cleaned) {
+    return { value: '' };
+  }
+  if (cleaned.length > 64 || cleaned.includes('%')) {
+    return { value: '', error: INVALID_IP_ADDRESS_ERROR };
+  }
+  const version = net.isIP(cleaned);
+  if (version !== 4 && version !== 6) {
+    return { value: '', error: INVALID_IP_ADDRESS_ERROR };
+  }
+  return { value: cleaned, version };
+}
+
+/**
+ * Validates a mandatory customer-entered IP address (IPv4 or IPv6).
+ * Uses Node's authoritative net.isIP parser and rejects empty/blank values and zone IDs.
+ */
+export function validateRequiredUserIpAddress(raw: unknown): {
+  value: string;
+  version?: 4 | 6;
+  error?: string;
+} {
+  const cleaned = normalizeIpAddressInput(raw);
+  if (!cleaned) {
+    return { value: '', error: REQUIRED_IP_ADDRESS_EMPTY_ERROR };
+  }
+  if (cleaned.length > 64 || cleaned.includes('%')) {
+    return { value: '', error: REQUIRED_IP_ADDRESS_INVALID_ERROR };
+  }
+  const version = net.isIP(cleaned);
+  if (version !== 4 && version !== 6) {
+    return { value: '', error: REQUIRED_IP_ADDRESS_INVALID_ERROR };
+  }
+  return { value: cleaned, version };
 }

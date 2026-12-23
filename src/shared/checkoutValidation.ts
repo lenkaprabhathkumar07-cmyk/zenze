@@ -1,15 +1,29 @@
+import { validateRequiredIpAddress } from './ipAddress.ts';
+
 export const ALLOWED_DELIVERY_STATE = 'Telangana' as const;
+export const ALLOWED_DELIVERY_CITY = 'Hyderabad' as const;
+export const UNSUPPORTED_DELIVERY_AREA_MESSAGE =
+  'Sorry! ZENZE currently delivers only in selected Hyderabad areas.' as const;
+
+export interface ServiceablePinCodeOption {
+  pincode: string;
+  areaName: string;
+}
 
 export interface CheckoutAddressInput {
   fullName: string;
   phone: string;
   email: string;
   houseFlatNumber: string;
-  streetArea: string;
+  street?: string;
+  area?: string;
+  landmark?: string;
+  streetArea?: string;
   city: string;
   postalCode: string;
   state: string;
   pickupLocationCoordinates: string;
+  ipAddress?: string;
 }
 
 export interface ValidatedCheckoutAddress {
@@ -17,14 +31,18 @@ export interface ValidatedCheckoutAddress {
   phone: string;
   email: string;
   houseFlatNumber: string;
+  street?: string;
+  area?: string;
+  landmark?: string;
   streetArea: string;
   line1: string;
   line2: string;
-  city: string;
+  city: typeof ALLOWED_DELIVERY_CITY;
   state: typeof ALLOWED_DELIVERY_STATE;
   postalCode: string;
   country: 'India';
   pickupLocationCoordinates: string;
+  ipAddress?: string;
 }
 
 const IPV4_REGEX = /^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/;
@@ -47,7 +65,6 @@ function isIpLikeString(value: string): boolean {
 }
 
 function parseDecimalCoordinates(raw: string): { lat: number; lng: number } | null {
-  // Supports "17.3850, 78.4867" or "17.3850° N, 78.4867° E"
   const decimalMatch = raw.match(
     /^\s*([+-]?\d{1,2}(?:\.\d+)?)\s*(?:°\s*([NSns]))?\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*(?:°\s*([EWew]))?\s*$/
   );
@@ -58,7 +75,6 @@ function parseDecimalCoordinates(raw: string): { lat: number; lng: number } | nu
     const ew = decimalMatch[4]?.toUpperCase();
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    // Require decimal precision on plain lat,lng numbers so random integer pairs like "10, 20" aren't accepted
     const hasDecimal = decimalMatch[1].includes('.') || decimalMatch[3].includes('.');
     if (!hasDecimal && !ns && !ew) return null;
 
@@ -72,7 +88,6 @@ function parseDecimalCoordinates(raw: string): { lat: number; lng: number } | nu
     return { lat, lng };
   }
 
-  // Supports DMS format copied from Google Maps, e.g. 17°23'06.2"N 78°29'12.0"E
   const dmsMatch = raw.match(
     /^\s*(\d{1,2})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]\s*([NSns])\s*,?\s*(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]\s*([EWew])\s*$/
   );
@@ -123,10 +138,7 @@ function isSupportedGoogleMapsUrl(raw: string): boolean {
   if (host === 'g.co') {
     return path.startsWith('/maps') || path.startsWith('/kgs');
   }
-  if (
-    host === 'maps.google.com' ||
-    host === 'maps.google.co.in'
-  ) {
+  if (host === 'maps.google.com' || host === 'maps.google.co.in') {
     return true;
   }
   if (
@@ -211,6 +223,15 @@ export function normalizeIndianPinCode(raw: unknown): string | null {
   return cleaned;
 }
 
+export function isAllowedHyderabadLocation(cityRaw: unknown, stateRaw: unknown): boolean {
+  const city = String(cityRaw ?? '').trim().toLowerCase();
+  const state = String(stateRaw ?? '').trim().toLowerCase();
+  return (
+    city === ALLOWED_DELIVERY_CITY.toLowerCase() &&
+    state === ALLOWED_DELIVERY_STATE.toLowerCase()
+  );
+}
+
 export function isValidEmailAddress(raw: unknown): boolean {
   const email = String(raw ?? '').trim();
   if (!email || email.length > 160) return false;
@@ -244,24 +265,38 @@ export function validateCheckoutAddress(
     return { error: 'Please enter your House / Flat Number.' };
   }
 
-  const streetArea = String(raw.streetArea ?? raw.line2 ?? '').trim();
-  if (streetArea.length < 2 || streetArea.length > 200) {
-    return { error: 'Please enter your Street / Area.' };
+  const street = String(raw.street ?? '').trim();
+  const area = String(raw.area ?? '').trim();
+  const landmark = String(raw.landmark ?? '').trim();
+  const combinedStreetArea = String(
+    raw.streetArea ??
+      ([street, area, landmark ? `Landmark: ${landmark}` : ''].filter(Boolean).join(', ') ||
+        raw.line2 ||
+        '')
+  ).trim();
+
+  if (street.length > 160) {
+    return { error: 'Street name is too long (maximum 160 characters).' };
+  }
+  if (area.length > 160) {
+    return { error: 'Area name is too long (maximum 160 characters).' };
+  }
+  if (landmark.length > 160) {
+    return { error: 'Landmark is too long (maximum 160 characters).' };
+  }
+  if (combinedStreetArea.length < 2 || combinedStreetArea.length > 260) {
+    return { error: 'Please enter your Street and Area.' };
   }
 
+  const state = String(raw.state ?? '').trim();
   const city = String(raw.city ?? '').trim();
-  if (city.length < 2 || city.length > 100) {
-    return { error: 'Please enter your City.' };
+  if (!isAllowedHyderabadLocation(city, state)) {
+    return { error: UNSUPPORTED_DELIVERY_AREA_MESSAGE };
   }
 
   const postalCode = normalizeIndianPinCode(raw.postalCode);
   if (!postalCode) {
-    return { error: 'Please enter a valid 6-digit Indian PIN code.' };
-  }
-
-  const state = String(raw.state ?? '').trim();
-  if (state !== ALLOWED_DELIVERY_STATE) {
-    return { error: 'Delivery is currently available only in Telangana. Please select Telangana.' };
+    return { error: 'Please enter a valid 6-digit Hyderabad PIN code.' };
   }
 
   const pickupValidation = validatePickupLocationCoordinates(raw.pickupLocationCoordinates);
@@ -273,20 +308,29 @@ export function validateCheckoutAddress(
     };
   }
 
+  const ipValidation = validateRequiredIpAddress(raw.ipAddress);
+  if (ipValidation.error || !ipValidation.value) {
+    return { error: ipValidation.error || 'IP Address is required.' };
+  }
+
   return {
     address: {
       fullName,
       phone: normalizedPhone,
       email,
       houseFlatNumber,
-      streetArea,
+      ...(street ? { street } : {}),
+      ...(area ? { area } : {}),
+      ...(landmark ? { landmark } : {}),
+      streetArea: combinedStreetArea,
       line1: houseFlatNumber,
-      line2: streetArea,
-      city,
+      line2: combinedStreetArea,
+      city: ALLOWED_DELIVERY_CITY,
       state: ALLOWED_DELIVERY_STATE,
       postalCode,
       country: 'India',
       pickupLocationCoordinates: pickupValidation.value,
+      ...(ipValidation.value ? { ipAddress: ipValidation.value } : {}),
     },
   };
 }

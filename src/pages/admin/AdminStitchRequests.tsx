@@ -30,6 +30,7 @@ import {
 } from '../../components/admin/DesignDetailsEditor';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
+import { filterApprovedStitchingDesigns } from '../../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../../lib/format';
 import type {
   StitchRequestDeliveryAddress,
@@ -206,7 +207,9 @@ export function AdminStitchRequests({
         }),
       ]);
       const loadedRequests = Array.isArray(reqRes.requests) ? reqRes.requests : [];
-      const loadedDesigns = Array.isArray(desRes.designs) ? desRes.designs : [];
+      const loadedDesigns = filterApprovedStitchingDesigns(
+        Array.isArray(desRes.designs) ? desRes.designs : []
+      );
       setRequests(loadedRequests);
       setDesigns(loadedDesigns);
       setDrafts((prev) => {

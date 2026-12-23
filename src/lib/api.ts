@@ -1,3 +1,5 @@
+import { getApiBaseUrl } from '../config/supabaseConfig';
+
 export interface ApiRequestError extends Error {
   status?: number;
 }
@@ -8,10 +10,12 @@ export async function apiRequest<T>(
     method?: string;
     body?: unknown;
     token?: string | null;
+    headers?: Record<string, string>;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'fetch',
+    ...(options.headers || {}),
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -30,7 +34,8 @@ export async function apiRequest<T>(
     // ignore storage access issues
   }
 
-  const res = await fetch(path, {
+  const baseUrl = path.startsWith('http') ? '' : getApiBaseUrl();
+  const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || 'GET',
     credentials: 'same-origin',
     headers,

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
+import { isApprovedInventoryItem } from '../../shared/approvedCatalogue';
 
 interface InventoryItem {
   inventoryId: number;
@@ -136,7 +137,18 @@ export function AdminInventoryPanel({
         `/api/admin/inventory${qs.toString() ? `?${qs.toString()}` : ''}`,
         { token }
       );
-      setData(res);
+      const filteredItems = (res.items || []).filter(isApprovedInventoryItem);
+      setData({
+        ...res,
+        items: filteredItems,
+        summary: {
+          ...res.summary,
+          totalSkus: filteredItems.length,
+          totalUnits: filteredItems.reduce((sum, item) => sum + (item.stockQty || 0), 0),
+          lowStockCount: filteredItems.filter((item) => item.status === 'low_stock').length,
+          outOfStockCount: filteredItems.filter((item) => item.status === 'out_of_stock').length,
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load inventory.');
     } finally {

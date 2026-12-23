@@ -3082,6 +3082,27 @@ function runSchemaMigrations(): void {
   if (!orderColSet29.has('pickup_location_coordinates')) {
     db.exec(`ALTER TABLE orders ADD COLUMN pickup_location_coordinates TEXT NOT NULL DEFAULT '';`);
   }
+  if (!orderColSet29.has('delivery_ip_address')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_ip_address TEXT NOT NULL DEFAULT '';`);
+  }
+
+  // 29b. Admin-configurable Hyderabad serviceable PIN codes (empty by default — no unverified PINs hardcoded)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS serviceable_pincodes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pincode TEXT NOT NULL UNIQUE,
+      area_name TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT 'Hyderabad',
+      state TEXT NOT NULL DEFAULT 'Telangana',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      notes TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_serviceable_pincodes_enabled
+      ON serviceable_pincodes(is_enabled, pincode);
+  `);
 
   // 30. 4-Day Delivery Guarantee columns on products & orders + delivery_delayed email event
   const prodCols30 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
@@ -4397,28 +4418,6 @@ function seedInitialData(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_landing_ads_active_order ON landing_advertisements(is_active, display_order, id);
-
-    CREATE TABLE IF NOT EXISTS zenze_videos (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      category TEXT NOT NULL,
-      stored_video_filename TEXT NOT NULL DEFAULT '',
-      original_video_filename TEXT NOT NULL DEFAULT '',
-      video_mime_type TEXT NOT NULL DEFAULT '',
-      video_size_bytes INTEGER NOT NULL DEFAULT 0,
-      stored_thumbnail_filename TEXT NOT NULL DEFAULT '',
-      thumbnail_mime_type TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL CHECK (status IN ('draft', 'published')) DEFAULT 'draft',
-      is_enabled INTEGER NOT NULL DEFAULT 1,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      uploaded_by TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_zenze_videos_public
-      ON zenze_videos(status, is_enabled, category, sort_order, created_at DESC);
   `);
 
   const upsertMysteryGame = db.prepare(`

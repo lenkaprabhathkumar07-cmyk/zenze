@@ -14,8 +14,7 @@ const EXPLORE_COLLECTIONS: readonly FooterNavItem[] = [
   { index: '02', label: 'Custom Stitching', to: '/shop?type=custom_stitching' },
   { index: '03', label: "Women's Fashion", to: '/womens' },
   { index: '04', label: "Men's Fashion", to: '/mens' },
-  { index: '05', label: 'ZENZE Videos', to: '/videos' },
-  { index: '06', label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
+  { index: '05', label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
 ] as const;
 
 export function CustomerFooter() {

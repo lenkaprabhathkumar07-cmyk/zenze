@@ -498,6 +498,35 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   next();
 }
 
+/**
+ * Strictly for read-only admin media preview endpoints (e.g., <video src=...>)
+ * where browsers cannot attach an Authorization header. Accepts either a valid
+ * admin Bearer token or the HttpOnly admin session cookie.
+ */
+export function requireAdminStream(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const bearerUser = getBearerUser(req);
+  if (bearerUser) {
+    if (bearerUser.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator authorization required.' });
+      return;
+    }
+    req.user = bearerUser;
+    next();
+    return;
+  }
+  const cookieSession = getAdminUserFromSessionCookie(req);
+  if (!cookieSession || cookieSession.user.role !== 'admin') {
+    res.status(401).json({ error: 'Administrator authentication required.' });
+    return;
+  }
+  req.user = cookieSession.user;
+  next();
+}
+
 export function requirePermission(allowed: PermissionKey | PermissionKey[]) {
   const allowedList = Array.isArray(allowed) ? allowed : [allowed];
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {

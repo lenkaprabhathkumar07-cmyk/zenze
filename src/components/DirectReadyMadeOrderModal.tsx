@@ -1,10 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ShoppingBag, Truck, X } from 'lucide-react';
+import { CheckCircle2, Lock, ShoppingBag, Truck, X } from 'lucide-react';
+import { IpAddressInput } from './IpAddressInput';
+import { IpAddressTutorialBox } from './IpAddressTutorialBox';
 import { SmartImage } from './SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
+import {
+  ALLOWED_DELIVERY_CITY,
+  ALLOWED_DELIVERY_STATE,
+  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
+} from '../shared/checkoutValidation';
 import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
+import { validateRequiredIpAddress } from '../shared/ipAddress';
 import type { Product } from '../shared/types';
 
 export function DirectReadyMadeOrderModal({
@@ -74,7 +83,15 @@ export function DirectReadyMadeOrderModal({
   const [fullName, setFullName] = useState(customerUser?.name || '');
   const [phone, setPhone] = useState(customerUser?.phone || '');
   const [email, setEmail] = useState(customerUser?.email || '');
-  const [fullDeliveryAddress, setFullDeliveryAddress] = useState('');
+  const [houseFlatNumber, setHouseFlatNumber] = useState('');
+  const [street, setStreet] = useState('');
+  const [area, setArea] = useState('');
+  const [landmark, setLandmark] = useState('');
+  const [postalCode, setPostalCode] = useState('');
+  const [ipAddress, setIpAddress] = useState('');
+  const [ipAttempted, setIpAttempted] = useState(false);
+  const { checkPinCode, loading: loadingServiceAreas } = useServiceablePinCodes();
+  const pinCheck = checkPinCode(postalCode);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = React.useRef(false);
   const idempotencyKeyRef = React.useRef<string>('');
@@ -105,7 +122,11 @@ export function DirectReadyMadeOrderModal({
     const cleanPhone = phone.trim();
     const phoneDigits = cleanPhone.replace(/\D/g, '');
     const cleanEmail = email.trim();
-    const cleanAddress = fullDeliveryAddress.trim();
+    const cleanHouse = houseFlatNumber.trim();
+    const cleanStreet = street.trim();
+    const cleanArea = area.trim();
+    const cleanLandmark = landmark.trim();
+    const cleanPin = postalCode.trim();
 
     if (cleanName.length < 2) {
       setErrorMsg('Please enter your Full Name.');
@@ -119,8 +140,35 @@ export function DirectReadyMadeOrderModal({
       setErrorMsg('Please enter a valid Email Address.');
       return;
     }
-    if (cleanAddress.length < 6) {
-      setErrorMsg('Please enter your Full Delivery Address.');
+    if (!cleanHouse) {
+      setErrorMsg('Please enter your House / Flat Number.');
+      return;
+    }
+    if (!cleanStreet || !cleanArea) {
+      setErrorMsg('Please enter your Street and Area.');
+      return;
+    }
+    if (loadingServiceAreas) {
+      setErrorMsg('Checking Hyderabad delivery availability. Please try again in a moment.');
+      return;
+    }
+    if (!pinCheck.serviceable) {
+      setErrorMsg(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
+      return;
+    }
+    const cleanAddress = [
+      cleanHouse,
+      cleanStreet,
+      cleanArea,
+      cleanLandmark ? `Landmark: ${cleanLandmark}` : '',
+      `${ALLOWED_DELIVERY_CITY}, ${ALLOWED_DELIVERY_STATE} - ${cleanPin}`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    setIpAttempted(true);
+    const ipValidation = validateRequiredIpAddress(ipAddress);
+    if (ipValidation.error || !ipValidation.value) {
+      setErrorMsg(ipValidation.error || 'IP Address is required.');
       return;
     }
     if (!sizeCode) {
@@ -159,7 +207,15 @@ export function DirectReadyMadeOrderModal({
           fullName: cleanName,
           phone: cleanPhone,
           email: cleanEmail,
+          houseFlatNumber: cleanHouse,
+          street: cleanStreet,
+          area: cleanArea,
+          landmark: cleanLandmark,
+          city: ALLOWED_DELIVERY_CITY,
+          state: ALLOWED_DELIVERY_STATE,
+          postalCode: cleanPin,
           fullDeliveryAddress: cleanAddress,
+          ipAddress: ipValidation.value,
         },
       });
       idempotencyKeyRef.current = '';
@@ -347,16 +403,129 @@ export function DirectReadyMadeOrderModal({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium mb-1">Full Delivery Address *</label>
-              <textarea
-                rows={2}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">House / Flat Number *</label>
+                <input
+                  type="text"
+                  required
+                  value={houseFlatNumber}
+                  onChange={(e) => setHouseFlatNumber(e.target.value)}
+                  placeholder="House No., Flat / Apartment, Building Name"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Street *</label>
+                  <input
+                    type="text"
+                    required
+                    value={street}
+                    onChange={(e) => setStreet(e.target.value)}
+                    placeholder="Street / Road Name"
+                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Area *</label>
+                  <input
+                    type="text"
+                    required
+                    value={area}
+                    onChange={(e) => setArea(e.target.value)}
+                    placeholder="Colony / Locality / Area"
+                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Landmark <span className="font-normal text-[#6B6862]">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={landmark}
+                  onChange={(e) => setLandmark(e.target.value)}
+                  placeholder="Near landmark"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">City *</label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      readOnly
+                      value={ALLOWED_DELIVERY_CITY}
+                      aria-readonly="true"
+                      className="w-full px-3 py-2 pr-8 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] cursor-not-allowed font-medium"
+                    />
+                    <Lock className="w-3 h-3 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">State *</label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      readOnly
+                      value={ALLOWED_DELIVERY_STATE}
+                      aria-readonly="true"
+                      className="w-full px-3 py-2 pr-8 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6]/70 dark:bg-[#1D1D23] cursor-not-allowed font-medium"
+                    />
+                    <Lock className="w-3 h-3 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">PIN Code *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={postalCode}
+                    onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6-digit PIN"
+                    className={`w-full px-3 py-2 text-xs sm:text-sm font-mono-tabular rounded-lg border bg-[#FAF9F7] dark:bg-[#0E0E10] ${
+                      postalCode.length === 6 && !loadingServiceAreas && !pinCheck.serviceable
+                        ? 'border-[#DC2626] dark:border-[#F87171]'
+                        : 'border-[#E8E4DC] dark:border-[#27272C]'
+                    }`}
+                  />
+                </div>
+              </div>
+              {pinCheck.message && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    pinCheck.serviceable
+                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                      : postalCode.length === 6 && !loadingServiceAreas
+                        ? 'text-[#DC2626] dark:text-[#FCA5A5]'
+                        : 'text-[#6B6862] dark:text-[#A39F97]'
+                  }`}
+                >
+                  {pinCheck.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <IpAddressInput
+                id="direct-order-ip-address"
+                label="IP Address"
+                value={ipAddress}
+                onChange={setIpAddress}
+                placeholder="Enter or paste IPv4 / IPv6 address"
+                inputClassName="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]"
+                labelClassName="block text-xs font-medium mb-1"
+                compact
                 required
-                value={fullDeliveryAddress}
-                onChange={(e) => setFullDeliveryAddress(e.target.value)}
-                placeholder="House/Flat No., Street, Landmark, City, State & Pincode"
-                className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                showErrorWhenEmpty={ipAttempted}
+                onNotify={(msg) => showToast(msg)}
               />
+              <IpAddressTutorialBox compact />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">

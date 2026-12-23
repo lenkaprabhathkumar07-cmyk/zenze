@@ -5,7 +5,7 @@ import type { Express, Request, Response } from 'express';
 import { db, UPLOAD_ROOT } from './db.ts';
 import { optionalAuth, requireAdmin, type AuthenticatedRequest } from './auth.ts';
 import { hydrateProduct, slugify } from './catalog.ts';
-import { normalizePublicIp } from './ipUtils.ts';
+import { normalizePublicIp, validateOptionalUserIpAddress } from './ipUtils.ts';
 import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
@@ -1794,6 +1794,9 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
       orderPricingType: String(o.order_pricing_type || 'normal'),
       customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+      deliveryIpAddress: String(
+        o.delivery_ip_address || parsedDeliveryAddress.ipAddress || ''
+      ),
       pickupLocationCoordinates: String(
         o.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
       ),
@@ -2035,6 +2038,69 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({
       updated: true,
       deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(updatedRow),
+    });
+  });
+
+  app.put('/api/admin/orders/:id/ip-address', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const existing = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const validation = validateOptionalUserIpAddress(body.ipAddress ?? body.deliveryIpAddress);
+    if (validation.error) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const previousIp = String(existing.delivery_ip_address || '');
+    const nextIp = validation.value;
+
+    let nextAddrJson = String(existing.delivery_address_json || '{}');
+    try {
+      const parsed = JSON.parse(nextAddrJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const updatedAddr = { ...(parsed as Record<string, unknown>) };
+        if (nextIp) {
+          updatedAddr.ipAddress = nextIp;
+        } else {
+          delete updatedAddr.ipAddress;
+        }
+        nextAddrJson = JSON.stringify(updatedAddr);
+      }
+    } catch {
+      // Keep original JSON untouched if malformed
+    }
+
+    db.prepare(
+      `UPDATE orders
+       SET delivery_ip_address = ?,
+           delivery_address_json = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextIp, nextAddrJson, orderId);
+
+    logBusinessAudit({
+      entityType: 'order',
+      entityId: String(existing.order_number),
+      action: 'admin_order_ip_updated',
+      summary: nextIp ? 'Authorized admin updated optional order IP address.' : 'Authorized admin cleared optional order IP address.',
+      before: { deliveryIpAddress: previousIp },
+      after: { deliveryIpAddress: nextIp },
+      actorEmail: req.user!.email,
+    });
+
+    const updatedRow = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown>;
+    res.json({
+      updated: true,
+      deliveryIpAddress: nextIp,
+      order: hydrateSimpleAdminOrder(updatedRow),
     });
   });
 }

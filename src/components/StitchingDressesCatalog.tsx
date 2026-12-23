@@ -23,6 +23,7 @@ import { SmartImage } from './SmartImage';
 import { StitchingColorSelector } from './StitchingColorSelector';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
+import { filterApprovedStitchingDesigns } from '../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../lib/format';
 import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
 import { ProductReturnPolicyCard } from './ProductReturnPolicyCard';
@@ -126,7 +127,7 @@ export function StitchingDressesCatalog({ compact = false }: { compact?: boolean
         '/api/tailor-designs?department=Womens'
       );
       if (Array.isArray(res.designs)) {
-        setDesigns(res.designs);
+        setDesigns(filterApprovedStitchingDesigns(res.designs));
       }
     } catch {
       // Fallback to context tailorDesigns

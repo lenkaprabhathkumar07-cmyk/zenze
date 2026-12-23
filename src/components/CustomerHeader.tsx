@@ -102,7 +102,6 @@ export function CustomerHeader() {
           {[
             { label: 'Switch Style (Boys / Girls)', to: '/style-select' },
             { label: 'Stitch My Dress', to: '/womens/stitch' },
-            { label: 'ZENZE Videos', to: '/videos' },
             { label: 'Help & Support', to: '/contact' },
           ].map((item, idx) => (
             <button

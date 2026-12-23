@@ -51,7 +51,7 @@ const VARIANT_META: Array<{
   {
     variant: 'simplified',
     title: '3. Simplified Logo',
-    usage: 'Mobile header, customer/staff/driver sign-in modals & compact console sidebars',
+    usage: 'Mobile header, customer/admin sign-in modals & compact console sidebars',
     lightKey: 'simplifiedLogoLight',
     darkKey: 'simplifiedLogoDark',
   },

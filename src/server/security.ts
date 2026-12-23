@@ -115,7 +115,7 @@ export function corsAllowlistMiddleware(req: Request, res: Response, next: NextF
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Requested-With, X-Idempotency-Key, X-Request-Id, X-Zenze-Task-Session'
+      'Content-Type, Authorization, X-Requested-With, X-Idempotency-Key, X-Request-Id, X-Zenze-Task-Session, X-File-Name'
     );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
