@@ -1,12 +1,31 @@
 import * as THREE from 'three';
 import type { Mystery3DSceneConfig } from '../../../shared/types';
-import { createOrientalRugTexture } from '../textures';
+import {
+  createContactShadowTexture,
+  createLeafTexture,
+  createOrientalRugTexture,
+  createRainStreakTexture,
+  createSoftGlowTexture,
+} from '../textures';
+
+export type LocationWorldQuality = 'low' | 'medium' | 'high';
+
+export interface LocationWorldOptions {
+  quality?: LocationWorldQuality;
+  onLightning?: () => void;
+  onSpark?: (pos: THREE.Vector3) => void;
+}
 
 export interface LocationWorldBuildResult {
   group: THREE.Group;
   disposables: Array<{ dispose: () => void }>;
   update: (elapsed: number, dt: number) => void;
+  /** Transient sky flash intensity (0..1) driven by distant lightning in stormy outdoor scenes. */
+  getStormFlash: () => number;
 }
+
+const _fxDummy = new THREE.Object3D();
+const _sparkPos = new THREE.Vector3();
 
 function makeSeeded(seed: number) {
   let s = (seed || 1) >>> 0;
@@ -182,15 +201,33 @@ function makeBoulder(scale = 1, hex = '#4A4E4D'): THREE.Mesh {
   return m;
 }
 
-function makeCompositeCar(bodyHex: string, variant: 'sedan' | 'van' | 'coupe' = 'sedan'): THREE.Group {
+function makeCompositeCar(
+  bodyHex: string,
+  variant: 'sedan' | 'van' | 'coupe' = 'sedan',
+  shadowTex?: THREE.Texture
+): THREE.Group {
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.32, metalness: 0.68 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: '#1A2633', roughness: 0.14, metalness: 0.9 });
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: bodyHex,
+    roughness: 0.24,
+    metalness: 0.72,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.4,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: '#162433',
+    roughness: 0.08,
+    metalness: 0.88,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.5,
+  });
   const tireMat = new THREE.MeshStandardMaterial({ color: '#18191C', roughness: 0.88, metalness: 0.05 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: '#C5CBD4', roughness: 0.28, metalness: 0.86 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: '#DCE2EA', roughness: 0.2, metalness: 0.92 });
-  const headMat = new THREE.MeshStandardMaterial({ color: '#FFF6D8', emissive: '#FFE8A3', emissiveIntensity: 0.75, roughness: 0.15 });
-  const tailMat = new THREE.MeshStandardMaterial({ color: '#DC2626', emissive: '#991B1B', emissiveIntensity: 0.65, roughness: 0.25 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: '#C5CBD4', roughness: 0.22, metalness: 0.9, envMapIntensity: 1.3 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: '#DCE2EA', roughness: 0.16, metalness: 0.95, envMapIntensity: 1.4 });
+  const headMat = new THREE.MeshStandardMaterial({ color: '#FFF6D8', emissive: '#FFE8A3', emissiveIntensity: 0.9, roughness: 0.12 });
+  const tailMat = new THREE.MeshStandardMaterial({ color: '#DC2626', emissive: '#991B1B', emissiveIntensity: 0.72, roughness: 0.22 });
 
   const length = variant === 'van' ? 4.4 : 4.1;
   const width = 1.82;
@@ -270,6 +307,21 @@ function makeCompositeCar(bodyHex: string, variant: 'sedan' | 'van' | 'coupe' = 
     w.add(rim);
     w.position.set(wx, 0.36, wz);
     g.add(w);
+  }
+
+  if (shadowTex) {
+    const contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(width + 0.9, length + 0.9),
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      })
+    );
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = 0.025;
+    g.add(contact);
   }
 
   return g;
@@ -538,14 +590,19 @@ function makeAnimatedWaterTexture(baseHex = '#235E75'): THREE.CanvasTexture {
 
 export function buildLocationWorld(
   sceneCfg: Mystery3DSceneConfig,
-  maxAnisotropy = 8
+  maxAnisotropy = 8,
+  options?: LocationWorldOptions
 ): LocationWorldBuildResult {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const updaters: Array<(elapsed: number, dt: number) => void> = [];
   const biome = sceneCfg.biome;
   const accent = sceneCfg.theme.accentHex;
+  const quality: LocationWorldQuality = options?.quality || 'medium';
   const rnd = makeSeeded((sceneCfg.locationId || 1) * 7919);
+  const contactShadowTex = createContactShadowTexture();
+  disposables.push(contactShadowTex);
+  let stormFlash = 0;
 
   // ==================== OUTDOOR SKY, MOON & EXTENDED GROUND ====================
   if (sceneCfg.isOutdoor) {
@@ -782,17 +839,104 @@ export function buildLocationWorld(
       pine.position.set(tx, 0, tz);
       group.add(pine);
     }
-    // Foreground perimeter framing pines just outside playable edge
+    // Foreground perimeter framing pines just outside playable edge (animated wind sway)
     const edgePines: Array<[number, number, number]> = [
       [-6.9, 5.0, 1.1], [-7.2, 0.6, 1.25], [-7.0, -4.2, 1.05], [-6.6, -10.5, 1.35],
       [6.4, 4.8, 1.05], [6.6, -6.5, 1.2], [6.4, -13.0, 1.15],
       [-3.5, -17.4, 1.3], [0, -18.2, 1.4], [3.6, -17.3, 1.2],
     ];
-    for (const [px, pz, ps] of edgePines) {
+    const swayTrees: Array<{ obj: THREE.Group; phase: number; amp: number }> = [];
+    for (let i = 0; i < edgePines.length; i++) {
+      const [px, pz, ps] = edgePines[i];
       const p = makePineTree(ps, false, rnd);
       p.position.set(px, 0, pz);
       group.add(p);
+      swayTrees.push({ obj: p, phase: i * 1.13, amp: 0.018 + (i % 3) * 0.008 });
     }
+
+    // Subtle angled dappled sunlight shafts (hidden on Low)
+    if (quality !== 'low') {
+      const shaftMat = new THREE.MeshBasicMaterial({
+        color: '#FFF2C2',
+        transparent: true,
+        opacity: 0.045,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const shaftGeo = new THREE.CylinderGeometry(0.45, 2.2, 11.5, 10, 1, true);
+      disposables.push(shaftGeo, shaftMat);
+      for (const [sx, sz] of [[-1.6, 0.8], [1.9, -4.2], [-0.4, -11.4]]) {
+        const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+        shaft.position.set(sx, 5.2, sz);
+        shaft.rotation.z = -0.26;
+        shaft.rotation.x = 0.14;
+        group.add(shaft);
+      }
+    }
+
+    // Restrained downwind drifting forest leaves (purposeful foliage motion — zero random dot soup)
+    const leafCount = quality === 'high' ? 18 : quality === 'medium' ? 10 : 0;
+    let leafMesh: THREE.InstancedMesh | null = null;
+    const leafData: Array<{ x: number; y: number; z: number; spd: number; phase: number; spin: number; scale: number }> = [];
+    if (leafCount > 0) {
+      const leafTex = createLeafTexture();
+      const leafGeo = new THREE.PlaneGeometry(0.18, 0.22);
+      const leafMat = new THREE.MeshBasicMaterial({
+        map: leafTex,
+        color: '#9FB86A',
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      disposables.push(leafTex, leafGeo, leafMat);
+      leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, leafCount);
+      leafMesh.frustumCulled = false;
+      for (let i = 0; i < leafCount; i++) {
+        leafData.push({
+          x: (rnd() - 0.5) * 14,
+          y: 0.8 + rnd() * 5.2,
+          z: -12 + rnd() * 18,
+          spd: 0.45 + rnd() * 0.4,
+          phase: rnd() * Math.PI * 2,
+          spin: 0.8 + rnd() * 1.4,
+          scale: 0.75 + rnd() * 0.55,
+        });
+      }
+      group.add(leafMesh);
+    }
+
+    updaters.push((elapsed, dt) => {
+      for (let i = 0; i < swayTrees.length; i++) {
+        const t = swayTrees[i];
+        t.obj.rotation.z = Math.sin(elapsed * 0.95 + t.phase) * t.amp;
+        t.obj.rotation.x = Math.cos(elapsed * 0.72 + t.phase) * t.amp * 0.55;
+      }
+      if (leafMesh) {
+        for (let i = 0; i < leafData.length; i++) {
+          const ld = leafData[i];
+          ld.x += dt * (0.48 + Math.sin(elapsed * 0.8 + ld.phase) * 0.22);
+          ld.y -= dt * ld.spd * 0.55;
+          ld.z += dt * 0.16;
+          if (ld.y < 0.08 || ld.x > 8.5) {
+            ld.y = 4.6 + (i % 3) * 0.75;
+            ld.x = -8.0;
+            ld.z = -12 + ((i * 3.1) % 17);
+          }
+          _fxDummy.position.set(ld.x, ld.y, ld.z);
+          _fxDummy.rotation.set(
+            Math.sin(elapsed * ld.spin + ld.phase) * 0.8,
+            elapsed * ld.spin * 0.7 + ld.phase,
+            Math.cos(elapsed * ld.spin * 0.9 + ld.phase) * 0.65
+          );
+          _fxDummy.scale.setScalar(ld.scale);
+          _fxDummy.updateMatrix();
+          leafMesh.setMatrixAt(i, _fxDummy.matrix);
+        }
+        leafMesh.instanceMatrix.needsUpdate = true;
+      }
+    });
   }
 
   // ==================== FLAGSHIP #3: MASSIVE VEHICLE GARAGE ====================
@@ -806,11 +950,27 @@ export function buildLocationWorld(
       beam.position.set(0, 5.35, tz);
       group.add(beam);
     }
-    // Crisp glowing fluorescent bay shop lights
+    // Crisp glowing fluorescent bay shop lights + overhead light-pool sheen
+    const poolGlowTex = createSoftGlowTexture();
+    disposables.push(poolGlowTex);
+    const floorPoolMat = new THREE.MeshBasicMaterial({
+      map: poolGlowTex,
+      color: '#DCEEFF',
+      transparent: true,
+      opacity: 0.14,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const floorPoolGeo = new THREE.PlaneGeometry(5.6, 5.6);
+    disposables.push(floorPoolMat, floorPoolGeo);
     for (const [fx, fz] of [[-2.6, 0.5], [2.6, 0.5], [-2.2, -11.0], [2.2, -11.0]]) {
       const fl = makeHangingFluorescent(2.8, '#F2F8FF');
       fl.position.set(fx, 4.85, fz);
       group.add(fl);
+      const sheen = new THREE.Mesh(floorPoolGeo, floorPoolMat);
+      sheen.rotation.x = -Math.PI / 2;
+      sheen.position.set(fx, 0.018, fz);
+      group.add(sheen);
     }
 
     // Yellow painted service bay floor markings
@@ -822,7 +982,7 @@ export function buildLocationWorld(
     }
 
     // 1. Charcoal Muscle Sedan clearly framed on the East bay from spawn view
-    const sedan = makeCompositeCar('#323A45', 'sedan');
+    const sedan = makeCompositeCar('#323A45', 'sedan', contactShadowTex);
     sedan.position.set(3.45, 0, -0.35);
     sedan.rotation.y = -Math.PI * 0.72;
     sedan.scale.setScalar(0.82);
@@ -839,7 +999,7 @@ export function buildLocationWorld(
       pad.position.set(sx * 0.75, 0.9, 0);
       liftGroup.add(pad);
     }
-    const coupe = makeCompositeCar('#B91C1C', 'coupe');
+    const coupe = makeCompositeCar('#B91C1C', 'coupe', contactShadowTex);
     coupe.position.y = 0.92;
     coupe.scale.setScalar(0.8);
     liftGroup.add(coupe);
@@ -849,7 +1009,7 @@ export function buildLocationWorld(
     group.add(liftGroup);
 
     // 3. Weathered White Utility Van inside the North Vault bay
-    const van = makeCompositeCar('#CFD5DC', 'van');
+    const van = makeCompositeCar('#CFD5DC', 'van', contactShadowTex);
     van.position.set(-3.1, 0, -12.2);
     van.rotation.y = 0.35;
     van.scale.setScalar(0.8);
@@ -917,14 +1077,65 @@ export function buildLocationWorld(
     fall.position.set(0, 6.8, -16.25);
     group.add(fall);
 
-    const poolMat = new THREE.MeshStandardMaterial({ color: '#1A5268', roughness: 0.14, metalness: 0.6 });
+    const poolMat = new THREE.MeshPhysicalMaterial({
+      color: '#1A5268',
+      roughness: 0.08,
+      metalness: 0.55,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.4,
+    });
     const pool = new THREE.Mesh(new THREE.PlaneGeometry(36, 12), poolMat);
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(0, 0.02, -17.5);
     group.add(pool);
 
-    updaters.push((_e, dt) => {
-      waterTex.offset.y += dt * (isDam ? 1.8 : 1.35);
+    // Purposeful waterfall impact splash foam & rising mist anchored strictly at pool impact line
+    const mistTex = createSoftGlowTexture();
+    disposables.push(mistTex);
+    const splashRingMat = new THREE.MeshBasicMaterial({
+      color: '#E0F7FF',
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const splashRing = new THREE.Mesh(new THREE.RingGeometry(1.4, isDam ? 5.6 : 3.8, 28), splashRingMat);
+    splashRing.rotation.x = -Math.PI / 2;
+    splashRing.position.set(0, 0.05, -16.1);
+    group.add(splashRing);
+
+    const mistPlanes: Array<{ mesh: THREE.Mesh; baseX: number; phase: number }> = [];
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: mistTex,
+      color: '#DDF6FF',
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mistGeo = new THREE.PlaneGeometry(3.8, 2.4);
+    disposables.push(mistMat, mistGeo);
+    const mistCount = quality === 'low' ? 2 : 5;
+    for (let i = 0; i < mistCount; i++) {
+      const m = new THREE.Mesh(mistGeo, mistMat);
+      const bx = (i - (mistCount - 1) / 2) * (isDam ? 2.1 : 1.3);
+      m.position.set(bx, 1.0, -15.75);
+      group.add(m);
+      mistPlanes.push({ mesh: m, baseX: bx, phase: i * 1.37 });
+    }
+
+    updaters.push((elapsed, dt) => {
+      waterTex.offset.y += dt * (isDam ? 1.9 : 1.45);
+      const pulse = 0.94 + Math.sin(elapsed * 4.2) * 0.08;
+      splashRing.scale.set(pulse, pulse, 1);
+      splashRingMat.opacity = 0.34 + Math.sin(elapsed * 3.1) * 0.1;
+      for (let i = 0; i < mistPlanes.length; i++) {
+        const mp = mistPlanes[i];
+        mp.mesh.position.y = 0.9 + ((elapsed * 0.75 + mp.phase) % 1.4);
+        mp.mesh.position.x = mp.baseX + Math.sin(elapsed * 1.2 + mp.phase) * 0.25;
+        mp.mesh.scale.setScalar(0.85 + Math.sin(elapsed * 1.6 + mp.phase) * 0.22);
+      }
     });
 
     if (!isDam) {
@@ -1011,6 +1222,32 @@ export function buildLocationWorld(
     );
     gable.position.set(0, 4.55, -6.5);
     group.add(gable);
+
+    // Subtle occasional distant lightning flash + thunder callback (no harsh strobing)
+    let nextLightningAt = 11.5 + rnd() * 6.5;
+    let lightningAge = -1;
+    updaters.push((elapsed, dt) => {
+      if (elapsed >= nextLightningAt && lightningAge < 0) {
+        lightningAge = 0;
+        nextLightningAt = elapsed + 14.5 + Math.random() * 9;
+        options?.onLightning?.();
+      }
+      if (lightningAge >= 0) {
+        lightningAge += dt;
+        if (lightningAge < 0.12) {
+          stormFlash = 0.85;
+        } else if (lightningAge < 0.22) {
+          stormFlash = 0.15;
+        } else if (lightningAge < 0.34) {
+          stormFlash = 0.55;
+        } else if (lightningAge < 0.72) {
+          stormFlash = 0.55 * (1 - (lightningAge - 0.34) / 0.38);
+        } else {
+          stormFlash = 0;
+          lightningAge = -1;
+        }
+      }
+    });
   }
 
   // ==================== OTHER NATURE OUTDOOR (JUNGLE, SNOW, DESERT, SWAMP, CAMP, VILLAGE, ISLAND) ====================
@@ -1039,8 +1276,12 @@ export function buildLocationWorld(
       const t2 = makeTent('#2F5B4A'); t2.position.set(3.4, 0, 2.4); t2.rotation.y = -0.9; group.add(t2);
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.14, 8, 12), new THREE.MeshStandardMaterial({ color: '#52525B', roughness: 0.9 }));
       ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.08, 1.0); group.add(ring);
-      const fire = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.52, 6), new THREE.MeshStandardMaterial({ color: '#FB923C', emissive: '#EA580C', emissiveIntensity: 1.8 }));
+      const fire = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.52, 6), new THREE.MeshStandardMaterial({ color: '#FB923C', emissive: '#EA580C', emissiveIntensity: 1.85 }));
       fire.position.set(0, 0.28, 1.0); group.add(fire);
+      updaters.push((elapsed) => {
+        const s = 0.92 + Math.sin(elapsed * 9.5) * 0.08 + Math.sin(elapsed * 16.3) * 0.05;
+        fire.scale.set(1, s, 1);
+      });
     }
     if (biome === 'desert_town') {
       const wood = new THREE.MeshStandardMaterial({ color: '#6E5034', roughness: 0.9 });
@@ -1107,11 +1348,31 @@ export function buildLocationWorld(
         dash.position.set(0, 0.02, z);
         group.add(dash);
       }
-      const car = makeCompositeCar('#3B4252', 'sedan');
+      const car = makeCompositeCar('#3B4252', 'sedan', contactShadowTex);
       car.position.set(3.5, 0, 2.4);
       car.rotation.y = 0.08;
       car.scale.setScalar(0.84);
       group.add(car);
+
+      // Wet-road specular reflection puddles & warm streetlight ground pools
+      const puddleMat = new THREE.MeshPhysicalMaterial({
+        color: '#111827',
+        roughness: 0.05,
+        metalness: 0.72,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        transparent: true,
+        opacity: 0.52,
+      });
+      const puddleGeo = new THREE.CircleGeometry(1.4, 18);
+      disposables.push(puddleMat, puddleGeo);
+      for (const [px, pz, sx, sz] of [[-1.6, 1.5, 1.3, 0.8], [1.4, -3.2, 1.6, 1.0], [-0.8, -8.5, 1.2, 0.9]]) {
+        const pud = new THREE.Mesh(puddleGeo, puddleMat);
+        pud.rotation.x = -Math.PI / 2;
+        pud.scale.set(sx, sz, 1);
+        pud.position.set(px, 0.018, pz);
+        group.add(pud);
+      }
     }
     if (biome === 'construction') {
       const scaffoldMat = new THREE.MeshStandardMaterial({ color: '#D97706', metalness: 0.65, roughness: 0.48 });
@@ -1136,7 +1397,7 @@ export function buildLocationWorld(
         bag.position.set(bx, 0.22, -4.8);
         group.add(bag);
       }
-      const van = makeCompositeCar('#4B5546', 'van');
+      const van = makeCompositeCar('#4B5546', 'van', contactShadowTex);
       van.position.set(-3.4, 0, 2.4);
       van.scale.setScalar(0.78);
       group.add(van);
@@ -1151,10 +1412,70 @@ export function buildLocationWorld(
         group.add(bldg);
       }
     }
+    const streetPoolTex = createSoftGlowTexture();
+    const streetPoolMat = new THREE.MeshBasicMaterial({
+      map: streetPoolTex,
+      color: '#FFE3A8',
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const streetPoolGeo = new THREE.PlaneGeometry(5.2, 5.2);
+    disposables.push(streetPoolTex, streetPoolMat, streetPoolGeo);
     for (const [lx, lz] of [[-3.8, 3.6], [3.8, 3.6], [-3.8, -5.2], [3.8, -5.2]]) {
       const lp = makeLanternPost('#FFE8B5', 4.1);
       lp.position.set(lx, 0, lz);
       group.add(lp);
+      const glow = new THREE.Mesh(streetPoolGeo, streetPoolMat);
+      glow.rotation.x = -Math.PI / 2;
+      glow.position.set(lx, 0.022, lz);
+      group.add(glow);
+    }
+
+    // Angled directional rain streaks on city_street & colony (medium/high quality)
+    if ((biome === 'city_street' || biome === 'colony') && quality !== 'low') {
+      const rainCount = quality === 'high' ? 88 : 48;
+      const rainTex = createRainStreakTexture();
+      const rainGeo = new THREE.PlaneGeometry(0.032, 0.92);
+      const rainMat = new THREE.MeshBasicMaterial({
+        map: rainTex,
+        color: '#CFE8FF',
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      disposables.push(rainTex, rainGeo, rainMat);
+      const rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, rainCount);
+      rainMesh.frustumCulled = false;
+      const drops: Array<{ x: number; y: number; z: number; spd: number }> = [];
+      for (let i = 0; i < rainCount; i++) {
+        drops.push({
+          x: (rnd() - 0.5) * 18,
+          y: rnd() * 12,
+          z: -15 + rnd() * 24,
+          spd: 11.5 + rnd() * 4.5,
+        });
+      }
+      group.add(rainMesh);
+      updaters.push((_elapsed, dt) => {
+        for (let i = 0; i < drops.length; i++) {
+          const d = drops[i];
+          d.y -= d.spd * dt;
+          d.x -= dt * 1.15;
+          if (d.y < 0.1) {
+            d.y = 11 + (i % 4) * 0.5;
+            d.x = (i % 9) * 2.0 - 8;
+          }
+          _fxDummy.position.set(d.x, d.y, d.z);
+          _fxDummy.rotation.set(0, 0, -0.09);
+          _fxDummy.scale.setScalar(1);
+          _fxDummy.updateMatrix();
+          rainMesh.setMatrixAt(i, _fxDummy.matrix);
+        }
+        rainMesh.instanceMatrix.needsUpdate = true;
+      });
     }
   }
 
@@ -1205,6 +1526,32 @@ export function buildLocationWorld(
       const bed2 = makeHospitalBed(); bed2.position.set(3.9, 0, 2.4); bed2.rotation.y = -Math.PI / 2; group.add(bed2);
       const fl1 = makeHangingFluorescent(2.6, '#E6FFF8'); fl1.position.set(0, 4.1, 0); group.add(fl1);
       const fl2 = makeHangingFluorescent(2.2, '#E6FFF8'); fl2.position.set(0, 4.1, -11); group.add(fl2);
+
+      // Subtle rare clinical fluorescent flicker on far tube for suspenseful hospital lighting
+      const flickerTubes: THREE.MeshStandardMaterial[] = [];
+      fl2.traverse((o) => {
+        if (
+          o instanceof THREE.Mesh &&
+          o.material instanceof THREE.MeshStandardMaterial &&
+          o.material.emissiveIntensity > 0.5
+        ) {
+          flickerTubes.push(o.material);
+        }
+      });
+      if (flickerTubes.length > 0) {
+        updaters.push((elapsed) => {
+          const cycle = elapsed % 9.5;
+          const intensity =
+            cycle > 8.6 && cycle < 8.95
+              ? Math.sin(elapsed * 52) > 0.15
+                ? 0.35
+                : 1.6
+              : 1.65;
+          for (let i = 0; i < flickerTubes.length; i++) {
+            flickerTubes[i].emissiveIntensity = intensity;
+          }
+        });
+      }
     }
     // 2. Prison
     else if (biome === 'prison') {
@@ -1294,7 +1641,7 @@ export function buildLocationWorld(
         const c3 = makeBarrelOrCrate(true, '#855A33'); c3.position.set(3.6, 0, 2.8); group.add(c3);
       }
       if (biome === 'parking') {
-        const pCar = makeCompositeCar('#4B5563', 'sedan');
+        const pCar = makeCompositeCar('#4B5563', 'sedan', contactShadowTex);
         pCar.position.set(3.6, 0, 2.2);
         pCar.rotation.y = Math.PI * 0.5;
         pCar.scale.setScalar(0.8);
@@ -1303,6 +1650,32 @@ export function buildLocationWorld(
       if (biome === 'factory' || biome === 'power_plant') {
         const d1 = makeOilDrum('#EA580C'); d1.position.set(-2.5, 0, -4.9); group.add(d1);
         const d2 = makeOilDrum('#0284C7'); d2.position.set(2.5, 0, -4.9); group.add(d2);
+
+        // Industrial warning beacon + intermittent junction spark emitter
+        const beaconMat = new THREE.MeshStandardMaterial({
+          color: '#F59E0B',
+          emissive: '#EA580C',
+          emissiveIntensity: 1.8,
+          roughness: 0.25,
+        });
+        const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.22, 12), beaconMat);
+        beacon.position.set(-5.05, 3.35, -3.5);
+        group.add(beacon);
+        const panelBox = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.95, 0.65),
+          new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.72, roughness: 0.42 })
+        );
+        panelBox.position.set(-5.35, 1.9, -3.5);
+        group.add(panelBox);
+        let nextSparkAt = 4.2 + rnd() * 3.5;
+        updaters.push((elapsed) => {
+          beaconMat.emissiveIntensity = 0.65 + Math.pow(0.5 + 0.5 * Math.sin(elapsed * 4.4), 3) * 1.95;
+          if (elapsed >= nextSparkAt) {
+            nextSparkAt = elapsed + 5.5 + Math.random() * 4.5;
+            _sparkPos.set(-5.15, 2.05, -3.5);
+            options?.onSpark?.(_sparkPos);
+          }
+        });
       }
       if (biome === 'lab' || biome === 'research_facility' || biome === 'deep_sea') {
         for (const side of [-1, 1]) {
@@ -1330,14 +1703,22 @@ export function buildLocationWorld(
           group.add(tie);
         }
       } else {
+        const flames: THREE.Mesh[] = [];
         for (const [bx, bz] of [[-4.8, 2.6], [4.8, 2.6], [-4.2, -10.5], [4.2, -10.5]]) {
           const br = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.24, 0.95, 8), new THREE.MeshStandardMaterial({ color: '#3B342E', roughness: 0.7 }));
           br.position.set(bx, 0.47, bz);
           group.add(br);
-          const flame = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.35, 6), new THREE.MeshStandardMaterial({ color: '#FDE047', emissive: '#EA580C', emissiveIntensity: 1.7 }));
+          const flame = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.35, 6), new THREE.MeshStandardMaterial({ color: '#FDE047', emissive: '#EA580C', emissiveIntensity: 1.75 }));
           flame.position.set(bx, 1.08, bz);
           group.add(flame);
+          flames.push(flame);
         }
+        updaters.push((elapsed) => {
+          for (let i = 0; i < flames.length; i++) {
+            const s = 0.88 + Math.sin(elapsed * 8.5 + i * 2.1) * 0.1 + Math.cos(elapsed * 14.2 + i) * 0.05;
+            flames[i].scale.set(1, s, 1);
+          }
+        });
       }
     }
   }
@@ -1348,5 +1729,6 @@ export function buildLocationWorld(
     update: (elapsed, dt) => {
       for (const fn of updaters) fn(elapsed, dt);
     },
+    getStormFlash: () => stormFlash,
   };
 }

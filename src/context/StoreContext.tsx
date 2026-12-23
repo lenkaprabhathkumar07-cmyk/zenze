@@ -45,10 +45,19 @@ interface SizeGuideRow {
   hipIn: string;
 }
 
+export interface NavigateOptions {
+  replace?: boolean;
+}
+
+export type PopInterceptor = () => boolean;
+
 interface StoreContextValue {
   route: string;
-  navigate: (to: string) => void;
+  navigate: (to: string, options?: NavigateOptions) => void;
   goBack: (fallback?: string) => void;
+  pushOverlayState: (overlayId: string) => void;
+  popOverlayState: () => void;
+  setPopInterceptor: (interceptor: PopInterceptor | null) => void;
   getPageState: <T>(key: string, defaultValue: T) => T;
   setPageState: <T>(key: string, value: T) => void;
   navigateBannerDestination: (banner: Pick<HomepageBanner, 'destinationType' | 'destinationValue'>) => void;
@@ -76,11 +85,6 @@ interface StoreContextValue {
   recentlyViewedIds: number[];
   recentlyViewedProducts: Product[];
   recordRecentlyViewed: (productId: number) => void;
-  compareIds: number[];
-  compareProducts: Product[];
-  toggleCompare: (productId: number) => void;
-  removeCompare: (productId: number) => void;
-  clearCompare: () => void;
   loadingStore: boolean;
   refreshStorefront: () => Promise<void>;
   taxConfig: TaxRegistrationConfig;
@@ -115,7 +119,6 @@ interface StoreContextValue {
 }
 
 const RECENTLY_VIEWED_KEY = 'zenkart_recently_viewed';
-const COMPARE_IDS_KEY = 'zenze_compare_ids';
 const LANGUAGE_KEY = 'zenkart_language';
 const PREFERRED_STYLE_KEY = 'zenze_preferred_style';
 const INTRO_SEEN_SESSION_KEY = 'zenze_intro_seen';
@@ -132,9 +135,21 @@ function isNonIntroUtilityRoute(pathname: string): boolean {
   );
 }
 
+function normalizeAppRoute(rawTo: string): string {
+  const input = String(rawTo || '/').trim();
+  if (!input || input.startsWith('//')) return '/';
+  const withoutHash = input.split('#')[0] || '/';
+  const qIdx = withoutHash.indexOf('?');
+  const rawPath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const search = qIdx >= 0 ? withoutHash.slice(qIdx) : '';
+  const ensuredLeading = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const cleanPath = ensuredLeading.length > 1 ? ensuredLeading.replace(/\/+$/, '') || '/' : ensuredLeading;
+  return `${cleanPath}${search}`;
+}
+
 export function getParentRoute(fullRoute: string): string {
   const [rawPath, rawSearch = ''] = (fullRoute || '/').split('?');
-  const path = rawPath || '/';
+  const path = (rawPath || '/').replace(/\/+$/, '') || '/';
   if (path.startsWith('/product/')) return '/shop';
   if (
     path === '/womens/instant' ||
@@ -147,10 +162,16 @@ export function getParentRoute(fullRoute: string): string {
     return '/womens';
   }
   if (path === '/checkout') return '/cart';
-  if (path === '/cart' || path === '/compare') return '/shop';
+  if (path === '/cart') return '/shop';
   if (path === '/orders' || path === '/wishlist') return '/account';
   if (path === '/account' && new URLSearchParams(rawSearch).get('tab')) return '/account';
+  if (path === '/customer' && new URLSearchParams(rawSearch).get('tab')) return '/customer';
+  if (path.startsWith('/customer/') && path !== '/customer') return '/customer';
   if (path.startsWith('/measurements/')) return '/orders';
+  if (path.startsWith('/admin/') && path !== '/admin') return '/admin';
+  if (path.startsWith('/staff/') && path !== '/staff') return '/staff';
+  if (path.startsWith('/driver/') && path !== '/driver') return '/driver';
+  if (path === '/login' || path === '/register') return '/';
   return '/style-select';
 }
 
@@ -200,8 +221,9 @@ const DEFAULT_SETTINGS: WebsiteSettings = {
 const DEFAULT_SUPPORT_SETTINGS: SupportCenterSettings = {
   supportEnabled: false,
   supportPhone: '',
-  supportHours: 'Monday – Saturday · 10:00 AM to 7:00 PM IST',
-  supportNote: 'Speak directly with our ZENZE support team for order help, custom sizing, or returns.',
+  supportEmail: '',
+  supportHours: '',
+  supportNote: '',
   isCallable: false,
   dialablePhone: '',
 };
@@ -254,13 +276,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   if (!initialHistoryRef.current) {
     initialHistoryRef.current = getInitialHistoryMeta();
   }
-  const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
+  const [route, setRoute] = useState<string>(() =>
+    normalizeAppRoute(window.location.pathname + window.location.search)
+  );
   const routeRef = useRef<string>(route);
   routeRef.current = route;
   const historyIdxRef = useRef<number>(initialHistoryRef.current.zenzeIdx);
   const historyKeyRef = useRef<string>(initialHistoryRef.current.zenzeKey);
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
   const pageStateCacheRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+  const lastBackAtRef = useRef<number>(0);
+  const popInterceptorRef = useRef<PopInterceptor | null>(null);
+  const overlayActiveRef = useRef<boolean>(false);
+  const suppressingOverlayPopRef = useRef<boolean>(false);
+  const suppressTimerRef = useRef<number | null>(null);
+  const pendingBackFallbackRef = useRef<number | null>(null);
+  const restoringScrollRef = useRef<boolean>(false);
+  const scrollRestoreCancelRef = useRef<(() => void) | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [settings, setSettings] = useState<WebsiteSettings>(DEFAULT_SETTINGS);
   const [supportSettings, setSupportSettings] = useState<SupportCenterSettings>(DEFAULT_SUPPORT_SETTINGS);
@@ -283,18 +315,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
         ? parsed.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12)
-        : [];
-    } catch {
-      return [];
-    }
-  });
-  const [compareIds, setCompareIds] = useState<number[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(COMPARE_IDS_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0).slice(0, 3)
         : [];
     } catch {
       return [];
@@ -400,34 +420,143 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  const navigate = useCallback((to: string) => {
-    const normalizedTo = to || '/';
-    if (normalizedTo === routeRef.current) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
+  const clearNavTimers = useCallback(() => {
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = null;
     }
-    scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
-    const nextIdx = historyIdxRef.current + 1;
-    const nextKey = `zk_h_${nextIdx}_${Math.random().toString(36).slice(2, 8)}`;
-    historyIdxRef.current = nextIdx;
-    historyKeyRef.current = nextKey;
-    window.history.pushState({ zenzeIdx: nextIdx, zenzeKey: nextKey }, '', normalizedTo);
-    routeRef.current = normalizedTo;
-    setRoute(normalizedTo);
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (pendingBackFallbackRef.current !== null) {
+      window.clearTimeout(pendingBackFallbackRef.current);
+      pendingBackFallbackRef.current = null;
+    }
+    if (scrollRestoreCancelRef.current) {
+      scrollRestoreCancelRef.current();
+      scrollRestoreCancelRef.current = null;
+    }
+  }, []);
+
+  const navigate = useCallback(
+    (to: string, options?: NavigateOptions) => {
+      const normalizedTo = normalizeAppRoute(to);
+      clearNavTimers();
+      suppressingOverlayPopRef.current = false;
+      restoringScrollRef.current = false;
+
+      if (normalizedTo === routeRef.current) {
+        if (!options?.replace) {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+
+      scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
+      overlayActiveRef.current = false;
+
+      if (options?.replace) {
+        window.history.replaceState(
+          { zenzeIdx: historyIdxRef.current, zenzeKey: historyKeyRef.current },
+          '',
+          normalizedTo
+        );
+        routeRef.current = normalizedTo;
+        setRoute(normalizedTo);
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+
+      const nextIdx = historyIdxRef.current + 1;
+      const nextKey = `zk_h_${nextIdx}_${Math.random().toString(36).slice(2, 8)}`;
+      historyIdxRef.current = nextIdx;
+      historyKeyRef.current = nextKey;
+      window.history.pushState({ zenzeIdx: nextIdx, zenzeKey: nextKey }, '', normalizedTo);
+      routeRef.current = normalizedTo;
+      setRoute(normalizedTo);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [clearNavTimers]
+  );
+
+  const pushOverlayState = useCallback((overlayId: string) => {
+    try {
+      if (overlayActiveRef.current) return;
+      const nextIdx = historyIdxRef.current + 1;
+      const nextKey = `zk_ov_${nextIdx}_${Math.random().toString(36).slice(2, 8)}`;
+      historyIdxRef.current = nextIdx;
+      historyKeyRef.current = nextKey;
+      overlayActiveRef.current = true;
+      window.history.pushState(
+        { zenzeIdx: nextIdx, zenzeKey: nextKey, zenzeOverlay: overlayId },
+        '',
+        window.location.pathname + window.location.search + window.location.hash
+      );
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  const popOverlayState = useCallback(() => {
+    try {
+      if (!overlayActiveRef.current) return;
+      overlayActiveRef.current = false;
+      const state = window.history.state as { zenzeOverlay?: unknown; zenzeIdx?: unknown } | null;
+      if (state && state.zenzeOverlay && typeof state.zenzeIdx === 'number' && state.zenzeIdx > 0) {
+        suppressingOverlayPopRef.current = true;
+        if (suppressTimerRef.current !== null) {
+          window.clearTimeout(suppressTimerRef.current);
+        }
+        // Safety guard: never allow suppressingOverlayPopRef to get stuck true if popstate is dropped.
+        suppressTimerRef.current = window.setTimeout(() => {
+          suppressingOverlayPopRef.current = false;
+          suppressTimerRef.current = null;
+        }, 400);
+        window.history.back();
+      }
+    } catch {
+      overlayActiveRef.current = false;
+      suppressingOverlayPopRef.current = false;
+    }
+  }, []);
+
+  const setPopInterceptor = useCallback((interceptor: PopInterceptor | null) => {
+    popInterceptorRef.current = interceptor;
   }, []);
 
   const goBack = useCallback(
     (fallback?: string) => {
+      const now = Date.now();
+      if (now - lastBackAtRef.current < 220) {
+        return;
+      }
+      lastBackAtRef.current = now;
+
+      if (popInterceptorRef.current && popInterceptorRef.current()) {
+        return;
+      }
+
+      const safeFallback = normalizeAppRoute(fallback || getParentRoute(routeRef.current));
       const stateIdx =
         window.history.state && typeof window.history.state.zenzeIdx === 'number'
           ? window.history.state.zenzeIdx
           : historyIdxRef.current;
+
       if (stateIdx > 0 && window.history.length > 1) {
+        const beforeRoute = routeRef.current;
+        const beforeKey = historyKeyRef.current;
+        if (pendingBackFallbackRef.current !== null) {
+          window.clearTimeout(pendingBackFallbackRef.current);
+        }
         window.history.back();
+        // If browser/iframe fails to fire popstate or stays stuck on the same entry, navigate to the parent route.
+        pendingBackFallbackRef.current = window.setTimeout(() => {
+          pendingBackFallbackRef.current = null;
+          if (routeRef.current === beforeRoute && historyKeyRef.current === beforeKey) {
+            navigate(safeFallback, { replace: true });
+          }
+        }, 180);
         return;
       }
-      navigate(fallback || getParentRoute(routeRef.current));
+
+      navigate(safeFallback, { replace: true });
     },
     [navigate]
   );
@@ -462,7 +591,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         case 'section': {
           const el = val ? document.getElementById(`offer-section-${val}`) : null;
-          if (el && window.location.pathname === '/') {
+          if (el && (window.location.pathname === '/' || window.location.pathname === '/style-select')) {
             el.scrollIntoView({ behavior: 'smooth' });
             return;
           }
@@ -513,78 +642,138 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return recentlyViewedIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
   }, [recentlyViewedIds, products]);
 
-  const compareProducts = useMemo(() => {
-    if (compareIds.length === 0 || products.length === 0) return [];
-    const byId = new Map(products.map((p) => [p.id, p]));
-    return compareIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
-  }, [compareIds, products]);
-
-  const toggleCompare = useCallback(
-    (productId: number) => {
-      if (!Number.isInteger(productId) || productId <= 0) return;
-      if (compareIds.includes(productId)) {
-        const next = compareIds.filter((id) => id !== productId);
-        setCompareIds(next);
-        try {
-          window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        showToast('Removed dress from Compare.');
-        return;
-      }
-      if (compareIds.length >= 3) {
-        showToast('You can compare up to 3 dresses at a time. Remove one to add another.');
-        return;
-      }
-      const next = [...compareIds, productId];
-      setCompareIds(next);
-      try {
-        window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      showToast(`Added to Compare (${next.length}/3).`);
-    },
-    [compareIds, showToast]
-  );
-
-  const removeCompare = useCallback((productId: number) => {
-    setCompareIds((prev) => {
-      const next = prev.filter((id) => id !== productId);
-      try {
-        window.localStorage.setItem(COMPARE_IDS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
-  const clearCompare = useCallback(() => {
-    setCompareIds([]);
-    try {
-      window.localStorage.removeItem(COMPARE_IDS_KEY);
-    } catch {
-      // ignore
-    }
-  }, []);
-
   useEffect(() => {
+    let previousScrollRestoration: History['scrollRestoration'] | null = null;
+    try {
+      if ('scrollRestoration' in window.history) {
+        previousScrollRestoration = window.history.scrollRestoration;
+        window.history.scrollRestoration = 'manual';
+      }
+    } catch {
+      // ignore unsupported scrollRestoration
+    }
+
+    const restoreScrollTo = (targetY: number) => {
+      if (scrollRestoreCancelRef.current) {
+        scrollRestoreCancelRef.current();
+        scrollRestoreCancelRef.current = null;
+      }
+
+      if (targetY <= 0) {
+        restoringScrollRef.current = false;
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        });
+        return;
+      }
+
+      let cancelled = false;
+      let attempts = 0;
+      let rafId = 0;
+      let timerId: number | null = null;
+      restoringScrollRef.current = true;
+
+      const finish = () => {
+        if (cancelled) return;
+        cancelled = true;
+        restoringScrollRef.current = false;
+        if (rafId) window.cancelAnimationFrame(rafId);
+        if (timerId !== null) window.clearTimeout(timerId);
+        window.removeEventListener('wheel', finish);
+        window.removeEventListener('touchstart', finish);
+        window.removeEventListener('pointerdown', finish);
+        window.removeEventListener('keydown', finish);
+        if (scrollRestoreCancelRef.current === finish) {
+          scrollRestoreCancelRef.current = null;
+        }
+      };
+
+      scrollRestoreCancelRef.current = finish;
+      window.addEventListener('wheel', finish, { passive: true, once: true });
+      window.addEventListener('touchstart', finish, { passive: true, once: true });
+      window.addEventListener('pointerdown', finish, { passive: true, once: true });
+      window.addEventListener('keydown', finish, { passive: true, once: true });
+
+      const step = () => {
+        if (cancelled) return;
+        attempts += 1;
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+        const maxReachable = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (Math.abs(window.scrollY - targetY) <= 4 || (maxReachable >= targetY && attempts >= 4) || attempts >= 16) {
+          finish();
+          return;
+        }
+        timerId = window.setTimeout(() => {
+          rafId = window.requestAnimationFrame(step);
+        }, 32);
+      };
+
+      rafId = window.requestAnimationFrame(() => {
+        rafId = window.requestAnimationFrame(step);
+      });
+    };
+
     const onScroll = () => {
+      if (restoringScrollRef.current) return;
       scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
     };
+
     const onPop = (event: PopStateEvent) => {
-      const nextRoute = window.location.pathname + window.location.search;
+      if (pendingBackFallbackRef.current !== null) {
+        window.clearTimeout(pendingBackFallbackRef.current);
+        pendingBackFallbackRef.current = null;
+      }
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = null;
+      }
+
+      const nextRoute = normalizeAppRoute(window.location.pathname + window.location.search);
       const state =
         event.state && typeof event.state === 'object'
-          ? (event.state as { zenzeIdx?: unknown; zenzeKey?: unknown })
+          ? (event.state as { zenzeIdx?: unknown; zenzeKey?: unknown; zenzeOverlay?: unknown })
           : null;
       const idx = typeof state?.zenzeIdx === 'number' ? state.zenzeIdx : 0;
       const key =
         typeof state?.zenzeKey === 'string' && state.zenzeKey
           ? state.zenzeKey
           : `zk_h_${idx}_restored`;
+
+      // Programmatic unwind after exiting an overlay (e.g. 3D mystery game -> level select)
+      if (suppressingOverlayPopRef.current) {
+        suppressingOverlayPopRef.current = false;
+        overlayActiveRef.current = Boolean(state?.zenzeOverlay);
+        historyIdxRef.current = idx;
+        historyKeyRef.current = key;
+        if (nextRoute !== routeRef.current) {
+          routeRef.current = nextRoute;
+          setRoute(nextRoute);
+        }
+        return;
+      }
+
+      // User pressed Browser Back while an active overlay/game was open
+      if (overlayActiveRef.current && !state?.zenzeOverlay && popInterceptorRef.current) {
+        const currentRoute = routeRef.current;
+        overlayActiveRef.current = false;
+        historyIdxRef.current = idx;
+        historyKeyRef.current = key;
+        const handled = popInterceptorRef.current();
+        if (handled) {
+          if (normalizeAppRoute(window.location.pathname + window.location.search) !== currentRoute) {
+            window.history.replaceState({ zenzeIdx: idx, zenzeKey: key }, '', currentRoute);
+          }
+          return;
+        }
+      }
+
+      // Preserve the outgoing page's latest scroll position before swapping historyKeyRef
+      if (!restoringScrollRef.current && historyKeyRef.current !== key) {
+        scrollPositionsRef.current.set(historyKeyRef.current, window.scrollY || 0);
+      }
+
+      overlayActiveRef.current = Boolean(state?.zenzeOverlay);
+
       if (!state || typeof state.zenzeIdx !== 'number' || typeof state.zenzeKey !== 'string') {
         try {
           window.history.replaceState(
@@ -601,19 +790,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       routeRef.current = nextRoute;
       setRoute(nextRoute);
       const savedY = scrollPositionsRef.current.get(key);
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          window.scrollTo({ top: typeof savedY === 'number' ? savedY : 0, behavior: 'auto' });
-        });
-      });
+      restoreScrollTo(typeof savedY === 'number' ? savedY : 0);
     };
+
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('popstate', onPop);
     return () => {
+      clearNavTimers();
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('popstate', onPop);
+      if (previousScrollRestoration !== null) {
+        try {
+          window.history.scrollRestoration = previousScrollRestoration;
+        } catch {
+          // ignore
+        }
+      }
     };
-  }, []);
+  }, [clearNavTimers]);
 
   useEffect(() => {
     try {
@@ -954,6 +1148,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         route,
         navigate,
         goBack,
+        pushOverlayState,
+        popOverlayState,
+        setPopInterceptor,
         getPageState,
         setPageState,
         navigateBannerDestination,
@@ -981,11 +1178,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         recentlyViewedIds,
         recentlyViewedProducts,
         recordRecentlyViewed,
-        compareIds,
-        compareProducts,
-        toggleCompare,
-        removeCompare,
-        clearCompare,
         loadingStore,
         refreshStorefront,
         taxConfig,

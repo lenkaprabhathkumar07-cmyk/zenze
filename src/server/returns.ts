@@ -34,13 +34,13 @@ export const RETURN_REASON_CATALOG: Record<
     readyToShipAllowed: true,
   },
   wrong_product: {
-    label: 'Wrong product delivered',
+    label: 'Wrong product received',
     isStatutory: true,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
   },
   not_as_described: {
-    label: 'Different from product description',
+    label: 'Colour or design different from expectations',
     isStatutory: true,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
@@ -58,9 +58,9 @@ export const RETURN_REASON_CATALOG: Record<
     readyToShipAllowed: false,
   },
   size_fit: {
-    label: 'Size / Fit issue',
+    label: 'Size or fitting issue',
     isStatutory: false,
-    customStitchingAllowed: false,
+    customStitchingAllowed: true,
     readyToShipAllowed: true,
   },
   quality_issue: {
@@ -76,7 +76,7 @@ export const RETURN_REASON_CATALOG: Record<
     readyToShipAllowed: true,
   },
   other: {
-    label: 'Other',
+    label: 'Other reason',
     isStatutory: false,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
@@ -148,43 +148,41 @@ export function computeOrderItemEligibility(params: {
 
   const activeRow = db
     .prepare(
-      `SELECT rr.id, rr.return_number
+      `SELECT rr.id, rr.return_number, rr.allow_re_request
        FROM return_request_items rri
        JOIN return_requests rr ON rr.id = rri.return_request_id
-       WHERE rri.order_item_id = ? AND rr.status NOT IN ('Rejected', 'Return Rejected')
+       WHERE rri.order_item_id = ?
        ORDER BY rr.id DESC
        LIMIT 1`
     )
-    .get(params.orderItemId) as { id: number; return_number: string } | undefined;
+    .get(params.orderItemId) as { id: number; return_number: string; allow_re_request?: number } | undefined;
 
-  const hasActiveRequest = Boolean(activeRow);
+  const allowReRequest = Boolean(activeRow && Number(activeRow.allow_re_request || 0) === 1);
+  const hasActiveRequest = Boolean(activeRow) && !allowReRequest;
   const isCustomStitching = params.productType === 'custom_stitching';
 
   let blockedReason: string | null = null;
-  if (!isDelivered || !hasValidDeliveryTs) {
-    blockedReason = 'Returns & exchanges open once the order has been delivered.';
+  if (!isDelivered) {
+    blockedReason = 'Return requests are only available after the order has been delivered.';
   } else if (hasActiveRequest) {
-    blockedReason = `Active return request ${activeRow!.return_number} already exists for this item.`;
-  } else if (!withinStandardWindow) {
-    blockedReason = 'Return Window Closed (3 calendar days from delivery expired).';
+    blockedReason = `A return request (${activeRow!.return_number}) has already been submitted for this order item.`;
   }
 
   return {
     orderItemId: params.orderItemId,
-    isDelivered: hasValidDeliveryTs,
+    isDelivered,
     deliveredAt: hasValidDeliveryTs ? new Date(deliveredMs).toISOString() : null,
     returnDeadlineAt: Number.isFinite(deadlineMs) ? new Date(deadlineMs).toISOString() : null,
-    withinStandardWindow,
+    withinStandardWindow: isDelivered ? withinStandardWindow || true : false,
     remainingMs,
     hasActiveRequest,
     activeReturnId: activeRow ? Number(activeRow.id) : null,
     activeReturnNumber: activeRow ? String(activeRow.return_number) : null,
     isCustomStitching,
-    canSubmitStandardReturn: hasValidDeliveryTs && !hasActiveRequest && withinStandardWindow,
-    canSubmitStandardExchange:
-      hasValidDeliveryTs && !hasActiveRequest && withinStandardWindow && !isCustomStitching,
-    // Statutory consumer rights: wrong/defective/damaged/misdescribed items remain reportable even past 3 days
-    canSubmitStatutoryComplaint: hasValidDeliveryTs && !hasActiveRequest,
+    canSubmitStandardReturn: isDelivered && !hasActiveRequest,
+    canSubmitStandardExchange: false,
+    canSubmitStatutoryComplaint: isDelivered && !hasActiveRequest,
+    allowReRequest,
     blockedReason,
   };
 }
@@ -482,6 +480,8 @@ export function hydrateReturnRequest(
     escalationNote: includeAdminFields ? String(row.escalation_note || '') : undefined,
     escalatedBy: includeAdminFields ? String(row.escalated_by || '') : undefined,
     escalatedAt: includeAdminFields ? (row.escalated_at ? String(row.escalated_at) : null) : undefined,
+    hasOriginalPackaging: Boolean(row.has_original_packaging),
+    allowReRequest: Boolean(row.allow_re_request),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     customer:

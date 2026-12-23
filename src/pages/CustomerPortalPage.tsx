@@ -44,11 +44,23 @@ function resolveSafeRedirect(routeStr: string): string {
 }
 
 export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthMode?: 'login' | 'register' }) {
-  const { route, customerUser, customerToken, setCustomerAuth, navigate, showToast, wishlistIds } = useStore();
+  const { route, customerUser, customerToken, setCustomerAuth, navigate, goBack, showToast, wishlistIds } = useStore();
   const prefersReducedMotion = useReducedMotion();
 
-  // Dashboard state
-  const [tab, setTab] = useState<CustomerPortalTab>('overview');
+  // Dashboard state synced with URL query ?tab= for Back/Forward support
+  const tabFromUrl = React.useMemo<CustomerPortalTab>(() => {
+    const queryPart = (route || '').split('?')[1] || '';
+    const raw = new URLSearchParams(queryPart).get('tab') || '';
+    const allowed: CustomerPortalTab[] = ['overview', 'orders', 'account', 'wishlist', 'support'];
+    return allowed.includes(raw as CustomerPortalTab) ? (raw as CustomerPortalTab) : 'overview';
+  }, [route]);
+  const tab = tabFromUrl;
+  const setTab = useCallback(
+    (nextTab: CustomerPortalTab) => {
+      navigate(nextTab === 'overview' ? '/customer' : `/customer?tab=${nextTab}`);
+    },
+    [navigate]
+  );
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [ordersCount, setOrdersCount] = useState<number>(0);
   const [activeOrderNumbers, setActiveOrderNumbers] = useState<string[]>([]);
@@ -120,11 +132,11 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
         <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4 border-b border-[#FAF9F7]/10">
           <button
             type="button"
-            onClick={() => navigate('/')}
+            onClick={() => goBack('/')}
             className="inline-flex items-center gap-2 min-h-[40px] px-2 py-1 text-xs font-medium text-[#C9C2B6] hover:text-[#FFFFFF] cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
-            <span>Welcome</span>
+            <span>Back</span>
           </button>
           <span className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#C9C2B6]">
             STYLE WITHOUT LIMITS.
@@ -141,7 +153,7 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
             <CustomerAuthForm
               variant="page"
               initialMode={initialAuthMode}
-              onSuccess={() => navigate(targetAfterAuth)}
+              onSuccess={() => navigate(targetAfterAuth, { replace: true })}
             />
           </div>
         </motion.div>

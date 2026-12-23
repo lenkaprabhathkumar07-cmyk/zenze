@@ -29,6 +29,7 @@ import {
   Settings,
   Share2,
   ShieldCheck,
+  Shirt,
   Sparkles,
   Timer,
   Trash2,
@@ -37,6 +38,8 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { CustomerPreRequestsTab } from '../components/CustomerPreRequestsTab';
+import { CustomerReturnModal } from '../components/CustomerReturnModal';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -127,6 +130,17 @@ function formatRemainingWindow(remainingMs: number): string {
   return `${Math.max(1, mins)}m left to return`;
 }
 
+function formatCustomerReturnStatus(status: string): string {
+  if (status === 'Return Requested' || status === 'Request Submitted' || status === 'Admin Review') {
+    return 'Pending Review';
+  }
+  if (status === 'Under Review') return 'Under Review';
+  if (status === 'Approved' || status === 'Return Approved') return 'Approved';
+  if (status === 'Rejected' || status === 'Return Rejected') return 'Rejected';
+  if (status === 'Refund Completed' || status === 'Refunded') return 'Return Completed';
+  return status;
+}
+
 function getReturnStatusPillClass(status: string): string {
   if (status === 'Rejected' || status === 'Return Rejected') {
     return 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]';
@@ -202,6 +216,7 @@ const EXCHANGE_STEP_MAP: Record<string, string> = {
 
 type AccountSection =
   | 'menu'
+  | 'pre_requests'
   | 'rewards'
   | 'addresses'
   | 'language'
@@ -246,6 +261,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     const queryPart = route.split('?')[1] || '';
     const tab = new URLSearchParams(queryPart).get('tab') || '';
     const valid: AccountSection[] = [
+      'pre_requests',
       'rewards',
       'addresses',
       'language',
@@ -270,6 +286,12 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [expandedReturnIds, setExpandedReturnIds] = useState<Record<number, boolean>>({});
+  const [returnModalTarget, setReturnModalTarget] = useState<{
+    orderNumber: string;
+    orderCreatedAt: string;
+    item: CustomerOrderItem;
+    eligibility: ReturnEligibilityInfo;
+  } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
@@ -614,7 +636,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const handleLogout = () => {
     setCustomerAuth(null, null);
     showToast('Signed out from ZENZE.');
-    navigate('/customer');
+    navigate('/login', { replace: true });
   };
 
   if (!customerUser || !customerToken) {
@@ -656,15 +678,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
           </h1>
         </div>
         {wishlistedProducts.length === 0 ? (
-          <div className="py-16 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A]">
-            <p className="text-sm text-[#6B6862] mb-4">No dresses saved to your wishlist yet.</p>
-            <button
-              type="button"
-              onClick={() => navigate('/shop')}
-              className="min-h-[42px] px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
-            >
-              Explore Dresses
-            </button>
+          <div className="py-16 px-5 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A] space-y-2">
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              No Wishlist Items
+            </h2>
+            <p className="text-sm text-[#6B6862] dark:text-[#A39F97]">
+              Your wishlist is currently empty.
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-8">
@@ -712,6 +732,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         subtitle: t.menuMyOrdersSub,
         badgeText: rewards && rewards.totalOrdersCount > 0 ? `${rewards.totalOrdersCount}` : undefined,
         onClick: () => navigate('/orders'),
+      },
+      {
+        id: 'pre_requests',
+        icon: Shirt,
+        title: 'My Pre-Requests',
+        subtitle: 'Track Girls & Boys sourcing requests, 24-hour updates & availability',
+        onClick: () => setAccountSection('pre_requests'),
       },
       {
         id: 'rewards',
@@ -1028,10 +1055,11 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
           </>
         ) : (
           <div className="bg-[#FFFFFF] dark:bg-[#16161A] rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] p-4 sm:p-6 space-y-5 shadow-xs">
-            {loadingOverview && !overview ? (
+            {loadingOverview && !overview && activeSection !== 'pre_requests' ? (
               <p className="text-sm text-[#6B6862]">Loading your account details...</p>
             ) : (
               <>
+                {activeSection === 'pre_requests' && <CustomerPreRequestsTab />}
                 {/* MY REWARDS SUB-VIEW (Genuine Backend Data Only) */}
                 {activeSection === 'rewards' && rewards && (
                   <div className="space-y-5">
@@ -1888,15 +1916,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       {loadingOrders ? (
         <p className="text-sm text-[#6B6862]">Loading your orders...</p>
       ) : orders.length === 0 ? (
-        <div className="py-16 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A]">
-          <p className="text-sm text-[#6B6862] mb-4">You haven't placed any orders yet.</p>
-          <button
-            type="button"
-            onClick={() => navigate('/shop')}
-            className="min-h-[42px] px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
-          >
-            Start Shopping
-          </button>
+        <div className="py-16 px-5 text-center border border-[#E8E4DC] dark:border-[#27272C] rounded-xl bg-[#FFFFFF] dark:bg-[#16161A] space-y-2">
+          <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            No Orders Yet
+          </h2>
+          <p className="text-sm text-[#6B6862] dark:text-[#A39F97]">
+            You haven&apos;t placed any orders yet.
+          </p>
         </div>
       ) : (
         <div className="space-y-6">
@@ -2142,6 +2168,26 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               {formatINR(item.unit_price * item.quantity)}
                             </div>
 
+                            {order.order_status === 'Delivered' &&
+                              elig &&
+                              elig.canSubmitStandardReturn && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReturnModalTarget({
+                                      orderNumber: order.order_number,
+                                      orderCreatedAt: order.created_at,
+                                      item,
+                                      eligibility: elig,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#8C1D2F] hover:bg-[#701625] text-white transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Return Dress</span>
+                                </button>
+                              )}
+
                             {order.order_status === 'Delivered' && elig?.hasActiveRequest && itemReturnReq && (
                               <div className="flex flex-col items-end gap-1.5">
                                 <button
@@ -2155,7 +2201,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                   className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
                                 >
                                   <RotateCcw className="w-3 h-3" />
-                                  <span>Track {itemReturnReq.returnNumber}</span>
+                                  <span>
+                                    {formatCustomerReturnStatus(itemReturnReq.status)} · {itemReturnReq.returnNumber}
+                                  </span>
                                 </button>
                               </div>
                             )}
@@ -2275,8 +2323,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                   rr.status
                                 )}`}
                               >
-                                {rr.status}
+                                {formatCustomerReturnStatus(rr.status)}
                               </span>
+                              {rr.hasOriginalPackaging && (
+                                <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#DCFCE7]/70 dark:bg-[#14532D]/50 text-[#166534] dark:text-[#BBF7D0]">
+                                  Original Box Confirmed
+                                </span>
+                              )}
                               <span className="text-[11px] px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#C5C0B8]">
                                 {rr.requestType === 'exchange' ? 'Exchange' : 'Return'}
                               </span>
@@ -2619,6 +2672,21 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
             );
           })}
         </div>
+      )}
+
+      {returnModalTarget && customerToken && (
+        <CustomerReturnModal
+          orderNumber={returnModalTarget.orderNumber}
+          orderCreatedAt={returnModalTarget.orderCreatedAt}
+          item={returnModalTarget.item}
+          eligibility={returnModalTarget.eligibility}
+          customerToken={customerToken}
+          onClose={() => setReturnModalTarget(null)}
+          onSubmitted={() => {
+            setReturnModalTarget(null);
+            void loadOrders();
+          }}
+        />
       )}
     </div>
   );

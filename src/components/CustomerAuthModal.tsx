@@ -26,7 +26,7 @@ export function CustomerAuthModal() {
             setAuthModalOpen(false);
             const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
             if (currentPath === '/') {
-              navigate('/style-select');
+              navigate('/style-select', { replace: true });
             }
           }}
         />

@@ -148,17 +148,23 @@ export function computeMissionSteps(
   }
 
   if (sceneCfg.mechanism.inputMode === 'switch_pattern' && sceneCfg.switches.length > 0) {
-    const req = sceneCfg.switches.filter((sw) => !sw.disarmsTrapId && !sw.revealsSecretId);
+    const nodeSwitches = sceneCfg.switches.filter((sw) =>
+      sw.id.toUpperCase().startsWith('SW_NODE_')
+    );
+    const req =
+      nodeSwitches.length > 0
+        ? nodeSwitches
+        : sceneCfg.switches.filter((sw) => !sw.disarmsTrapId && !sw.revealsSecretId);
     const activeCount = req.filter((sw) => toggledSwitches.has(sw.id)).length;
-    const totalReq = req.length || sceneCfg.switches.length;
+    const totalReq = nodeSwitches.length >= 2 ? nodeSwitches.length - 1 : req.length || sceneCfg.switches.length;
+    const hasExtra = nodeSwitches.length >= 2 && activeCount > totalReq;
     rawSteps.push({
       id: 'toggle_switches',
-      title: `Set Switches (${activeCount}/${totalReq})`,
-      detail: 'Activate the switches matching your clue pattern.',
-      done:
-        savedDone.has('toggle_switches') ||
-        mechSolved ||
-        (req.length > 0 && activeCount >= req.length),
+      title: `Set Conduit Switches (${hasExtra ? activeCount : Math.min(activeCount, totalReq)}/${totalReq})`,
+      detail: hasExtra
+        ? 'Too many levers are engaged — turn OFF the shorted bypass switch shown in the inspection sheet.'
+        : 'Flip only the active conduit switches matching the wiring schematic.',
+      done: savedDone.has('toggle_switches') || mechSolved,
     });
   }
 

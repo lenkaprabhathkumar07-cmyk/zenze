@@ -1,0 +1,188 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { formatINR } from '../lib/format';
+import { isGirlsParentSection, isMensParentSection } from '../shared/gender';
+import type { Product } from '../shared/types';
+import { SmartImage } from './SmartImage';
+
+interface DepartmentProductGalleryProps {
+  department: 'Mens' | 'Girls';
+  readyMadeOnly?: boolean;
+}
+
+function getProductImage(product: Product): string {
+  const firstAvailableVariant = product.variants.find((v) => v.isEnabled && v.images?.length > 0);
+  return firstAvailableVariant?.images?.[0] || product.primaryImages?.[0] || '';
+}
+
+function getProductPrice(product: Product): number {
+  const basePrice = Number(product.priceBreakdown?.unitTotal ?? 0);
+  return Number.isFinite(basePrice) && basePrice >= 0 ? basePrice : 0;
+}
+
+export function DepartmentProductGallery({
+  department,
+  readyMadeOnly = false,
+}: DepartmentProductGalleryProps) {
+  const { route, products, loadingStore, navigate, getPageState, setPageState } = useStore();
+  const isGirls = department === 'Girls';
+  const stateKey = isGirls ? 'girls_gallery_search' : 'mens_gallery_search';
+
+  const [search, setSearch] = useState(() => getPageState(stateKey, ''));
+  const activeRouteRef = useRef(route);
+
+  useEffect(() => {
+    if (activeRouteRef.current !== route) {
+      activeRouteRef.current = route;
+      setSearch(getPageState(stateKey, ''));
+      return;
+    }
+    setPageState(stateKey, search);
+  }, [route, search, stateKey, getPageState, setPageState]);
+
+  // Strictly real database products belonging to this department only — zero cross-category mixing.
+  const departmentProducts = useMemo(() => {
+    return products.filter((p) => {
+      if (p.isPublished === false) return false;
+      if (readyMadeOnly && p.productType !== 'ready_to_ship') return false;
+      return isGirls
+        ? isGirlsParentSection(p.parentSection)
+        : isMensParentSection(p.parentSection);
+    });
+  }, [products, isGirls, readyMadeOnly]);
+
+  // Search filters strictly by product name within this department.
+  const filteredProducts = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return departmentProducts;
+    return departmentProducts.filter((p) => p.name.toLowerCase().includes(query));
+  }, [departmentProducts, search]);
+
+  const searchPlaceholder = isGirls ? "Search girls' dresses..." : "Search men's clothing...";
+  const searchLabel = isGirls ? "Search girls' dresses by name" : "Search men's clothing by name";
+
+  return (
+    <div
+      className={`min-h-[calc(100dvh-4rem)] w-full ${
+        isGirls
+          ? 'bg-[#FCF9F6] dark:bg-[#0F0E10]'
+          : 'bg-[#FAF9F7] dark:bg-[#0E0E10]'
+      } text-[#141413] dark:text-[#F5F3EE]`}
+    >
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-16 sm:pb-24 space-y-8 sm:space-y-12">
+        {/* Element 1: Clean Search Bar */}
+        <div className="max-w-xl mx-auto">
+          <div className="relative group">
+            <Search
+              className="w-4 h-4 text-[#B39458] dark:text-[#D4B475] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchLabel}
+              className={`w-full min-h-[48px] sm:min-h-[52px] pl-11 pr-11 py-3 rounded-full border text-sm text-[#141413] dark:text-[#FAF9F7] placeholder:text-[#8E877B] dark:placeholder:text-[#7E786E] outline-none transition-all duration-200 ${
+                isGirls
+                  ? 'border-[#E6DBD0] dark:border-[#2C282B] bg-[#FFFFFF] dark:bg-[#171518] focus:border-[#D4B475] focus:ring-2 focus:ring-[#D4B475]/20 shadow-[0_6px_24px_-14px_rgba(20,16,12,0.16)]'
+                  : 'border-[#E4DED3] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#151519] focus:border-[#D4B475] focus:ring-2 focus:ring-[#D4B475]/20 shadow-[0_6px_24px_-14px_rgba(20,20,19,0.16)]'
+              }`}
+            />
+            {search.trim() !== '' && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[#7A7368] hover:text-[#141413] dark:hover:text-[#FAF9F7] hover:bg-[#F3EFE8] dark:hover:bg-[#242429] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Element 2: Uploaded Product Gallery */}
+        {loadingStore && products.length === 0 ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div key={idx} className="space-y-3 animate-pulse">
+                <div className="aspect-[3/4] w-full rounded-xl bg-[#ECE7DE] dark:bg-[#1B1B20]" />
+                <div className="h-3.5 w-3/4 rounded bg-[#ECE7DE] dark:bg-[#1B1B20]" />
+                <div className="h-3.5 w-1/3 rounded bg-[#ECE7DE] dark:bg-[#1B1B20]" />
+              </div>
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="max-w-md mx-auto py-16 px-6 text-center space-y-4">
+            <div className="flex items-center justify-center gap-3">
+              <span className="h-px w-10 bg-[#D4B475]/55" />
+              <span className="w-1.5 h-1.5 rotate-45 bg-[#D4B475]" />
+              <span className="h-px w-10 bg-[#D4B475]/55" />
+            </div>
+            <p className="font-display text-2xl font-medium text-[#141413] dark:text-[#FAF9F7]">
+              {search.trim()
+                ? isGirls
+                  ? 'No matching dresses found'
+                  : 'No matching clothing found'
+                : isGirls
+                  ? "No girls' dresses available yet"
+                  : "No men's products available yet"}
+            </p>
+            {search.trim() && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="inline-flex items-center justify-center min-h-[40px] px-5 rounded-full border border-[#D4B475]/60 hover:bg-[#D4B475]/10 text-xs font-medium tracking-[0.14em] uppercase text-[#8A6D32] dark:text-[#E8CE96] transition-colors cursor-pointer"
+              >
+                Clear Search
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10 lg:gap-x-7 lg:gap-y-12">
+            {filteredProducts.map((product) => {
+              const imageSrc = getProductImage(product);
+              const price = getProductPrice(product);
+              return (
+                <button
+                  key={product.id}
+                  type="button"
+                  onClick={() => navigate(`/product/${product.slug}`)}
+                  className="group text-left flex flex-col w-full min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4B475] rounded-xl"
+                >
+                  <div
+                    className={`relative aspect-[3/4] w-full overflow-hidden rounded-xl border transition-all duration-300 ${
+                      isGirls
+                        ? 'bg-[#F5EEE8] dark:bg-[#191618] border-[#EAE0D7] dark:border-[#2B2629] group-hover:border-[#D4B475]/75 group-hover:shadow-[0_18px_40px_-24px_rgba(140,104,52,0.3)]'
+                        : 'bg-[#F0ECE4] dark:bg-[#17171B] border-[#E7E2D8] dark:border-[#27272C] group-hover:border-[#D4B475]/75 group-hover:shadow-[0_18px_40px_-24px_rgba(20,20,19,0.28)]'
+                    }`}
+                  >
+                    <SmartImage
+                      src={imageSrc}
+                      alt={product.name}
+                      className="w-full h-full object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                    />
+                  </div>
+
+                  <div className="pt-3.5 sm:pt-4 space-y-1.5 min-w-0">
+                    <h2 className="text-[13px] sm:text-[15px] font-medium text-[#141413] dark:text-[#FAF9F7] leading-snug line-clamp-2 group-hover:text-[#8A6D32] dark:group-hover:text-[#E8CE96] transition-colors">
+                      {product.name}
+                    </h2>
+                    <div className="flex items-center gap-2.5">
+                      <span className="h-px w-4 bg-[#D4B475]/70 transition-all duration-300 group-hover:w-7 group-hover:bg-[#D4B475]" />
+                      <p className="font-mono-tabular text-sm sm:text-[15px] font-semibold text-[#141413] dark:text-[#FAF9F7]">
+                        {formatINR(price)}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

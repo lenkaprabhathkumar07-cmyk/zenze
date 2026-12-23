@@ -40,6 +40,35 @@ function seededRand(seed: number): () => number {
   };
 }
 
+const MAX_BITMAP_CACHE = 48;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, limit = MAX_BITMAP_CACHE): V {
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+  return val;
+}
+
+interface PbrCanvasSet {
+  albedo: HTMLCanvasElement;
+  bump: HTMLCanvasElement;
+  rough: HTMLCanvasElement;
+}
+
+const floorBitmapCache = new Map<string, PbrCanvasSet>();
+const wallBitmapCache = new Map<string, PbrCanvasSet>();
+const woodBitmapCache = new Map<string, PbrCanvasSet>();
+const rugBitmapCache = new Map<string, HTMLCanvasElement>();
+const paintingBitmapCache = new Map<string, HTMLCanvasElement>();
+const noiseTileCache = new Map<string, HTMLCanvasElement>();
+
+let cachedContactShadowCanvas: HTMLCanvasElement | null = null;
+let cachedSoftGlowCanvas: HTMLCanvasElement | null = null;
+let cachedLeafCanvas: HTMLCanvasElement | null = null;
+let cachedRainStreakCanvas: HTMLCanvasElement | null = null;
+
 function addSurfaceNoise(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -48,14 +77,39 @@ function addSurfaceNoise(
   seed: number,
   step = 4
 ): void {
-  const rnd = seededRand(seed);
-  for (let y = 0; y < h; y += step) {
-    for (let x = 0; x < w; x += step) {
-      const v = Math.floor(rnd() * 255);
-      ctx.fillStyle = `rgba(${v},${v},${v},${alpha})`;
-      ctx.fillRect(x, y, step, step);
+  const tileKey = `${seed}|${Math.round(alpha * 1000)}|${step}`;
+  let tile = noiseTileCache.get(tileKey);
+  if (!tile) {
+    const tileSize = 128;
+    const [tc, tCtx] = makeCanvas(tileSize, tileSize);
+    const imgData = tCtx.createImageData(tileSize, tileSize);
+    const data = imgData.data;
+    const rnd = seededRand(seed);
+    const aByte = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+    const block = Math.max(1, Math.min(8, Math.round(step)));
+    for (let y = 0; y < tileSize; y += block) {
+      for (let x = 0; x < tileSize; x += block) {
+        const v = Math.floor(rnd() * 255);
+        for (let dy = 0; dy < block && y + dy < tileSize; dy++) {
+          for (let dx = 0; dx < block && x + dx < tileSize; dx++) {
+            const idx = ((y + dy) * tileSize + (x + dx)) * 4;
+            data[idx] = v;
+            data[idx + 1] = v;
+            data[idx + 2] = v;
+            data[idx + 3] = aByte;
+          }
+        }
+      }
     }
+    tCtx.putImageData(imgData, 0, 0);
+    tile = setBounded(noiseTileCache, tileKey, tc, 24);
   }
+  const pat = ctx.createPattern(tile, 'repeat');
+  if (!pat) return;
+  ctx.save();
+  ctx.fillStyle = pat;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
 }
 
 function shadeHex(hex: string, factor: number): string {
@@ -70,10 +124,23 @@ export function createProceduralFloorPbr(
   accentHex: string,
   maxAnisotropy: number,
   worldW = 12,
-  worldD = 12
+  worldD = 12,
+  targetSize: 512 | 1024 = 512
 ): PbrTextureSet {
+  const rx = Math.max(2, worldW / 2.4);
+  const ry = Math.max(2, worldD / 2.4);
+  const cacheKey = `${pattern}|${baseHex}|${accentHex}|${targetSize}`;
+  const cached = floorBitmapCache.get(cacheKey);
+  if (cached) {
+    return {
+      map: toTex(cached.albedo, true, maxAnisotropy, rx, ry),
+      bumpMap: toTex(cached.bump, false, maxAnisotropy, rx, ry),
+      roughnessMap: toTex(cached.rough, false, maxAnisotropy, rx, ry),
+    };
+  }
+
   const S = 1024;
-  const TEX = 512;
+  const TEX = targetSize;
   const [albedoC, aCtx] = makeCanvas(TEX, TEX);
   const [bumpC, bCtx] = makeCanvas(TEX, TEX);
   const [roughC, rCtx] = makeCanvas(TEX, TEX);
@@ -412,8 +479,7 @@ export function createProceduralFloorPbr(
   addSurfaceNoise(aCtx, S, S, 0.035, 918, 6);
   addSurfaceNoise(bCtx, S, S, 0.06, 919, 6);
 
-  const rx = Math.max(2, worldW / 2.4);
-  const ry = Math.max(2, worldD / 2.4);
+  setBounded(floorBitmapCache, cacheKey, { albedo: albedoC, bump: bumpC, rough: roughC });
   return {
     map: toTex(albedoC, true, maxAnisotropy, rx, ry),
     bumpMap: toTex(bumpC, false, maxAnisotropy, rx, ry),
@@ -426,10 +492,21 @@ export function createProceduralWallPbr(
   accentHex: string,
   biome: MysteryWorldBiome,
   maxAnisotropy: number,
-  repeatX = 2
+  repeatX = 2,
+  targetSize: 512 | 1024 = 512
 ): PbrTextureSet {
+  const cacheKey = `${wallHex}|${accentHex}|${biome}|${targetSize}`;
+  const cached = wallBitmapCache.get(cacheKey);
+  if (cached) {
+    return {
+      map: toTex(cached.albedo, true, maxAnisotropy, repeatX, 1, true),
+      bumpMap: toTex(cached.bump, false, maxAnisotropy, repeatX, 1, true),
+      roughnessMap: toTex(cached.rough, false, maxAnisotropy, repeatX, 1, true),
+    };
+  }
+
   const S = 1024;
-  const TEX = 512;
+  const TEX = targetSize;
   const [albedoC, aCtx] = makeCanvas(TEX, TEX);
   const [bumpC, bCtx] = makeCanvas(TEX, TEX);
   const [roughC, rCtx] = makeCanvas(TEX, TEX);
@@ -646,6 +723,7 @@ export function createProceduralWallPbr(
   addSurfaceNoise(aCtx, S, S, 0.03, 551, 6);
   addSurfaceNoise(bCtx, S, S, 0.05, 552, 6);
 
+  setBounded(wallBitmapCache, cacheKey, { albedo: albedoC, bump: bumpC, rough: roughC });
   return {
     map: toTex(albedoC, true, maxAnisotropy, repeatX, 1, true),
     bumpMap: toTex(bumpC, false, maxAnisotropy, repeatX, 1, true),
@@ -657,6 +735,14 @@ export function createWoodPbrTextures(
   baseHex = '#4B2E22',
   maxAnisotropy = 8
 ): PbrTextureSet {
+  const cached = woodBitmapCache.get(baseHex);
+  if (cached) {
+    return {
+      map: toTex(cached.albedo, true, maxAnisotropy, 1, 1),
+      bumpMap: toTex(cached.bump, false, maxAnisotropy, 1, 1),
+      roughnessMap: toTex(cached.rough, false, maxAnisotropy, 1, 1),
+    };
+  }
   const S = 512;
   const [albedoC, aCtx] = makeCanvas(S, S);
   const [bumpC, bCtx] = makeCanvas(S, S);
@@ -684,6 +770,7 @@ export function createWoodPbrTextures(
     bCtx.lineTo(x, S);
     bCtx.stroke();
   }
+  setBounded(woodBitmapCache, baseHex, { albedo: albedoC, bump: bumpC, rough: roughC });
   return {
     map: toTex(albedoC, true, maxAnisotropy, 1, 1),
     bumpMap: toTex(bumpC, false, maxAnisotropy, 1, 1),
@@ -692,6 +779,10 @@ export function createWoodPbrTextures(
 }
 
 export function createOrientalRugTexture(accentHex: string, maxAnisotropy = 8): THREE.CanvasTexture {
+  const cached = rugBitmapCache.get(accentHex);
+  if (cached) {
+    return toTex(cached, true, maxAnisotropy, 1, 1);
+  }
   const S = 512;
   const [c, ctx] = makeCanvas(S, S);
   ctx.fillStyle = '#4E161E';
@@ -727,10 +818,16 @@ export function createOrientalRugTexture(accentHex: string, maxAnisotropy = 8): 
   ctx.fill();
 
   addSurfaceNoise(ctx, S, S, 0.08, 303, 3);
+  setBounded(rugBitmapCache, accentHex, c);
   return toTex(c, true, maxAnisotropy, 1, 1);
 }
 
 export function createGalleryPaintingTexture(seedIdx: number, accentHex: string): THREE.CanvasTexture {
+  const cacheKey = `${seedIdx}|${accentHex}`;
+  const cached = paintingBitmapCache.get(cacheKey);
+  if (cached) {
+    return toTex(cached, true, 8, 1, 1);
+  }
   const [c, ctx] = makeCanvas(512, 640);
   const skyColors = [
     ['#1B2838', '#415A77', '#D8BA73'],
@@ -767,7 +864,7 @@ export function createGalleryPaintingTexture(seedIdx: number, accentHex: string)
   ctx.lineWidth = 4;
   ctx.strokeRect(22, 22, 468, 596);
   addSurfaceNoise(ctx, 512, 640, 0.05, 811 + seedIdx, 4);
-
+  setBounded(paintingBitmapCache, cacheKey, c);
   return toTex(c, true, 8, 1, 1);
 }
 
@@ -903,4 +1000,118 @@ export function createDocumentTexture(
   tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
+}
+
+/** Soft radial ambient-occlusion decal for grounded props, vehicles, portals, and landmarks. */
+export function createContactShadowTexture(): THREE.CanvasTexture {
+  if (!cachedContactShadowCanvas) {
+    const size = 128;
+    const [c, ctx] = makeCanvas(size, size);
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, 4, half, half, half);
+    grad.addColorStop(0, 'rgba(0,0,0,0.62)');
+    grad.addColorStop(0.5, 'rgba(0,0,0,0.3)');
+    grad.addColorStop(0.82, 'rgba(0,0,0,0.08)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    cachedContactShadowCanvas = c;
+  }
+  const tex = new THREE.CanvasTexture(cachedContactShadowCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Soft radial glow texture for light pools, waterfall mist, and subtle embers. */
+export function createSoftGlowTexture(): THREE.CanvasTexture {
+  if (!cachedSoftGlowCanvas) {
+    const size = 128;
+    const [c, ctx] = makeCanvas(size, size);
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, 'rgba(255,255,255,0.92)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.42)');
+    grad.addColorStop(0.75, 'rgba(255,255,255,0.08)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    cachedSoftGlowCanvas = c;
+  }
+  const tex = new THREE.CanvasTexture(cachedSoftGlowCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Crisp leaf silhouette texture for subtle downwind forest foliage drift. */
+export function createLeafTexture(): THREE.CanvasTexture {
+  if (!cachedLeafCanvas) {
+    const size = 64;
+    const [c, ctx] = makeCanvas(size, size);
+    ctx.translate(size / 2, size / 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(0, -24);
+    ctx.bezierCurveTo(18, -14, 16, 12, 0, 24);
+    ctx.bezierCurveTo(-16, 12, -18, -14, 0, -24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(0, 22);
+    ctx.stroke();
+    cachedLeafCanvas = c;
+  }
+  const tex = new THREE.CanvasTexture(cachedLeafCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Thin translucent rain-streak texture for wet outdoor city/colony scenes. */
+export function createRainStreakTexture(): THREE.CanvasTexture {
+  if (!cachedRainStreakCanvas) {
+    const [c, ctx] = makeCanvas(16, 128);
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, 'rgba(210,235,255,0)');
+    grad.addColorStop(0.45, 'rgba(210,235,255,0.55)');
+    grad.addColorStop(0.85, 'rgba(235,248,255,0.85)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(6, 0, 4, 128);
+    cachedRainStreakCanvas = c;
+  }
+  const tex = new THREE.CanvasTexture(cachedRainStreakCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Warms only the selected level's procedural PBR bitmaps in the browser cache
+ * before the WebGL scene finishes initializing.
+ */
+export function prewarmLevelPbrBitmaps(
+  opts: {
+    floorPattern: Mystery3DFloorPattern;
+    floorHex: string;
+    wallHex: string;
+    accentHex: string;
+    biome: MysteryWorldBiome;
+    targetSize?: 512 | 1024;
+  }
+): void {
+  if (typeof document === 'undefined') return;
+  const size = opts.targetSize ?? 512;
+  const f = createProceduralFloorPbr(opts.floorPattern, opts.floorHex, opts.accentHex, 4, 12, 12, size);
+  f.map.dispose();
+  f.bumpMap.dispose();
+  f.roughnessMap.dispose();
+  const w = createProceduralWallPbr(opts.wallHex, opts.accentHex, opts.biome, 4, 2, size);
+  w.map.dispose();
+  w.bumpMap.dispose();
+  w.roughnessMap.dispose();
 }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { listStaff, logBusinessAudit, updateParcelStatus } from './business.ts';
+import { restoreOrderInventoryOnCancellation } from './inventoryService.ts';
 import type {
   EmployeeMonitoringSummary,
   PermissionKey,
@@ -915,9 +916,16 @@ export function updateSupportTicket(
       | { id: number; order_status: string; order_number: string }
       | undefined;
     if (orderRow && !['Delivered', 'Cancelled'].includes(orderRow.order_status)) {
+      const prevStatus = String(orderRow.order_status);
       db.prepare(`UPDATE orders SET order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(
         orderRow.id
       );
+      restoreOrderInventoryOnCancellation({
+        orderId: orderRow.id,
+        previousOrderStatus: prevStatus,
+        actorEmail: actor.email,
+        note: `Order cancelled via Support Ticket ${String(existing.ticket_number)}`,
+      });
       const parcelRow = db
         .prepare(`SELECT id FROM parcels WHERE order_id = ?`)
         .get(orderRow.id) as { id: number } | undefined;

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   BadgeIndianRupee,
   Building2,
@@ -71,7 +72,7 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export function StaffPortal() {
-  const { staffUser, staffToken, setStaffAuth, theme, toggleTheme, route, navigate, refreshStorefront } =
+  const { staffUser, staffToken, setStaffAuth, theme, toggleTheme, route, navigate, goBack, refreshStorefront } =
     useStore();
 
   const [identifier, setIdentifier] = useState('');
@@ -425,6 +426,20 @@ export function StaffPortal() {
             >
               <Menu className="w-4 h-4" />
             </button>
+            {activeNav !== 'overview' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeNav === 'add_product') setEditingProduct(null);
+                  goBack('/staff');
+                }}
+                aria-label="Back to previous staff page"
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1B1B20] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] text-xs font-medium shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
             <span className="truncate">
               <span className="hidden sm:inline">Employee Portal / </span>
               <strong className="text-[#141413] dark:text-[#F5F3EE]">

@@ -65,6 +65,7 @@ import {
   qualifyReferralVisitOrSignup,
   registerSmartAdminAndTaskRoutes,
 } from './smartRoutes.ts';
+import { registerPreRequestRoutes } from './preRequest.ts';
 
 function hashSignal(raw: string): string {
   return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 16);
@@ -218,6 +219,17 @@ import {
   saveSupportCenterSettings,
   setManualOrderStatus,
 } from './featureService.ts';
+import {
+  InsufficientStockError,
+  addStockArrival,
+  findExistingOrderByIdempotencyKey,
+  getAdminInventoryOverview,
+  getLiveProductStock,
+  logInventoryMovement,
+  normalizeIdempotencyKey,
+  reserveReadyStockLine,
+  syncVariantOutOfStockFlag,
+} from './inventoryService.ts';
 
 function parseJsonObject(raw: unknown): Record<string, unknown> {
   try {
@@ -843,39 +855,6 @@ export function registerApiRoutes(app: Express): void {
     res.json({ products });
   });
 
-  app.get('/api/products/compare', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const rawIds = typeof req.query.ids === 'string' ? req.query.ids : '';
-    const ids = Array.from(
-      new Set(
-        rawIds
-          .split(',')
-          .map((s) => Number(s.trim()))
-          .filter((n) => Number.isInteger(n) && n > 0)
-      )
-    );
-    if (ids.length > 3) {
-      res.status(400).json({ error: 'You can compare up to 3 dresses at a time.' });
-      return;
-    }
-    if (ids.length === 0) {
-      res.json({ products: [] });
-      return;
-    }
-    const placeholders = ids.map(() => '?').join(',');
-    const rows = db
-      .prepare(`SELECT * FROM products WHERE id IN (${placeholders}) AND is_published = 1`)
-      .all(...ids) as Array<Record<string, unknown>>;
-    const salesMap = getProductSalesCountsMap();
-    const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
-      userId: req.user?.id ?? null,
-      sessionKey: getRequestTaskSessionKey(req),
-    });
-    const hydrated = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
-    const byId = new Map(hydrated.map((p) => [p.id, p]));
-    const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
-    res.json({ products: ordered });
-  });
-
   app.get('/api/recommendations', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const rawProductId = req.query.productId || req.query.currentProductId;
     const productId = rawProductId ? Number(rawProductId) : null;
@@ -1011,6 +990,17 @@ export function registerApiRoutes(app: Express): void {
       sessionKey: getRequestTaskSessionKey(req),
     });
     res.json({ product: hydrateProduct(row, false, salesMap, unlockedIds) });
+  });
+
+  app.get('/api/products/:slug/stock', (_req: AuthenticatedRequest, res: Response) => {
+    const slug = String(_req.params.slug || '').trim();
+    const live = getLiveProductStock(slug);
+    if (!live) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json(live);
   });
 
   app.post('/api/pricing/preview', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2659,6 +2649,36 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
 
+      const idempotencyKey = normalizeIdempotencyKey(
+        (body as { idempotencyKey?: unknown }).idempotencyKey ?? req.headers['x-idempotency-key']
+      );
+      if (idempotencyKey) {
+        const dupOrder = findExistingOrderByIdempotencyKey(idempotencyKey, req.user!.id);
+        if (dupOrder) {
+          const dupItems = db
+            .prepare(`SELECT id, product_id, variant_id, product_name, product_type, color_name, color_hex, color_image_url, size_code, quantity, unit_price FROM order_items WHERE order_id = ?`)
+            .all(Number(dupOrder.id));
+          res.status(200).json({
+            orderId: Number(dupOrder.id),
+            orderNumber: String(dupOrder.order_number),
+            totalAmount: Number(dupOrder.total_amount),
+            dueNow: Number(dupOrder.amount_paid || 0),
+            remainingBalance: Number(dupOrder.remaining_balance || dupOrder.total_amount),
+            paymentMethod: String(dupOrder.payment_method || 'COD'),
+            paymentStatus: String(dupOrder.payment_status || 'pending'),
+            amountPaid: Number(dupOrder.amount_paid || 0),
+            codConfirmed: true,
+            orderConfirmedAt: dupOrder.order_confirmed_at ?? null,
+            promisedDeliveryDeadline: dupOrder.promised_delivery_deadline ?? null,
+            fourDayGuaranteeEligible: Boolean(dupOrder.four_day_guarantee_eligible),
+            deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(dupOrder),
+            items: dupItems,
+            duplicatePrevented: true,
+          });
+          return;
+        }
+      }
+
       const addressValidation = validateCheckoutAddress(
         body.address as Record<string, unknown> | undefined
       );
@@ -2707,7 +2727,13 @@ export function registerApiRoutes(app: Express): void {
 
       for (let idx = 0; idx < body.items.length; idx++) {
         const item = body.items[idx];
-        const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+        const rawQty = Number(item.quantity);
+        if (!Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty < 1 || rawQty > 99) {
+          res.status(400).json({ error: 'Item quantity must be a whole number between 1 and 99.' });
+          return;
+        }
+        const qty = rawQty;
+        item.quantity = qty;
         const prod = db
           .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
           .get(item.productId) as Record<string, unknown> | undefined;
@@ -2936,6 +2962,34 @@ export function registerApiRoutes(app: Express): void {
 
       db.exec('BEGIN IMMEDIATE;');
       try {
+        if (idempotencyKey) {
+          const raceDup = findExistingOrderByIdempotencyKey(idempotencyKey, req.user!.id);
+          if (raceDup) {
+            db.exec('COMMIT;');
+            const dupItems = db
+              .prepare(`SELECT id, product_id, variant_id, product_name, product_type, color_name, color_hex, color_image_url, size_code, quantity, unit_price FROM order_items WHERE order_id = ?`)
+              .all(Number(raceDup.id));
+            res.status(200).json({
+              orderId: Number(raceDup.id),
+              orderNumber: String(raceDup.order_number),
+              totalAmount: Number(raceDup.total_amount),
+              dueNow: Number(raceDup.amount_paid || 0),
+              remainingBalance: Number(raceDup.remaining_balance || raceDup.total_amount),
+              paymentMethod: String(raceDup.payment_method || 'COD'),
+              paymentStatus: String(raceDup.payment_status || 'pending'),
+              amountPaid: Number(raceDup.amount_paid || 0),
+              codConfirmed: true,
+              orderConfirmedAt: raceDup.order_confirmed_at ?? null,
+              promisedDeliveryDeadline: raceDup.promised_delivery_deadline ?? null,
+              fourDayGuaranteeEligible: Boolean(raceDup.four_day_guarantee_eligible),
+              deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(raceDup),
+              items: dupItems,
+              duplicatePrevented: true,
+            });
+            return;
+          }
+        }
+
         const orderRes = db
           .prepare(
             `INSERT INTO orders (
@@ -2946,8 +3000,9 @@ export function registerApiRoutes(app: Express): void {
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
               order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
               order_pricing_type, task_session_key,
-              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
+              idempotency_key, stock_reserved, stock_restored
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
           )
           .run(
             orderNumber,
@@ -2980,7 +3035,9 @@ export function registerApiRoutes(app: Express): void {
             allItemsGuaranteeEligible ? 1 : 0,
             promisedDeliveryDeadline,
             deliveryCharge,
-            initialDeliveryDelayStatus
+            initialDeliveryDelayStatus,
+            idempotencyKey,
+            hasReady ? 1 : 0
           );
 
         if (appliedCouponId) {
@@ -3032,27 +3089,18 @@ export function registerApiRoutes(app: Express): void {
           }
 
           if (item.product.product_type === 'ready_to_ship') {
-            if (isCodOrder) {
-              const deduct = db
-                .prepare(
-                  `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
-                )
-                .run(Number(item.input.quantity), Number(item.variant.id), String(item.input.sizeCode), Number(item.input.quantity));
-              if (deduct.changes !== 1) {
-                throw new CheckoutValidationError(
-                  `Insufficient stock for ${String(item.product.name)} (${itemVariantLabel}, Size ${String(item.input.sizeCode)}).`
-                );
-              }
-            } else {
-              const invCheck = db
-                .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-                .get(Number(item.variant.id), String(item.input.sizeCode)) as { stock_qty: number } | undefined;
-              if (!invCheck || invCheck.stock_qty < Number(item.input.quantity)) {
-                throw new CheckoutValidationError(
-                  `Insufficient stock for ${String(item.product.name)} (${itemVariantLabel}, Size ${String(item.input.sizeCode)}).`
-                );
-              }
-            }
+            reserveReadyStockLine({
+              productId: Number(item.product.id),
+              variantId: Number(item.variant.id),
+              sizeCode: String(item.input.sizeCode),
+              quantity: Number(item.input.quantity),
+              orderId: createdOrderId,
+              orderNumber,
+              productName: String(item.product.name),
+              variantLabel: itemVariantLabel,
+              actorEmail: req.user!.email,
+              eventType: 'order_reserved',
+            });
           }
 
           const colorHex = String(freshVariant.color_hex || item.variant.color_hex || '#141413');
@@ -3183,6 +3231,10 @@ export function registerApiRoutes(app: Express): void {
         emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
       });
     } catch (err) {
+      if (err instanceof InsufficientStockError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
       if (err instanceof CheckoutValidationError) {
         res.status(err.statusCode).json({ error: err.message });
         return;
@@ -3197,7 +3249,23 @@ export function registerApiRoutes(app: Express): void {
       const productId = Number(b.productId);
       const requestedVariantId = b.variantId !== undefined && b.variantId !== null ? Number(b.variantId) : 0;
       const sizeCode = String(b.sizeCode ?? b.size ?? '').trim();
-      const qty = Math.floor(Number(b.quantity || 1));
+      const qty = Number(b.quantity ?? 1);
+      const idempotencyKey = normalizeIdempotencyKey(b.idempotencyKey ?? req.headers['x-idempotency-key']);
+      if (idempotencyKey) {
+        const dupOrder = findExistingOrderByIdempotencyKey(idempotencyKey, req.user?.id ?? null);
+        if (dupOrder) {
+          res.status(200).json({
+            orderId: Number(dupOrder.id),
+            orderNumber: String(dupOrder.order_number),
+            totalAmount: Number(dupOrder.total_amount),
+            paymentMethod: String(dupOrder.payment_method || 'COD'),
+            paymentStatus: String(dupOrder.payment_status || 'pending'),
+            duplicatePrevented: true,
+            message: 'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
+          });
+          return;
+        }
+      }
       const fullName = String(b.fullName ?? '').trim();
       const rawPhone = String(b.phone ?? '').trim();
       const email = String(b.email ?? '').trim().toLowerCase();
@@ -3337,14 +3405,21 @@ export function registerApiRoutes(app: Express): void {
       let orderId = 0;
       db.exec('BEGIN IMMEDIATE;');
       try {
-        const deduct = db
-          .prepare(
-            `UPDATE inventory SET stock_qty = stock_qty - ?, updated_at = datetime('now')
-             WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
-          )
-          .run(qty, Number(variant.id), sizeCode, qty);
-        if (deduct.changes !== 1) {
-          throw new CheckoutValidationError(`Insufficient stock for ${String(prod.name)} (Size ${sizeCode}).`);
+        if (idempotencyKey) {
+          const raceDup = findExistingOrderByIdempotencyKey(idempotencyKey, orderUserId);
+          if (raceDup) {
+            db.exec('COMMIT;');
+            res.status(200).json({
+              orderId: Number(raceDup.id),
+              orderNumber: String(raceDup.order_number),
+              totalAmount: Number(raceDup.total_amount),
+              paymentMethod: String(raceDup.payment_method || 'COD'),
+              paymentStatus: String(raceDup.payment_status || 'pending'),
+              duplicatePrevented: true,
+              message: 'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
+            });
+            return;
+          }
         }
 
         const orderRes = db
@@ -3357,8 +3432,9 @@ export function registerApiRoutes(app: Express): void {
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
               order_status, delivery_mode, whatsapp_dispatch_status, coupon_code, coupon_discount,
               order_pricing_type, task_session_key,
-              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?)`
+              order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
+              idempotency_key, stock_reserved, stock_restored
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?, ?, 1, 0)`
           )
           .run(
             orderNumber,
@@ -3380,10 +3456,24 @@ export function registerApiRoutes(app: Express): void {
             guaranteeEligible ? 1 : 0,
             promisedDeliveryDeadline,
             deliveryCharge,
-            guaranteeEligible ? 'on_time' : 'not_guaranteed'
+            guaranteeEligible ? 'on_time' : 'not_guaranteed',
+            idempotencyKey
           );
 
         orderId = Number(orderRes.lastInsertRowid);
+        reserveReadyStockLine({
+          productId,
+          variantId: Number(variant.id),
+          sizeCode,
+          quantity: qty,
+          orderId,
+          orderNumber,
+          productName: String(prod.name),
+          variantLabel: String(variant.color_name || 'Standard'),
+          actorEmail: email,
+          eventType: 'order_reserved',
+        });
+
         recordOrderStatusHistory(
           orderId,
           'Order Received',
@@ -3444,6 +3534,10 @@ export function registerApiRoutes(app: Express): void {
         message: 'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
       });
     } catch (err) {
+      if (err instanceof InsufficientStockError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
       if (err instanceof CheckoutValidationError) {
         res.status(err.statusCode).json({ error: err.message });
         return;
@@ -3751,6 +3845,7 @@ export function registerApiRoutes(app: Express): void {
       reasonCode?: ReturnReasonCode;
       customerExplanation?: string;
       imageUrls?: string[];
+      hasOriginalPackaging?: boolean;
       replacementVariantId?: number;
       replacementSizeCode?: string;
     };
@@ -3760,6 +3855,21 @@ export function registerApiRoutes(app: Express): void {
     const requestType: ReturnRequestType = body.requestType === 'exchange' ? 'exchange' : 'return';
     const reasonCode = String(body.reasonCode || '') as ReturnReasonCode;
     const customerExplanation = String(body.customerExplanation || '').trim();
+    const hasOriginalPackaging = body.hasOriginalPackaging === true;
+
+    if (requestType === 'exchange') {
+      res.status(400).json({
+        error: 'ZENZE does not provide product exchanges. Please submit a return request instead.',
+      });
+      return;
+    }
+    if (!hasOriginalPackaging) {
+      res.status(400).json({
+        error:
+          'Please confirm that you have the original ZENZE packaging box and will return the dress in its original packaging.',
+      });
+      return;
+    }
 
     if (!orderNumber || !Number.isInteger(orderItemId) || orderItemId <= 0) {
       res.status(400).json({ error: 'Valid order number and order item are required.' });
@@ -3815,13 +3925,6 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Selected reason is specific to custom-stitched items.' });
       return;
     }
-    if (isCustomStitching && requestType === 'exchange') {
-      res.status(400).json({
-        error:
-          'Instant ready-stock exchanges are not available for bespoke custom-stitched garments. Please submit a Return / Defect Review request so our Admin can resolve it manually.',
-      });
-      return;
-    }
 
     const eligibility = computeOrderItemEligibility({
       orderStatus: String(order.order_status),
@@ -3830,57 +3933,20 @@ export function registerApiRoutes(app: Express): void {
       productType,
     });
 
-    if (!eligibility.isDelivered || !eligibility.deliveredAt || !eligibility.returnDeadlineAt) {
-      res.status(400).json({ error: 'Return & exchange requests are only permitted after delivery.' });
+    if (!eligibility.isDelivered) {
+      res.status(400).json({ error: 'Return requests are only permitted after the order has been delivered.' });
       return;
     }
     if (eligibility.hasActiveRequest) {
       res.status(409).json({
-        error: `An active return/exchange request (${eligibility.activeReturnNumber}) already exists for this order item.`,
+        error: `A return request (${eligibility.activeReturnNumber}) has already been submitted for this order item.`,
       });
       return;
     }
 
-    const isStatutoryException = !eligibility.withinStandardWindow && reasonMeta.isStatutory;
-    if (!eligibility.withinStandardWindow && !reasonMeta.isStatutory) {
-      res.status(400).json({
-        error:
-          'Return Window Closed: standard 3-day return period has expired. Wrong, defective, damaged, or misdescribed items remain covered under statutory consumer rights.',
-      });
-      return;
-    }
-
-    let replacementVariant: { id: number; color_name: string } | undefined;
-    let replacementSizeCode = '';
-    let replacementStockQty = 0;
-
-    if (requestType === 'exchange') {
-      const repVarId = Number(body.replacementVariantId);
-      replacementSizeCode = String(body.replacementSizeCode || '').trim();
-      if (!Number.isInteger(repVarId) || repVarId <= 0 || !replacementSizeCode) {
-        res.status(400).json({ error: 'Please select an available replacement colour and size.' });
-        return;
-      }
-      replacementVariant = db
-        .prepare(
-          `SELECT id, color_name FROM product_variants WHERE id = ? AND product_id = ? AND is_enabled = 1`
-        )
-        .get(repVarId, Number(item.product_id)) as { id: number; color_name: string } | undefined;
-      if (!replacementVariant) {
-        res.status(400).json({ error: 'Selected replacement colour variant is unavailable.' });
-        return;
-      }
-      const inv = db
-        .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-        .get(repVarId, replacementSizeCode) as { stock_qty: number } | undefined;
-      replacementStockQty = inv ? Number(inv.stock_qty) : 0;
-      if (replacementStockQty < Number(item.quantity)) {
-        res.status(400).json({
-          error: `Selected replacement (${replacementVariant.color_name}, Size ${replacementSizeCode}) is out of stock (available: ${replacementStockQty}).`,
-        });
-        return;
-      }
-    }
+    const isStatutoryException = reasonMeta.isStatutory;
+    const deliveredSnapshot = eligibility.deliveredAt || String(order.delivered_at || order.created_at || new Date().toISOString());
+    const deadlineSnapshot = eligibility.returnDeadlineAt || new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
 
     const returnNumber = generateReturnNumber();
     let createdReturnId = 0;
@@ -3897,7 +3963,8 @@ export function registerApiRoutes(app: Express): void {
           `SELECT rr.return_number
            FROM return_request_items rri
            JOIN return_requests rr ON rr.id = rri.return_request_id
-           WHERE rri.order_item_id = ? AND rr.status NOT IN ('Rejected', 'Return Rejected')
+           WHERE rri.order_item_id = ? AND rr.allow_re_request = 0
+           ORDER BY rr.id DESC
            LIMIT 1`
         )
         .get(orderItemId) as { return_number: string } | undefined;
@@ -3914,24 +3981,22 @@ export function registerApiRoutes(app: Express): void {
           `INSERT INTO return_requests (
             return_number, order_id, user_id, request_type, reason_code, reason_label,
             customer_explanation, is_statutory_exception, is_custom_stitching,
-            delivered_at_snapshot, return_deadline_at, status, customer_comment
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?)`
+            delivered_at_snapshot, return_deadline_at, status, customer_comment,
+            has_original_packaging, refund_approved, allow_re_request
+          ) VALUES (?, ?, ?, 'return', ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?, 1, 0, 0)`
         )
         .run(
           returnNumber,
           orderId,
           req.user!.id,
-          requestType,
           reasonCode,
           reasonMeta.label,
           customerExplanation,
           isStatutoryException ? 1 : 0,
           isCustomStitching ? 1 : 0,
-          eligibility.deliveredAt,
-          eligibility.returnDeadlineAt,
-          isCustomStitching || reasonMeta.isStatutory
-            ? 'Received and queued for Admin review.'
-            : 'Return requested and awaiting Admin review.'
+          deliveredSnapshot,
+          deadlineSnapshot,
+          'Return request received and awaiting Admin review. Submission does not automatically approve a return or refund.'
         );
       createdReturnId = Number(reqInsert.lastInsertRowid);
 
@@ -3992,27 +4057,7 @@ export function registerApiRoutes(app: Express): void {
         createdReturnId
       );
 
-      if (requestType === 'exchange' && replacementVariant) {
-        db.prepare(
-          `INSERT INTO exchange_records (
-            return_request_id, order_id, original_order_item_id, replacement_product_id,
-            replacement_variant_id, replacement_color_name, replacement_size_code,
-            stock_verified, stock_qty_snapshot, status, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'requested', ?)`
-        ).run(
-          createdReturnId,
-          orderId,
-          orderItemId,
-          Number(item.product_id),
-          replacementVariant.id,
-          replacementVariant.color_name,
-          replacementSizeCode,
-          replacementStockQty,
-          `Customer requested exchange to ${replacementVariant.color_name} / Size ${replacementSizeCode} (stock verified at submission: ${replacementStockQty}).`
-        );
-      }
-
-      const historyNoteParts = [`Submitted ${requestType} request for ${String(item.product_name)} (${reasonMeta.label}).`];
+      const historyNoteParts = [`Submitted return request for ${String(item.product_name)} (${reasonMeta.label}). Original ZENZE packaging box confirmed.`];
       if (isCustomStitching) {
         historyNoteParts.push('Custom-stitched item defect/specification complaint routed for manual Admin review.');
       } else if (isStatutoryException) {
@@ -4396,7 +4441,72 @@ export function registerApiRoutes(app: Express): void {
         res.status(400).json({ error: 'Dress name is required.' });
         return;
       }
-      const productType = b.productType === 'custom_stitching' ? 'custom_stitching' : 'ready_to_ship';
+      const rawProductType = b.productType === 'custom_stitching' ? 'custom_stitching' : 'ready_to_ship';
+      if (b.uploadScope === 'ready_made' && rawProductType !== 'ready_to_ship') {
+        res.status(400).json({
+          error: 'Stitching designs cannot be uploaded under Ready-Made Dresses. Use the Stitching Designs section instead.',
+        });
+        return;
+      }
+      const requestedDept =
+        b.department === 'boys' ? 'boys' : b.department === 'girls' ? 'girls' : null;
+      let targetCategoryId = Number(b.categoryId) || 0;
+      let targetCategoryRow = targetCategoryId
+        ? (db
+            .prepare(`SELECT id, slug, parent_section FROM categories WHERE id = ?`)
+            .get(targetCategoryId) as { id: number; slug: string; parent_section: string } | undefined)
+        : undefined;
+      if (targetCategoryRow && String(targetCategoryRow.slug).toLowerCase() === 'stitching-dresses') {
+        res.status(400).json({
+          error: 'Stitching designs must be uploaded inside Stitching Designs, not Ready-Made Dresses.',
+        });
+        return;
+      }
+      if (requestedDept === 'boys' && (!targetCategoryRow || String(targetCategoryRow.parent_section) !== 'Mens')) {
+        const boysCat = db
+          .prepare(
+            `SELECT id, slug, parent_section FROM categories WHERE parent_section = 'Mens' AND LOWER(slug) != 'stitching-dresses' ORDER BY display_order ASC, id ASC LIMIT 1`
+          )
+          .get() as { id: number; slug: string; parent_section: string } | undefined;
+        if (boysCat) {
+          targetCategoryRow = boysCat;
+          targetCategoryId = boysCat.id;
+        } else {
+          const insCat = db
+            .prepare(
+              `INSERT INTO categories (name, slug, description, parent_section, image_url, display_order, is_active) VALUES (?, ?, ?, 'Mens', '', 10, 1)`
+            )
+            .run('Boys Ready-Made', 'boys-ready-made', 'Ready-made dresses and garments for boys.');
+          targetCategoryId = Number(insCat.lastInsertRowid);
+          targetCategoryRow = { id: targetCategoryId, slug: 'boys-ready-made', parent_section: 'Mens' };
+        }
+      } else if (
+        requestedDept === 'girls' &&
+        (!targetCategoryRow || !['Womens', 'Traditional', 'Special'].includes(String(targetCategoryRow.parent_section)))
+      ) {
+        const girlsCat = db
+          .prepare(
+            `SELECT id, slug, parent_section FROM categories WHERE parent_section IN ('Womens', 'Traditional', 'Special') AND LOWER(slug) != 'stitching-dresses' ORDER BY display_order ASC, id ASC LIMIT 1`
+          )
+          .get() as { id: number; slug: string; parent_section: string } | undefined;
+        if (girlsCat) {
+          targetCategoryRow = girlsCat;
+          targetCategoryId = girlsCat.id;
+        } else {
+          const insCat = db
+            .prepare(
+              `INSERT INTO categories (name, slug, description, parent_section, image_url, display_order, is_active) VALUES (?, ?, ?, 'Womens', '', 1, 1)`
+            )
+            .run('Girls Ready-Made', 'girls-ready-made', 'Ready-made dresses and garments for girls.');
+          targetCategoryId = Number(insCat.lastInsertRowid);
+          targetCategoryRow = { id: targetCategoryId, slug: 'girls-ready-made', parent_section: 'Womens' };
+        }
+      }
+      if (!targetCategoryId) targetCategoryId = 1;
+      const productType = b.uploadScope === 'ready_made' ? 'ready_to_ship' : rawProductType;
+      const priceDisplayMode: 'selling_price' | 'bill_breakdown' =
+        b.priceDisplayMode === 'selling_price' ? 'selling_price' : 'bill_breakdown';
+      const dressModel = String(b.dressModel || '').trim().slice(0, 160);
       const advancePct = Math.min(40, Math.max(20, Math.round(Number(b.advancePercentage) || 30)));
       const slug = `${slugify(name)}-${crypto.randomBytes(2).toString('hex')}`;
       const productCode = generateUniqueProductCode();
@@ -4496,12 +4606,12 @@ export function registerApiRoutes(app: Express): void {
             tasks_enabled, task_completion_price,
             is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
-            fabric_name, fabric_composition, fabric_quality, dress_material,
+            fabric_name, dress_model, price_display_mode, fabric_composition, fabric_quality, dress_material,
             dress_length, neck_design, sleeve_type, sleeve_length, fit_type, pattern,
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -4511,7 +4621,7 @@ export function registerApiRoutes(app: Express): void {
           supplierInfo.supplierContact,
           name,
           productType,
-          Number(b.categoryId) || 1,
+          targetCategoryId,
           String(b.collectionName || 'ZENZE'),
           String(b.description || ''),
           requestedTasksEnabled ? 1 : 0,
@@ -4528,7 +4638,9 @@ export function registerApiRoutes(app: Express): void {
           submittedAt,
           approvedBy,
           approvedAt,
-          String(b.fabricName || ''),
+          String(b.fabricName || '').trim().slice(0, 160),
+          dressModel,
+          priceDisplayMode,
           String(b.fabricComposition || ''),
           String(b.fabricQuality || ''),
           String(b.dressMaterial || ''),
@@ -4543,8 +4655,8 @@ export function registerApiRoutes(app: Express): void {
           String(b.liningDetails || ''),
           String(b.embroideryDetails || ''),
           JSON.stringify(Array.isArray(b.customizationOptions) ? b.customizationOptions : []),
-          String(b.washingInstructions || 'Dry clean only'),
-          String(b.countryOfOrigin || 'India'),
+          String(b.washingInstructions || ''),
+          String(b.countryOfOrigin || ''),
           String(b.preparationOrStitchingTime || (productType === 'custom_stitching' ? '10-12 business days' : '2-3 business days')),
           String(b.returnPolicy || '7-day exchange policy.'),
           advancePct
@@ -4720,16 +4832,29 @@ export function registerApiRoutes(app: Express): void {
             .run(variantId, url, i, i === 0 ? 1 : 0);
         });
         for (const inv of v.inventory || []) {
+          const initialQty = Math.max(0, Math.floor(Number(inv.stockQty) || 0));
           db.prepare(
             `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
           ).run(
             productId,
             variantId,
             inv.sizeCode,
-            inv.stockQty,
+            initialQty,
             inv.sku || `ZK-${productId}-${variantId}-${inv.sizeCode}`
           );
+          logInventoryMovement({
+            productId,
+            variantId,
+            sizeCode: inv.sizeCode,
+            eventType: 'initial',
+            deltaQty: initialQty,
+            previousQty: 0,
+            newQty: initialQty,
+            note: `Initial stock entered when uploading ${name} (Size ${inv.sizeCode})`,
+            actorEmail: req.user!.email,
+          });
         }
+        syncVariantOutOfStockFlag(variantId);
       });
 
       // Mystery Game assignments are generated & shuffled dynamically per customer/dress from active 50 Mystery Games.
@@ -4775,6 +4900,23 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     const b = req.body as Record<string, unknown>;
+    if (b.categoryId !== undefined) {
+      const nextCatRow = db
+        .prepare(`SELECT id, slug FROM categories WHERE id = ?`)
+        .get(Number(b.categoryId)) as { id: number; slug: string } | undefined;
+      if (nextCatRow && String(nextCatRow.slug).toLowerCase() === 'stitching-dresses') {
+        res.status(400).json({
+          error: 'Ready-Made products cannot be moved into the Stitching Designs category.',
+        });
+        return;
+      }
+    }
+    if (b.uploadScope === 'ready_made' && b.productType === 'custom_stitching') {
+      res.status(400).json({
+        error: 'Ready-Made dresses must stay in the Ready-Made category. Use Stitching Designs for custom stitching.',
+      });
+      return;
+    }
     const productType =
       b.productType !== undefined
         ? b.productType === 'custom_stitching'
@@ -4876,6 +5018,19 @@ export function registerApiRoutes(app: Express): void {
           ? 1
           : 0;
 
+    const nextPriceDisplayMode: 'selling_price' | 'bill_breakdown' =
+      b.priceDisplayMode !== undefined
+        ? b.priceDisplayMode === 'selling_price'
+          ? 'selling_price'
+          : 'bill_breakdown'
+        : existing.price_display_mode === 'selling_price'
+          ? 'selling_price'
+          : 'bill_breakdown';
+    const nextDressModel =
+      b.dressModel !== undefined
+        ? String(b.dressModel || '').trim().slice(0, 160)
+        : String(existing.dress_model || '');
+
     db.prepare(
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
@@ -4885,7 +5040,7 @@ export function registerApiRoutes(app: Express): void {
         approval_status = ?,
         submitted_by_staff_id = COALESCE(submitted_by_staff_id, ?),
         submitted_at = CASE WHEN ? = 'pending_approval' THEN COALESCE(submitted_at, datetime('now')) ELSE submitted_at END,
-        fabric_name = ?, fabric_composition = ?, fabric_quality = ?, dress_material = ?,
+        fabric_name = ?, dress_model = ?, price_display_mode = ?, fabric_composition = ?, fabric_quality = ?, dress_material = ?,
         dress_length = ?, neck_design = ?, sleeve_type = ?, sleeve_length = ?, fit_type = ?, pattern = ?,
         shoulder_details = ?, waist_details = ?, lining_details = ?, embroidery_details = ?,
         customization_options_json = ?, washing_instructions = ?, country_of_origin = ?,
@@ -4913,7 +5068,9 @@ export function registerApiRoutes(app: Express): void {
       nextApprovalStatus,
       req.user!.staffId ?? null,
       nextApprovalStatus,
-      String(b.fabricName ?? existing.fabric_name),
+      b.fabricName !== undefined ? String(b.fabricName).trim().slice(0, 160) : String(existing.fabric_name),
+      nextDressModel,
+      nextPriceDisplayMode,
       String(b.fabricComposition ?? existing.fabric_composition),
       String(b.fabricQuality ?? existing.fabric_quality),
       String(b.dressMaterial ?? existing.dress_material),
@@ -5541,16 +5698,29 @@ export function registerApiRoutes(app: Express): void {
         .run(variantId, url, i, i === 0 ? 1 : 0);
     });
     for (const item of parsed.inventory || []) {
+      const initialQty = Math.max(0, Math.floor(Number(item.stockQty) || 0));
       db.prepare(
         `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
       ).run(
         productId,
         variantId,
         item.sizeCode,
-        item.stockQty,
+        initialQty,
         item.sku || `ZK-${productId}-${variantId}-${item.sizeCode}`
       );
+      logInventoryMovement({
+        productId,
+        variantId,
+        sizeCode: item.sizeCode,
+        eventType: 'initial',
+        deltaQty: initialQty,
+        previousQty: 0,
+        newQty: initialQty,
+        note: `Initial stock entered for new variant (Size ${item.sizeCode})`,
+        actorEmail: req.user!.email,
+      });
     }
+    syncVariantOutOfStockFlag(variantId);
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId)!;
     res.status(201).json({ product: hydrateProduct(prod, true) });
   });
@@ -5591,22 +5761,119 @@ export function registerApiRoutes(app: Express): void {
       });
     }
     if (parsed.inventory !== undefined) {
-      db.prepare(`DELETE FROM inventory WHERE variant_id = ?`).run(variantId);
-      for (const item of parsed.inventory) {
-        db.prepare(
-          `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
-        ).run(
-          Number(existing.product_id),
-          variantId,
-          item.sizeCode,
-          item.stockQty,
-          item.sku || `ZK-${existing.product_id}-${variantId}-${item.sizeCode}`
-        );
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const existingInvRows = db
+          .prepare(`SELECT size_code, stock_qty FROM inventory WHERE variant_id = ?`)
+          .all(variantId) as Array<{ size_code: string; stock_qty: number }>;
+        const prevMap = new Map(existingInvRows.map((r) => [r.size_code, Number(r.stock_qty)]));
+        const keptSizes = new Set<string>();
+
+        for (const item of parsed.inventory) {
+          keptSizes.add(item.sizeCode);
+          const nextQty = Math.max(0, Math.floor(Number(item.stockQty) || 0));
+          const prevQty = prevMap.get(item.sizeCode);
+          const resolvedSku = item.sku || `ZK-${existing.product_id}-${variantId}-${item.sizeCode}`;
+
+          if (prevQty === undefined) {
+            db.prepare(
+              `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))`
+            ).run(Number(existing.product_id), variantId, item.sizeCode, nextQty, resolvedSku);
+            logInventoryMovement({
+              productId: Number(existing.product_id),
+              variantId,
+              sizeCode: item.sizeCode,
+              eventType: 'initial',
+              deltaQty: nextQty,
+              previousQty: 0,
+              newQty: nextQty,
+              note: `Added size ${item.sizeCode} with initial stock ${nextQty}`,
+              actorEmail: req.user!.email,
+            });
+          } else {
+            db.prepare(
+              `UPDATE inventory SET stock_qty = ?, sku = ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
+            ).run(nextQty, resolvedSku, variantId, item.sizeCode);
+            if (nextQty !== prevQty) {
+              logInventoryMovement({
+                productId: Number(existing.product_id),
+                variantId,
+                sizeCode: item.sizeCode,
+                eventType: 'admin_set',
+                deltaQty: nextQty - prevQty,
+                previousQty: prevQty,
+                newQty: nextQty,
+                note: `Stock updated in product editor (${prevQty} → ${nextQty})`,
+                actorEmail: req.user!.email,
+              });
+            }
+          }
+        }
+
+        for (const old of existingInvRows) {
+          if (!keptSizes.has(old.size_code)) {
+            db.prepare(`DELETE FROM inventory WHERE variant_id = ? AND size_code = ?`).run(variantId, old.size_code);
+          }
+        }
+
+        syncVariantOutOfStockFlag(variantId);
+        db.exec('COMMIT;');
+      } catch (err) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw err;
       }
     }
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(existing.product_id))!;
     res.json({ product: hydrateProduct(prod, true) });
   });
+
+  // Admin Automatic Inventory Overview & Additive Restock Arrivals
+  app.get(
+    '/api/admin/inventory',
+    requirePermission(['products.edit', 'products.create']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const search = typeof req.query.search === 'string' ? req.query.search : '';
+      res.json(getAdminInventoryOverview({ status, search }));
+    }
+  );
+
+  app.post(
+    '/api/admin/inventory/restock',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          variantId?: number;
+          sizeCode?: string;
+          addQty?: number;
+          note?: string;
+        };
+        const result = addStockArrival({
+          variantId: Number(body.variantId),
+          sizeCode: String(body.sizeCode || ''),
+          addQty: Number(body.addQty),
+          actorEmail: req.user!.email,
+          note: body.note ? String(body.note) : undefined,
+        });
+        logBusinessAudit({
+          entityType: 'inventory',
+          entityId: `${result.productId}:${result.variantId}:${result.sizeCode}`,
+          action: 'restock_arrival',
+          summary: `Added +${result.addedQty} stock for ${result.productName} (${result.colorName}, Size ${result.sizeCode}): ${result.previousQty} → ${result.newQty}`,
+          after: result,
+          actorEmail: req.user!.email,
+        });
+        res.status(200).json({ restocked: true, result });
+      } catch (err) {
+        if (err instanceof InsufficientStockError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to add new stock.' });
+      }
+    }
+  );
 
   app.delete(
     '/api/admin/variants/:variantId',
@@ -5800,7 +6067,7 @@ export function registerApiRoutes(app: Express): void {
       rawBody.order_confirmed_at !== undefined
     ) {
       res.status(400).json({
-        error: 'Original order confirmation date and 4-day promised delivery deadline cannot be modified.',
+        error: 'Original order confirmation date and 5-day promised delivery deadline cannot be modified.',
       });
       return;
     }
@@ -6647,10 +6914,11 @@ export function registerApiRoutes(app: Express): void {
   app.post('/api/admin/returns/:id/review', requirePermission('support.review_returns'), async (req: AuthenticatedRequest, res: Response) => {
     const returnId = Number(req.params.id);
     const body = req.body as {
-      decision?: 'under_review' | 'approve' | 'reject';
+      decision?: 'pending_review' | 'under_review' | 'approve' | 'reject' | 'complete';
       customerComment?: string;
       rejectionReason?: string;
       internalNote?: string;
+      allowReRequest?: boolean;
     };
     const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as
       | Record<string, unknown>
@@ -6661,8 +6929,8 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const decision = body.decision;
-    if (!decision || !['under_review', 'approve', 'reject'].includes(decision)) {
-      res.status(400).json({ error: 'Decision must be under_review, approve, or reject.' });
+    if (!decision || !['pending_review', 'under_review', 'approve', 'reject', 'complete'].includes(decision)) {
+      res.status(400).json({ error: 'Decision must be pending_review, under_review, approve, reject, or complete.' });
       return;
     }
 
@@ -6702,7 +6970,29 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const nextStatus =
-      decision === 'approve' ? 'Return Approved' : decision === 'reject' ? 'Return Rejected' : 'Admin Review';
+      decision === 'pending_review'
+        ? 'Return Requested'
+        : decision === 'under_review'
+          ? 'Under Review'
+          : decision === 'approve'
+            ? 'Approved'
+            : decision === 'complete'
+              ? 'Refund Completed'
+              : 'Rejected';
+
+    const displayStatusLabel =
+      decision === 'pending_review'
+        ? 'Pending Review'
+        : decision === 'under_review'
+          ? 'Under Review'
+          : decision === 'approve'
+            ? 'Approved'
+            : decision === 'complete'
+              ? 'Return Completed'
+              : 'Rejected';
+
+    const allowReRequestVal =
+      typeof body.allowReRequest === 'boolean' ? (body.allowReRequest ? 1 : 0) : Number(rr.allow_re_request || 0);
 
     db.exec('BEGIN IMMEDIATE;');
     try {
@@ -6710,9 +7000,12 @@ export function registerApiRoutes(app: Express): void {
         `UPDATE return_requests
          SET status = ?,
              customer_comment = CASE WHEN ? != '' THEN ? ELSE customer_comment END,
-             rejection_reason = CASE WHEN ? = 'Return Rejected' THEN ? ELSE rejection_reason END,
-             refund_approved = CASE WHEN ? = 'Return Approved' AND request_type = 'return' THEN 1 WHEN ? = 'Return Rejected' THEN 0 ELSE refund_approved END,
-             pickup_deadline_at = CASE WHEN ? = 'Return Approved' THEN COALESCE(pickup_deadline_at, datetime('now', '+2 days')) ELSE pickup_deadline_at END,
+             rejection_reason = CASE WHEN ? = 'Rejected' THEN ? ELSE rejection_reason END,
+             refund_approved = CASE WHEN ? = 'Rejected' THEN 0 ELSE refund_approved END,
+             allow_re_request = ?,
+             approved_at = CASE WHEN ? = 'Approved' THEN COALESCE(approved_at, datetime('now')) ELSE approved_at END,
+             rejected_at = CASE WHEN ? = 'Rejected' THEN COALESCE(rejected_at, datetime('now')) ELSE rejected_at END,
+             pickup_deadline_at = CASE WHEN ? = 'Approved' THEN COALESCE(pickup_deadline_at, datetime('now', '+2 days')) ELSE pickup_deadline_at END,
              admin_notes = CASE WHEN ? != '' THEN trim(admin_notes || char(10) || '[Admin] ' || ?) ELSE admin_notes END,
              updated_at = datetime('now')
          WHERE id = ?`
@@ -6722,6 +7015,8 @@ export function registerApiRoutes(app: Express): void {
         customerComment,
         nextStatus,
         rejectionReason,
+        nextStatus,
+        allowReRequestVal,
         nextStatus,
         nextStatus,
         nextStatus,
@@ -6744,8 +7039,10 @@ export function registerApiRoutes(app: Express): void {
         decision === 'reject'
           ? `Request rejected: ${rejectionReason}`
           : decision === 'approve'
-            ? customerComment || 'Return approved by Admin. Reverse pickup will be completed within 2 days.'
-            : customerComment || `Status updated to ${nextStatus} by Admin.`;
+            ? customerComment || 'Return approved by Admin. Please keep the original ZENZE packaging box ready for return.'
+            : decision === 'complete'
+              ? customerComment || 'Return marked as completed by Admin.'
+              : customerComment || `Status updated to ${displayStatusLabel} by Admin.`;
 
       db.prepare(
         `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
@@ -6764,7 +7061,7 @@ export function registerApiRoutes(app: Express): void {
         userId: Number(rr.user_id),
         customerPhone: order ? String(order.customer_phone) : '',
         returnNumber: String(rr.return_number),
-        status: nextStatus,
+        status: displayStatusLabel,
         message: publicNote,
       });
 
@@ -6772,8 +7069,8 @@ export function registerApiRoutes(app: Express): void {
         entityType: 'return_request',
         entityId: String(rr.return_number),
         action: `review_${decision}`,
-        summary: `Admin ${decision} on ${String(rr.return_number)} -> ${nextStatus}.`,
-        after: { status: nextStatus, rejectionReason },
+        summary: `Admin ${decision} on ${String(rr.return_number)} -> ${displayStatusLabel}.`,
+        after: { status: nextStatus, displayStatusLabel, rejectionReason, allowReRequest: Boolean(allowReRequestVal) },
         actorEmail: req.user!.email,
       });
 
@@ -6787,11 +7084,11 @@ export function registerApiRoutes(app: Express): void {
       throw err;
     }
 
-    if (decision === 'approve' || decision === 'reject') {
+    if (decision === 'approve' || decision === 'reject' || decision === 'complete') {
       await sendAdminOrderEmailNotification({
         orderId,
         eventType: 'payment_update',
-        eventContext: `[Return & Exchange ${String(rr.return_number)}] Admin decision: ${nextStatus}.${decision === 'reject' ? ` Reason: ${rejectionReason}` : ''}`,
+        eventContext: `[Return Request ${String(rr.return_number)}] Admin decision: ${displayStatusLabel}.${decision === 'reject' ? ` Reason: ${rejectionReason}` : ''}`,
       });
     }
 
@@ -6802,11 +7099,34 @@ export function registerApiRoutes(app: Express): void {
         staffCode: req.user.staffCode,
         roleKey: req.user.jobRole,
         eventType: 'action',
-        summary: `Reviewed return ${String(rr.return_number)} -> ${nextStatus}`,
+        summary: `Reviewed return ${String(rr.return_number)} -> ${displayStatusLabel}`,
         metadata: { module: 'support', returnNumber: String(rr.return_number), nextStatus },
       });
     }
 
+    const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
+    res.json({ request: hydrateReturnRequest(updatedRow, true) });
+  });
+
+  app.post('/api/admin/returns/:id/allow-re-request', requirePermission('support.review_returns'), (req: AuthenticatedRequest, res: Response) => {
+    const returnId = Number(req.params.id);
+    const body = req.body as { allowReRequest?: boolean };
+    const rr = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown> | undefined;
+    if (!rr) {
+      res.status(404).json({ error: 'Return request not found.' });
+      return;
+    }
+    const nextVal = body.allowReRequest ? 1 : 0;
+    db.prepare(`UPDATE return_requests SET allow_re_request = ?, updated_at = datetime('now') WHERE id = ?`).run(nextVal, returnId);
+    db.prepare(
+      `INSERT INTO return_status_history (return_request_id, status, note, internal_only, actor_role, actor_email)
+       VALUES (?, ?, ?, 1, 'admin', ?)`
+    ).run(
+      returnId,
+      String(rr.status),
+      nextVal ? 'Admin allowed customer to submit another return request for this order item.' : 'Admin closed re-request permission for this order item.',
+      req.user!.email
+    );
     const updatedRow = db.prepare(`SELECT * FROM return_requests WHERE id = ?`).get(returnId) as Record<string, unknown>;
     res.json({ request: hydrateReturnRequest(updatedRow, true) });
   });
@@ -7840,7 +8160,7 @@ export function registerApiRoutes(app: Express): void {
                condition_recorded_at = CASE WHEN ? = 1 AND ? != '' THEN COALESCE(condition_recorded_at, datetime('now')) ELSE condition_recorded_at END,
                inspection_status = CASE WHEN ? = 'Rejected' THEN 'failed' WHEN ? = 1 THEN 'passed' ELSE inspection_status END,
                inspection_notes = CASE WHEN ? != '' THEN ? ELSE inspection_notes END,
-               refund_approved = CASE WHEN ? IN ('Approved', 'Verified', 'Refund Processing', 'Refunded') THEN 1 WHEN ? = 'Rejected' THEN 0 ELSE refund_approved END,
+               refund_approved = CASE WHEN ? IN ('Verified', 'Refund Processing', 'Refunded') THEN 1 WHEN ? = 'Rejected' THEN 0 ELSE refund_approved END,
                rejection_reason = CASE WHEN ? = 'Rejected' THEN ? ELSE rejection_reason END,
                refund_rejection_reason = CASE WHEN ? = 'Rejected' THEN ? ELSE refund_rejection_reason END,
                customer_comment = CASE WHEN ? != '' THEN ? ELSE customer_comment END,
@@ -8162,16 +8482,31 @@ export function registerApiRoutes(app: Express): void {
         const available = inv ? Number(inv.stock_qty) : 0;
 
         if (!alreadyReserved) {
-          if (available < qty) {
+          const deduct = db
+            .prepare(
+              `UPDATE inventory
+               SET stock_qty = stock_qty - ?, updated_at = datetime('now')
+               WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+            )
+            .run(qty, targetVariantId, targetSizeCode, qty);
+          if (deduct.changes !== 1) {
             throw new Error(
               `OUT_OF_STOCK:Selected replacement (${variantRow.color_name}, Size ${targetSizeCode}) has only ${available} in stock (need ${qty}).`
             );
           }
-          db.prepare(`UPDATE inventory SET stock_qty = stock_qty - ? WHERE variant_id = ? AND size_code = ?`).run(
-            qty,
-            targetVariantId,
-            targetSizeCode
-          );
+          logInventoryMovement({
+            productId: Number(item.product_id),
+            variantId: targetVariantId,
+            sizeCode: targetSizeCode,
+            orderId: Number(item.order_id),
+            eventType: 'exchange_deducted',
+            deltaQty: -qty,
+            previousQty: available,
+            newQty: Math.max(0, available - qty),
+            note: `Reserved ${qty} unit(s) for approved exchange return #${returnId}`,
+            actorEmail: req.user!.email,
+          });
+          syncVariantOutOfStockFlag(targetVariantId);
         }
 
         nextReturnStatus = 'Exchange Processing';
@@ -10564,14 +10899,79 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const rawUnit = String(b.measurementUnit ?? '').trim().toLowerCase();
     const rawMeasurements =
       b.measurements && typeof b.measurements === 'object'
         ? (b.measurements as Record<string, unknown>)
         : {};
+    const inferredUnit = String(rawMeasurements.unit ?? '').trim().toLowerCase();
+    const measurementUnit: 'in' | 'cm' =
+      rawUnit === 'cm' || inferredUnit === 'cm' ? 'cm' : 'in';
+
+    const REQUIRED_MEASUREMENT_KEYS = [
+      'chest',
+      'waist',
+      'hips',
+      'shoulder',
+      'sleeveLength',
+      'dressLength',
+      'armhole',
+    ] as const;
+
+    const MEASUREMENT_BOUNDS: Record<string, { label: string; minIn: number; maxIn: number; minCm: number; maxCm: number }> = {
+      chest: { label: 'Bust / Chest', minIn: 18, maxIn: 62, minCm: 46, maxCm: 158 },
+      underbust: { label: 'Underbust', minIn: 18, maxIn: 58, minCm: 46, maxCm: 147 },
+      upperWaist: { label: 'Upper Waist', minIn: 17, maxIn: 58, minCm: 43, maxCm: 147 },
+      waist: { label: 'Waist', minIn: 16, maxIn: 58, minCm: 40, maxCm: 148 },
+      hips: { label: 'Hips', minIn: 20, maxIn: 68, minCm: 50, maxCm: 173 },
+      shoulder: { label: 'Shoulder', minIn: 9, maxIn: 24, minCm: 23, maxCm: 61 },
+      sleeveLength: { label: 'Sleeve Length', minIn: 3, maxIn: 32, minCm: 8, maxCm: 81 },
+      dressLength: { label: 'Dress Length', minIn: 16, maxIn: 68, minCm: 40, maxCm: 173 },
+      armhole: { label: 'Armhole', minIn: 9, maxIn: 28, minCm: 23, maxCm: 71 },
+    };
+
     const cleanMeasurements: Record<string, string> = {};
+    let hasManualMeasurements = false;
     for (const [k, v] of Object.entries(rawMeasurements)) {
+      const cleanKey = k.trim().slice(0, 40);
+      if (!cleanKey || cleanKey === 'unit') continue;
       const val = String(v ?? '').trim();
-      if (val) cleanMeasurements[k.slice(0, 40)] = val.slice(0, 60);
+      if (!val) continue;
+      const bound = MEASUREMENT_BOUNDS[cleanKey];
+      if (bound) {
+        const num = Number(val);
+        if (!/^\d+(\.\d{1,2})?$/.test(val) || !Number.isFinite(num)) {
+          res.status(400).json({ error: `Enter a valid number for ${bound.label}.` });
+          return;
+        }
+        const min = measurementUnit === 'in' ? bound.minIn : bound.minCm;
+        const max = measurementUnit === 'in' ? bound.maxIn : bound.maxCm;
+        if (num < min || num > max) {
+          res.status(400).json({
+            error: `${bound.label} must be between ${min} and ${max} ${measurementUnit}.`,
+          });
+          return;
+        }
+        cleanMeasurements[cleanKey] = String(Number(num.toFixed(2)));
+        hasManualMeasurements = true;
+      } else {
+        cleanMeasurements[cleanKey] = val.slice(0, 60);
+        hasManualMeasurements = true;
+      }
+    }
+
+    if (b.requireManualMeasurements === true) {
+      const missingKey = REQUIRED_MEASUREMENT_KEYS.find((k) => !cleanMeasurements[k]);
+      if (missingKey) {
+        res.status(400).json({
+          error: `Please provide your ${MEASUREMENT_BOUNDS[missingKey].label} measurement before confirming.`,
+        });
+        return;
+      }
+    }
+
+    if (hasManualMeasurements) {
+      cleanMeasurements.unit = measurementUnit;
     }
 
     const rawAddr =
@@ -10663,17 +11063,70 @@ export function registerApiRoutes(app: Express): void {
     const estimatedDeliveryDays = Math.max(1, Number(designRow.estimated_delivery_days || 10));
     const bookingNumber = generateTailorBookingNumber();
 
+    const designAcceptsCustomColors = Boolean(designRow.custom_colors_accepted);
+    const customColorRequested = Boolean(b.customColorRequested);
+    const customColorDescription = String(b.customColorDescription || '').trim().slice(0, 300);
+    const colorReferenceImages = Array.isArray(b.colorReferenceImages)
+      ? b.colorReferenceImages
+          .map((u) => String(u || '').trim())
+          .filter((u) => u && isSafeAssetOrUploadUrl(u))
+          .slice(0, 6)
+      : [];
+
+    if ((customColorRequested || colorReferenceImages.length > 0) && !designAcceptsCustomColors) {
+      res.status(400).json({
+        error: 'Custom colour requests are not accepted for this design. Please select from the available colours.',
+      });
+      return;
+    }
+
+    const designTailorNotesSnapshot = [
+      String(designRow.tailor_notes || '').trim(),
+      String(designRow.design_limitations || '').trim()
+        ? `Limitations: ${String(designRow.design_limitations).trim()}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 3000);
+
+    const designStitchingNotesSnapshot = [
+      String(designRow.stitching_type || '').trim()
+        ? `Stitching Type: ${String(designRow.stitching_type).trim()}`
+        : '',
+      String(designRow.double_stitching_locations || '').trim()
+        ? `Double Stitching: ${String(designRow.double_stitching_locations).trim()}`
+        : '',
+      String(designRow.special_stitching_instructions || '').trim()
+        ? `Special Instructions: ${String(designRow.special_stitching_instructions).trim()}`
+        : '',
+      String(designRow.extra_care_areas || '').trim()
+        ? `Extra Care Areas: ${String(designRow.extra_care_areas).trim()}`
+        : '',
+      String(designRow.stitching_details || '').trim(),
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 3000);
+
+    const resolvedColorPref = customColorRequested
+      ? (customColorDescription || String(b.colorPreference || 'Custom Colour Request')).trim().slice(0, 120)
+      : String(b.colorPreference || '').trim().slice(0, 120);
+
     const info = db
       .prepare(
         `INSERT INTO tailor_design_bookings (
           booking_number, tailor_design_id, tailor_staff_id, tailor_name_snapshot, design_title_snapshot,
           design_image_snapshot, user_id, customer_name, customer_age, customer_email, customer_phone,
-          selected_size, color_preference, fabric_preference, measurements_json, special_instructions,
+          selected_size, color_preference, fabric_preference,
+          color_reference_images_json, custom_color_requested, custom_color_description,
+          design_tailor_notes_snapshot, design_stitching_notes_snapshot,
+          measurements_json, special_instructions,
           delivery_address_json, required_date,
           fabric_price_snapshot, stitching_price_snapshot, quoted_price_snapshot, total_price,
           tasks_enabled_snapshot, pricing_mode, special_price_snapshot, task_session_key,
           estimated_delivery_days, client_request_key, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New Request')`
       )
       .run(
         bookingNumber,
@@ -10688,8 +11141,13 @@ export function registerApiRoutes(app: Express): void {
         email,
         rawPhone,
         selectedSize,
-        String(b.colorPreference || '').trim().slice(0, 120),
+        resolvedColorPref,
         String(b.fabricPreference || '').trim().slice(0, 120),
+        JSON.stringify(colorReferenceImages),
+        customColorRequested ? 1 : 0,
+        customColorDescription,
+        designTailorNotesSnapshot,
+        designStitchingNotesSnapshot,
         JSON.stringify(cleanMeasurements),
         String(b.specialInstructions || '').trim().slice(0, 1000),
         JSON.stringify(cleanAddress),
@@ -10716,6 +11174,7 @@ export function registerApiRoutes(app: Express): void {
                 td.images_json AS design_images_json,
                 td.fabric_info AS fabric_details,
                 td.stitching_details AS stitching_details,
+                td.tailor_notes AS design_tailor_notes,
                 td.tailor_name AS tailor_name
          FROM tailor_design_bookings bk
          JOIN tailor_designs td ON td.id = bk.tailor_design_id
@@ -11019,6 +11478,34 @@ export function registerApiRoutes(app: Express): void {
             ? 'Mens'
             : 'Womens';
 
+    let availableColors: Array<{ name: string; hex?: string; imageUrl?: string }> = [];
+    if (Array.isArray(b.availableColors)) {
+      availableColors = b.availableColors
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => {
+          const name = String(c.name || '').trim().slice(0, 60);
+          const rawHex = typeof c.hex === 'string' ? c.hex.trim() : '';
+          const hex = /^#[0-9A-Fa-f]{6}$/.test(rawHex) ? rawHex : undefined;
+          const rawImg = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+          const imageUrl = rawImg && isSafeAssetOrUploadUrl(rawImg) ? rawImg : undefined;
+          return { name, hex, imageUrl };
+        })
+        .filter((c) => Boolean(c.name))
+        .slice(0, 24);
+    } else if (existing) {
+      try {
+        const parsed = JSON.parse(String(existing.available_colors_json || '[]')) as unknown[];
+        if (Array.isArray(parsed)) {
+          availableColors = parsed as Array<{ name: string; hex?: string; imageUrl?: string }>;
+        }
+      } catch {
+        availableColors = [];
+      }
+    }
+
+    const pickStr = (key: string, dbCol: string, maxLen: number) =>
+      (b[key] !== undefined ? String(b[key] || '').trim() : String(existing?.[dbCol] || '').trim()).slice(0, maxLen);
+
     return {
       title: title.slice(0, 140),
       categoryName: rawCategory.slice(0, 80),
@@ -11041,6 +11528,23 @@ export function registerApiRoutes(app: Express): void {
             ? Boolean(existing.customization_available)
             : true,
       images,
+      availableColors,
+      customColorsAccepted:
+        b.customColorsAccepted !== undefined
+          ? Boolean(b.customColorsAccepted)
+          : Boolean(existing?.custom_colors_accepted),
+      doubleStitchingLocations: pickStr('doubleStitchingLocations', 'double_stitching_locations', 800),
+      stitchingType: pickStr('stitchingType', 'stitching_type', 600),
+      specialStitchingInstructions: pickStr('specialStitchingInstructions', 'special_stitching_instructions', 1200),
+      extraCareAreas: pickStr('extraCareAreas', 'extra_care_areas', 800),
+      fabricQualityDescription: pickStr('fabricQualityDescription', 'fabric_quality_description', 1000),
+      dupattaAvailability: pickStr('dupattaAvailability', 'dupatta_availability', 200),
+      liningAvailability: pickStr('liningAvailability', 'lining_availability', 200),
+      sleevesDetails: pickStr('sleevesDetails', 'sleeves_details', 400),
+      neckDesignDetails: pickStr('neckDesignDetails', 'neck_design_details', 400),
+      dressSpecificInfo: pickStr('dressSpecificInfo', 'dress_specific_info', 1000),
+      tailorNotes: pickStr('tailorNotes', 'tailor_notes', 2000),
+      designLimitations: pickStr('designLimitations', 'design_limitations', 1000),
       isActive:
         b.isActive !== undefined ? Boolean(b.isActive) : existing ? Boolean(existing.is_active) : true,
     } as const;
@@ -11344,8 +11848,13 @@ export function registerApiRoutes(app: Express): void {
           fabric_price, starting_price, stitching_charges, total_price,
           estimated_delivery_days, customization_available, other_details,
           images_json, approval_status, approval_notes, is_active,
-          tasks_enabled, task_completion_price
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          tasks_enabled, task_completion_price,
+          available_colors_json, custom_colors_accepted,
+          double_stitching_locations, stitching_type, special_stitching_instructions, extra_care_areas,
+          fabric_quality_description, dupatta_availability, lining_availability,
+          sleeves_details, neck_design_details, dress_specific_info,
+          tailor_notes, design_limitations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         designCode,
@@ -11372,7 +11881,21 @@ export function registerApiRoutes(app: Express): void {
         String(b.approvalNotes || ''),
         parsed.isActive ? 1 : 0,
         tasksEnabled,
-        taskCompletionPrice
+        taskCompletionPrice,
+        JSON.stringify(parsed.availableColors),
+        parsed.customColorsAccepted ? 1 : 0,
+        parsed.doubleStitchingLocations,
+        parsed.stitchingType,
+        parsed.specialStitchingInstructions,
+        parsed.extraCareAreas,
+        parsed.fabricQualityDescription,
+        parsed.dupattaAvailability,
+        parsed.liningAvailability,
+        parsed.sleevesDetails,
+        parsed.neckDesignDetails,
+        parsed.dressSpecificInfo,
+        parsed.tailorNotes,
+        parsed.designLimitations
       );
 
     const created = db
@@ -11431,6 +11954,11 @@ export function registerApiRoutes(app: Express): void {
         estimated_delivery_days = ?, customization_available = ?, other_details = ?,
         images_json = ?, approval_status = ?, approval_notes = ?, is_active = ?,
         tasks_enabled = ?, task_completion_price = ?,
+        available_colors_json = ?, custom_colors_accepted = ?,
+        double_stitching_locations = ?, stitching_type = ?, special_stitching_instructions = ?, extra_care_areas = ?,
+        fabric_quality_description = ?, dupatta_availability = ?, lining_availability = ?,
+        sleeves_details = ?, neck_design_details = ?, dress_specific_info = ?,
+        tailor_notes = ?, design_limitations = ?,
         updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -11457,6 +11985,20 @@ export function registerApiRoutes(app: Express): void {
       parsed.isActive ? 1 : 0,
       nextTasksEnabled,
       nextTaskCompletionPrice,
+      JSON.stringify(parsed.availableColors),
+      parsed.customColorsAccepted ? 1 : 0,
+      parsed.doubleStitchingLocations,
+      parsed.stitchingType,
+      parsed.specialStitchingInstructions,
+      parsed.extraCareAreas,
+      parsed.fabricQualityDescription,
+      parsed.dupattaAvailability,
+      parsed.liningAvailability,
+      parsed.sleevesDetails,
+      parsed.neckDesignDetails,
+      parsed.dressSpecificInfo,
+      parsed.tailorNotes,
+      parsed.designLimitations,
       id
     );
 
@@ -11510,6 +12052,7 @@ export function registerApiRoutes(app: Express): void {
                 td.images_json AS design_images_json,
                 td.fabric_info AS fabric_details,
                 td.stitching_details AS stitching_details,
+                td.tailor_notes AS design_tailor_notes,
                 td.tailor_name AS tailor_name
          FROM tailor_design_bookings bk
          JOIN tailor_designs td ON td.id = bk.tailor_design_id
@@ -11615,9 +12158,22 @@ export function registerApiRoutes(app: Express): void {
     let nextMeasurementsJson = String(existing.measurements_json || '{}');
     if (b.measurements && typeof b.measurements === 'object') {
       const cleanMeas: Record<string, string> = {};
+      let prevUnit = 'in';
+      try {
+        const parsedPrev = JSON.parse(String(existing.measurements_json || '{}')) as Record<string, unknown>;
+        if (String(parsedPrev?.unit || '').toLowerCase() === 'cm') prevUnit = 'cm';
+      } catch {
+        prevUnit = 'in';
+      }
       for (const [k, v] of Object.entries(b.measurements as Record<string, unknown>)) {
         const val = String(v ?? '').trim();
         if (val) cleanMeas[k.slice(0, 40)] = val.slice(0, 60);
+      }
+      const hasBodyValues = Object.keys(cleanMeas).some((k) => k !== 'unit');
+      if (hasBodyValues && !cleanMeas.unit) {
+        cleanMeas.unit = prevUnit;
+      } else if (cleanMeas.unit) {
+        cleanMeas.unit = cleanMeas.unit.toLowerCase() === 'cm' ? 'cm' : 'in';
       }
       nextMeasurementsJson = JSON.stringify(cleanMeas);
     }
@@ -12278,5 +12834,330 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true, video: buildPublicVideoPayload(null) });
   });
 
+  // ==================== LANDING PAGE ADVERTISEMENTS ====================
+
+  const validateSafeAdImageUrl = (raw: unknown): string | null => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    const m = /^\/uploads\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(?:jpg|jpeg|png|webp))$/.exec(trimmed);
+    if (!m) return null;
+    const filename = m[1];
+    if (filename.includes('..')) return null;
+    const resolved = resolveSafeUploadFile(filename);
+    if (!resolved || !fs.existsSync(resolved)) return null;
+    return `/uploads/${filename}`;
+  };
+
+  const mapAdRow = (row: Record<string, unknown>) => ({
+    id: Number(row.id),
+    imageUrl: String(row.image_url || ''),
+    title: String(row.title || ''),
+    isActive: Number(row.is_active) === 1,
+    displayOrder: Number(row.display_order || 0),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  });
+
+  const safeUnlinkUnreferencedAdImage = (imageUrl: string) => {
+    if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+    const filename = path.basename(imageUrl);
+    if (!filename.startsWith('ad-')) return;
+    const refs = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM landing_advertisements WHERE image_url = ?`)
+      .get(imageUrl) as { cnt: number };
+    if (Number(refs?.cnt || 0) > 0) return;
+    const resolved = resolveSafeUploadFile(filename);
+    if (resolved) {
+      try {
+        if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  };
+
+  const listAllAdminAds = () =>
+    (
+      db
+        .prepare(
+          `SELECT id, image_url, title, is_active, display_order, created_at, updated_at
+           FROM landing_advertisements
+           ORDER BY display_order ASC, id ASC`
+        )
+        .all() as Array<Record<string, unknown>>
+    ).map(mapAdRow);
+
+  // Public endpoint: strictly active advertisements only, image-only payload (no admin labels)
+  app.get('/api/advertisements', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT id, image_url, display_order
+         FROM landing_advertisements
+         WHERE is_active = 1
+         ORDER BY display_order ASC, id ASC`
+      )
+      .all() as Array<{ id: number; image_url: string; display_order: number }>;
+
+    res.json({
+      advertisements: rows
+        .filter((r) => typeof r.image_url === 'string' && r.image_url.startsWith('/uploads/'))
+        .map((r) => ({
+          id: Number(r.id),
+          imageUrl: r.image_url,
+          displayOrder: Number(r.display_order || 0),
+        })),
+    });
+  });
+
+  // Admin: list all advertisements (active & inactive)
+  app.get('/api/admin/advertisements', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ advertisements: listAllAdminAds() });
+  });
+
+  // Admin: upload advertisement image (JPEG/PNG/WebP allowlist, 8MB cap, confined to UPLOAD_ROOT)
+  app.post('/api/admin/advertisements/upload', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, and WebP images are permitted.' });
+      return;
+    }
+    const mime = match[1];
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0) {
+      res.status(400).json({ error: 'Uploaded image is empty.' });
+      return;
+    }
+    if (buffer.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image exceeds 8MB maximum size.' });
+      return;
+    }
+    const safePrefix =
+      String(fileName || 'banner')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 18) || 'banner';
+    const targetName = `ad-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
+    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedPath, buffer);
+    res.status(201).json({ url: `/uploads/${targetName}` });
+  });
+
+  // Admin: create advertisement (defaults to inactive so admin can preview before activating)
+  app.post('/api/admin/advertisements', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as { imageUrl?: unknown; title?: unknown; isActive?: unknown };
+    const imageUrl = validateSafeAdImageUrl(body.imageUrl);
+    if (!imageUrl) {
+      res.status(400).json({ error: 'Please upload a valid advertisement image first.' });
+      return;
+    }
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+    const isActive = body.isActive === true || body.isActive === 1 ? 1 : 0;
+    const maxOrderRow = db
+      .prepare(`SELECT COALESCE(MAX(display_order), -1) AS max_order FROM landing_advertisements`)
+      .get() as { max_order: number };
+    const nextOrder = Number(maxOrderRow?.max_order ?? -1) + 1;
+
+    const info = db
+      .prepare(
+        `INSERT INTO landing_advertisements (image_url, title, is_active, display_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`
+      )
+      .run(imageUrl, title, isActive, nextOrder);
+
+    const created = db
+      .prepare(`SELECT id, image_url, title, is_active, display_order, created_at, updated_at FROM landing_advertisements WHERE id = ?`)
+      .get(info.lastInsertRowid) as Record<string, unknown>;
+
+    logBusinessAudit({
+      entityType: 'landing_advertisement',
+      entityId: String(info.lastInsertRowid),
+      action: 'create',
+      summary: `Added landing page advertisement #${info.lastInsertRowid}${title ? ` (${title})` : ''} [${isActive ? 'Active' : 'Inactive'}]`,
+      after: mapAdRow(created),
+      actorEmail: req.user!.email,
+    });
+
+    res.status(201).json({ advertisement: mapAdRow(created), advertisements: listAllAdminAds() });
+  });
+
+  // Admin: reorder advertisements atomically
+  app.post('/api/admin/advertisements/reorder', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const rawIds = (req.body as { orderedIds?: unknown })?.orderedIds;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const orderedIds = rawIds
+      .map((v) => Number(v))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    const uniqueIds = Array.from(new Set(orderedIds));
+    if (uniqueIds.length === 0) {
+      res.status(400).json({ error: 'No valid advertisement IDs supplied.' });
+      return;
+    }
+
+    const existingRows = db
+      .prepare(`SELECT id FROM landing_advertisements ORDER BY display_order ASC, id ASC`)
+      .all() as Array<{ id: number }>;
+    const existingSet = new Set(existingRows.map((r) => Number(r.id)));
+    const finalOrder: number[] = uniqueIds.filter((id) => existingSet.has(id));
+    for (const r of existingRows) {
+      const id = Number(r.id);
+      if (!finalOrder.includes(id)) finalOrder.push(id);
+    }
+
+    const updateStmt = db.prepare(
+      `UPDATE landing_advertisements SET display_order = ?, updated_at = datetime('now') WHERE id = ?`
+    );
+    db.exec('BEGIN');
+    try {
+      finalOrder.forEach((id, idx) => {
+        updateStmt.run(idx, id);
+      });
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    logBusinessAudit({
+      entityType: 'landing_advertisement',
+      entityId: 'order',
+      action: 'reorder',
+      summary: `Reordered ${finalOrder.length} landing page advertisements`,
+      after: { orderedIds: finalOrder },
+      actorEmail: req.user!.email,
+    });
+
+    res.json({ advertisements: listAllAdminAds() });
+  });
+
+  // Admin: update/replace image, toggle active state, or update internal label
+  app.put('/api/admin/advertisements/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid advertisement ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT id, image_url, title, is_active, display_order, created_at, updated_at FROM landing_advertisements WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Advertisement not found.' });
+      return;
+    }
+
+    const body = req.body as {
+      imageUrl?: unknown;
+      title?: unknown;
+      isActive?: unknown;
+      displayOrder?: unknown;
+    };
+
+    const previousImageUrl = String(existing.image_url || '');
+    let nextImageUrl = previousImageUrl;
+    if (body.imageUrl !== undefined) {
+      const validated = validateSafeAdImageUrl(body.imageUrl);
+      if (!validated) {
+        res.status(400).json({ error: 'Invalid advertisement image path.' });
+        return;
+      }
+      nextImageUrl = validated;
+    }
+
+    const nextTitle =
+      body.title !== undefined && typeof body.title === 'string'
+        ? body.title.trim().slice(0, 120)
+        : String(existing.title || '');
+
+    const nextIsActive =
+      body.isActive !== undefined
+        ? body.isActive === true || body.isActive === 1
+          ? 1
+          : 0
+        : Number(existing.is_active);
+
+    const nextOrder =
+      body.displayOrder !== undefined && Number.isInteger(Number(body.displayOrder)) && Number(body.displayOrder) >= 0
+        ? Number(body.displayOrder)
+        : Number(existing.display_order || 0);
+
+    db.prepare(
+      `UPDATE landing_advertisements
+       SET image_url = ?, title = ?, is_active = ?, display_order = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextImageUrl, nextTitle, nextIsActive, nextOrder, id);
+
+    if (nextImageUrl !== previousImageUrl) {
+      safeUnlinkUnreferencedAdImage(previousImageUrl);
+    }
+
+    const updated = db
+      .prepare(`SELECT id, image_url, title, is_active, display_order, created_at, updated_at FROM landing_advertisements WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+
+    logBusinessAudit({
+      entityType: 'landing_advertisement',
+      entityId: String(id),
+      action: 'update',
+      summary: `Updated landing page advertisement #${id}${nextTitle ? ` (${nextTitle})` : ''} [${nextIsActive ? 'Active' : 'Inactive'}]`,
+      before: mapAdRow(existing),
+      after: mapAdRow(updated),
+      actorEmail: req.user!.email,
+    });
+
+    res.json({ advertisement: mapAdRow(updated), advertisements: listAllAdminAds() });
+  });
+
+  // Admin: delete advertisement
+  app.delete('/api/admin/advertisements/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid advertisement ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT id, image_url, title, is_active, display_order, created_at, updated_at FROM landing_advertisements WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Advertisement not found.' });
+      return;
+    }
+
+    const oldImageUrl = String(existing.image_url || '');
+    db.prepare(`DELETE FROM landing_advertisements WHERE id = ?`).run(id);
+
+    // Re-normalize sequential display_order values
+    const remaining = db
+      .prepare(`SELECT id FROM landing_advertisements ORDER BY display_order ASC, id ASC`)
+      .all() as Array<{ id: number }>;
+    const updateOrder = db.prepare(`UPDATE landing_advertisements SET display_order = ? WHERE id = ?`);
+    remaining.forEach((row, idx) => updateOrder.run(idx, row.id));
+
+    safeUnlinkUnreferencedAdImage(oldImageUrl);
+
+    logBusinessAudit({
+      entityType: 'landing_advertisement',
+      entityId: String(id),
+      action: 'delete',
+      summary: `Deleted landing page advertisement #${id}`,
+      before: mapAdRow(existing),
+      actorEmail: req.user!.email,
+    });
+
+    res.json({ deleted: true, advertisements: listAllAdminAds() });
+  });
+
+  registerPreRequestRoutes(app);
   registerSmartAdminAndTaskRoutes(app);
 }

@@ -977,46 +977,85 @@ export function buildExitPortalModel(
   id: string,
   label: string,
   unlocked: boolean
-): { group: THREE.Group; coreMesh: THREE.Mesh } {
+): { group: THREE.Group; coreMesh: THREE.Mesh; innerRing: THREE.Mesh; groundRing: THREE.Mesh } {
   const group = new THREE.Group();
   group.position.set(x, 0, z);
   group.rotation.y = rotY;
 
-  const frameMat = new THREE.MeshStandardMaterial({ color: '#1F1B18', roughness: 0.42, metalness: 0.58 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#D8BA73', roughness: 0.24, metalness: 0.88 });
+  const frameMat = new THREE.MeshPhysicalMaterial({
+    color: '#1F1B18',
+    roughness: 0.36,
+    metalness: 0.65,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.3,
+  });
+  const trimMat = new THREE.MeshPhysicalMaterial({
+    color: '#D8BA73',
+    roughness: 0.2,
+    metalness: 0.92,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.18,
+  });
 
   const archLeft = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.75, 0.42), frameMat);
   archLeft.position.set(-0.98, 1.375, 0);
+  archLeft.castShadow = true;
   const archRight = archLeft.clone();
   archRight.position.x = 0.98;
   const archTop = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.34, 0.46), frameMat);
   archTop.position.set(0, 2.82, 0);
+  archTop.castShadow = true;
   const keystone = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), trimMat);
   keystone.position.set(0, 2.84, 0.22);
 
-  const coreMat = new THREE.MeshStandardMaterial({
+  // Subtle floor threshold step for crisp grounding
+  const threshold = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.08, 0.72), frameMat);
+  threshold.position.set(0, 0.04, 0);
+  threshold.receiveShadow = true;
+
+  const coreMat = new THREE.MeshPhysicalMaterial({
     color: unlocked ? '#10B981' : '#8C1D2F',
     emissive: unlocked ? '#10B981' : '#8C1D2F',
-    emissiveIntensity: unlocked ? 1.25 : 0.48,
+    emissiveIntensity: unlocked ? 1.3 : 0.48,
     transparent: true,
-    opacity: unlocked ? 0.72 : 0.9,
+    opacity: unlocked ? 0.68 : 0.88,
+    roughness: 0.14,
+    metalness: 0.2,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.12,
   });
   const coreMesh = new THREE.Mesh(new THREE.BoxGeometry(1.66, 2.58, 0.14), coreMat);
   coreMesh.position.set(0, 1.29, 0);
 
   const innerRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.62, 0.035, 12, 28),
+    new THREE.TorusGeometry(0.64, 0.036, 12, 32),
     new THREE.MeshStandardMaterial({
       color: '#D8BA73',
       emissive: unlocked ? '#22C55E' : '#8C1D2F',
-      emissiveIntensity: 0.7,
+      emissiveIntensity: unlocked ? 1.05 : 0.58,
+      metalness: 0.85,
+      roughness: 0.22,
     })
   );
-  innerRing.position.set(0, 1.32, 0.1);
+  innerRing.position.set(0, 1.32, 0.11);
 
-  group.add(archLeft, archRight, archTop, keystone, coreMesh, innerRing);
+  const groundRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.92, 1.18, 32),
+    new THREE.MeshBasicMaterial({
+      color: unlocked ? '#34D399' : '#8C1D2F',
+      transparent: true,
+      opacity: unlocked ? 0.52 : 0.22,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  groundRing.rotation.x = -Math.PI / 2;
+  groundRing.position.set(0, 0.03, 0.42);
+
+  group.add(threshold, archLeft, archRight, archTop, keystone, coreMesh, innerRing, groundRing);
   tagInteractable(group, 'exit', id, label);
-  return { group, coreMesh };
+  return { group, coreMesh, innerRing, groundRing };
 }
 
 export function buildLandmarkModel(spec: Mystery3DLandmarkSpec, accentHex: string): THREE.Group {

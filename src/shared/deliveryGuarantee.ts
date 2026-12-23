@@ -1,10 +1,13 @@
-export const DELIVERY_GUARANTEE_DAYS = 4;
+export const DELIVERY_GUARANTEE_DAYS = 5;
 
-export const DELIVERY_PROMISE_SHORT = 'Delivery within 4 days';
-export const DELIVERY_GUARANTEE_TITLE = '4-Day Delivery Guarantee';
-export const DELIVERY_GUARANTEE_SUBTEXT = 'If delayed beyond 4 days – FREE PARCEL!';
+export const DELIVERY_PROMISE_SHORT = 'Delivered within 5 days from the date of order';
+export const DELIVERY_GUARANTEE_TITLE = '5-Day Delivery Guarantee';
+export const DELIVERY_GUARANTEE_SUBTEXT =
+  'If we fail to deliver within 5 days, the delivery charge will be ₹0.';
+export const DELIVERY_POLICY_INLINE_NOTE =
+  '(Delivered within 5 days from the date of order. If we fail to deliver within 5 days, the delivery charge will be ₹0.)';
 export const DELIVERY_DELAYED_CUSTOMER_MESSAGE =
-  'Sorry! Your order was delayed. Your parcel delivery is FREE.';
+  'Sorry! Your order was not delivered within 5 days. Your delivery charge has been set to ₹0.';
 
 export type DeliveryGuaranteeDelayStatus =
   | 'on_time'

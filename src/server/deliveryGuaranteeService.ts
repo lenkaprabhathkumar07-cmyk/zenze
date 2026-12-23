@@ -242,9 +242,9 @@ export function evaluateAndApplyDelayedDeliveryBenefits(params?: {
         const historyNote =
           originalDelivery > 0
             ? refundEligible > 0
-              ? `4-Day Delivery Guarantee exceeded. Delivery Delayed — parcel delivery is FREE (delivery charge ₹${Math.round(originalDelivery)} eligible for refund).`
-              : `4-Day Delivery Guarantee exceeded. Delivery Delayed — parcel delivery is FREE (delivery charge ₹${Math.round(originalDelivery)} waived; COD payable reduced to ₹${Math.round(nextRemaining)}).`
-            : `4-Day Delivery Guarantee exceeded. Marked Delivery Delayed — parcel delivery is FREE.`;
+              ? `5-Day Delivery Guarantee exceeded. Delivery Delayed — parcel delivery charge is ₹0 (₹${Math.round(originalDelivery)} eligible for refund).`
+              : `5-Day Delivery Guarantee exceeded. Delivery Delayed — parcel delivery charge is ₹0 (₹${Math.round(originalDelivery)} waived; COD payable reduced to ₹${Math.round(nextRemaining)}).`
+            : `5-Day Delivery Guarantee exceeded. Marked Delivery Delayed — parcel delivery charge is ₹0.`;
 
         db.prepare(
           `INSERT INTO order_status_history (order_id, status, note, updated_by, created_at)
@@ -274,7 +274,7 @@ export function evaluateAndApplyDelayedDeliveryBenefits(params?: {
           entityType: 'order',
           entityId: String(fresh.order_number),
           action: 'delivery_guarantee_delayed',
-          summary: `Order ${String(fresh.order_number)} exceeded 4-day delivery deadline (${promisedDeadline}). Delivery marked delayed; delivery charge waived to ₹0.`,
+          summary: `Order ${String(fresh.order_number)} exceeded 5-day delivery deadline (${promisedDeadline}). Delivery marked delayed; delivery charge waived to ₹0.`,
           before: {
             deliveryCharge: currentDelivery,
             totalAmount: Number(fresh.total_amount || 0),
@@ -314,7 +314,7 @@ export function evaluateAndApplyDelayedDeliveryBenefits(params?: {
         ).run(nowIso, orderId);
         ordersToNotifyAdmin.push({
           orderId,
-          eventContext: `4-Day Delivery Guarantee exceeded (deadline: ${promisedDeadline}). Order marked Delivery Delayed and parcel delivery made FREE (₹0 delivery charge).`,
+          eventContext: `5-Day Delivery Guarantee exceeded (deadline: ${promisedDeadline}). Order marked Delivery Delayed and delivery charge set to ₹0.`,
         });
       }
     });

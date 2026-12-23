@@ -1100,7 +1100,7 @@ export function StitchMyDressPage() {
                       className="rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-hidden flex flex-col justify-between shadow-xs"
                     >
                       <div>
-                        <div className="aspect-[4/3] bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden relative">
+                        <div className="aspect-[4/3] max-h-[260px] sm:max-h-none bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden relative">
                           <SmartImage
                             src={images[imgIndex]}
                             alt={design.title}
@@ -1206,10 +1206,6 @@ export function StitchMyDressPage() {
                               Total {formatINR(totalQuoted)}
                             </div>
                           </div>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>~{design.estimatedDeliveryDays} days</span>
-                          </span>
                         </div>
 
                         {hasChallengeOffer && specialRequestPrice !== null && !existingReq && (

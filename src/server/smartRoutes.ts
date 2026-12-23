@@ -1246,16 +1246,20 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
       return;
     }
-    startMysterySlot({
+    const startRes = startMysterySlot({
       sessionKey: ctx.sessionKey,
       targetType: 'product',
       targetId: ctx.productId,
       slotIndex,
       userId: req.user?.id ?? null,
     });
+    if (!startRes.ok) {
+      res.status(startRes.statusCode || 403).json({ error: startRes.error || 'Complete the previous level to unlock this level.' });
+      return;
+    }
     const session = buildCustomerMysterySessionResponse({
       productRow: ctx.prod,
-      sessionKey: ctx.sessionKey,
+      sessionKey: startRes.sessionKey || ctx.sessionKey,
       userId: req.user?.id ?? null,
     });
     res.json({ started: true, session });
@@ -1280,7 +1284,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       userId: req.user?.id ?? null,
     });
     if (hintRes.error) {
-      res.status(400).json({ error: hintRes.error });
+      res.status(hintRes.statusCode || 400).json({ error: hintRes.error });
       return;
     }
     const session = buildCustomerMysterySessionResponse({
@@ -1313,7 +1317,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       userId: req.user?.id ?? null,
     });
     if (!actionRes.ok) {
-      res.status(400).json({ error: actionRes.error || 'Invalid board move.' });
+      res.status(actionRes.statusCode || 400).json({ error: actionRes.error || 'Invalid board move.' });
       return;
     }
     const session = buildCustomerMysterySessionResponse({
@@ -1347,6 +1351,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       body: (req.body || {}) as Record<string, unknown>,
       userId: req.user?.id ?? null,
     });
+    if (result.statusCode && result.statusCode >= 400) {
+      res.status(result.statusCode).json({ error: result.error || result.feedback });
+      return;
+    }
     const session = buildCustomerMysterySessionResponse({
       productRow: ctx.prod,
       sessionKey: ctx.sessionKey,
@@ -1371,12 +1379,17 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
       return;
     }
-    resetMysterySlot({
+    const resetRes = resetMysterySlot({
       sessionKey: ctx.sessionKey,
       targetType: 'product',
       targetId: ctx.productId,
       slotIndex,
+      userId: req.user?.id ?? null,
     });
+    if (!resetRes.ok) {
+      res.status(resetRes.statusCode || 403).json({ error: resetRes.error || 'Complete the previous level to unlock this level.' });
+      return;
+    }
     const session = buildCustomerMysterySessionResponse({
       productRow: ctx.prod,
       sessionKey: ctx.sessionKey,
@@ -1407,7 +1420,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       content: String(body.content || ''),
     });
     if (!result.ok) {
-      res.status(400).json({ error: result.error || 'Unable to save journal note.' });
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to save journal note.' });
       return;
     }
     const session = buildCustomerMysterySessionResponse({
@@ -1495,16 +1508,20 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
       return;
     }
-    startMysterySlot({
+    const startRes = startMysterySlot({
       sessionKey: ctx.sessionKey,
       targetType: 'tailor_design',
       targetId: ctx.designId,
       slotIndex,
       userId: req.user?.id ?? null,
     });
+    if (!startRes.ok) {
+      res.status(startRes.statusCode || 403).json({ error: startRes.error || 'Complete the previous level to unlock this level.' });
+      return;
+    }
     const session = buildTailorDesignMysterySessionResponse({
       designRow: ctx.designRow,
-      sessionKey: ctx.sessionKey,
+      sessionKey: startRes.sessionKey || ctx.sessionKey,
       userId: req.user?.id ?? null,
     });
     res.json({ started: true, session });
@@ -1529,7 +1546,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       userId: req.user?.id ?? null,
     });
     if (hintRes.error) {
-      res.status(400).json({ error: hintRes.error });
+      res.status(hintRes.statusCode || 400).json({ error: hintRes.error });
       return;
     }
     const session = buildTailorDesignMysterySessionResponse({
@@ -1562,7 +1579,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       userId: req.user?.id ?? null,
     });
     if (!actionRes.ok) {
-      res.status(400).json({ error: actionRes.error || 'Invalid board move.' });
+      res.status(actionRes.statusCode || 400).json({ error: actionRes.error || 'Invalid board move.' });
       return;
     }
     const session = buildTailorDesignMysterySessionResponse({
@@ -1592,6 +1609,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       body: (req.body || {}) as Record<string, unknown>,
       userId: req.user?.id ?? null,
     });
+    if (result.statusCode && result.statusCode >= 400) {
+      res.status(result.statusCode).json({ error: result.error || result.feedback });
+      return;
+    }
     const session = buildTailorDesignMysterySessionResponse({
       designRow: ctx.designRow,
       sessionKey: ctx.sessionKey,
@@ -1616,12 +1637,17 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
       return;
     }
-    resetMysterySlot({
+    const resetRes = resetMysterySlot({
       sessionKey: ctx.sessionKey,
       targetType: 'tailor_design',
       targetId: ctx.designId,
       slotIndex,
+      userId: req.user?.id ?? null,
     });
+    if (!resetRes.ok) {
+      res.status(resetRes.statusCode || 403).json({ error: resetRes.error || 'Complete the previous level to unlock this level.' });
+      return;
+    }
     const session = buildTailorDesignMysterySessionResponse({
       designRow: ctx.designRow,
       sessionKey: ctx.sessionKey,
@@ -1652,7 +1678,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       content: String(body.content || ''),
     });
     if (!result.ok) {
-      res.status(400).json({ error: result.error || 'Unable to save journal note.' });
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to save journal note.' });
       return;
     }
     const session = buildTailorDesignMysterySessionResponse({
@@ -1822,7 +1848,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       rawBody.order_confirmed_at !== undefined
     ) {
       res.status(400).json({
-        error: 'Original order confirmation date and 4-day promised delivery deadline cannot be modified.',
+        error: 'Original order confirmation date and 5-day promised delivery deadline cannot be modified.',
       });
       return;
     }
@@ -1956,7 +1982,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     ).run(
       orderId,
       currentOrderStatus,
-      `4-Day Delivery Guarantee delay refund of ₹${Math.round(refundAmount)} marked as Refunded by Admin.`,
+      `5-Day Delivery Guarantee delay refund of ₹${Math.round(refundAmount)} marked as Refunded by Admin.`,
       req.user!.email
     );
 

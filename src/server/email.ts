@@ -128,7 +128,7 @@ function buildEmailContent(params: {
       : eventType === 'payment_update'
         ? 'Payment Update'
         : eventType === 'delivery_delayed'
-          ? 'Order Delayed — 4-Day Guarantee Exceeded'
+          ? 'Order Delayed — 5-Day Guarantee Exceeded'
           : 'Order Cancelled';
 
   const subject = `[ZENZE] ${eventLabel} — ${order.order_number} (${formatINR(Number(order.total_amount))})`;

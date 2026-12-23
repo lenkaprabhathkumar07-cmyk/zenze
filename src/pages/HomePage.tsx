@@ -652,7 +652,7 @@ export function HomePage() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
             {[
               {
                 key: 'Womens',
@@ -698,21 +698,21 @@ export function HomePage() {
                 key={dept.key}
                 type="button"
                 onClick={() => navigate(dept.to)}
-                className="group relative h-56 sm:h-64 overflow-hidden rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-left cursor-pointer flex items-end"
+                className="group relative h-40 sm:h-56 md:h-64 overflow-hidden rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-left cursor-pointer flex items-end last:col-span-2 md:last:col-span-1 active:scale-[0.985] transition-transform"
               >
                 <SmartImage
                   src={dept.img}
                   alt={dept.title}
-                  className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  className="absolute inset-0 w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
-                <div className="relative z-10 p-5 w-full flex items-end justify-between gap-3">
-                  <div>
-                    <h3 className="font-display text-2xl font-semibold text-white">{dept.title}</h3>
-                    <p className="text-xs text-[#E7E3DC] mt-0.5">{dept.sub}</p>
+                <div className="relative z-10 p-3 sm:p-5 w-full flex items-end justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-base sm:text-2xl font-semibold text-white leading-tight truncate">{dept.title}</h3>
+                    <p className="hidden sm:block text-xs text-[#E7E3DC] mt-0.5 line-clamp-2">{dept.sub}</p>
                   </div>
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white text-[#141413] group-hover:bg-[#8C1D2F] group-hover:text-white transition-colors shrink-0">
-                    <ArrowRight className="w-4 h-4" />
+                  <span className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white text-[#141413] group-hover:bg-[#8C1D2F] group-hover:text-white transition-colors shrink-0">
+                    <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   </span>
                 </div>
               </button>

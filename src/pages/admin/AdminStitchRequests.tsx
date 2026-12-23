@@ -5,9 +5,11 @@ import {
   ChevronUp,
   Clock,
   Edit3,
+  FileText,
   Layers,
   MapPin,
   PackageCheck,
+  Palette,
   Phone,
   Plus,
   RefreshCw,
@@ -19,6 +21,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  DesignDetailsEditor,
+  createEmptyDesignDetailsDraft,
+  designDetailsFromRecord,
+  serializeDesignDetailsPayload,
+  type DesignDetailsDraft,
+} from '../../components/admin/DesignDetailsEditor';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
@@ -98,7 +107,11 @@ function buildInitialDraft(req: TailorDesignBookingRecord): RequestDraft {
     specialInstructions: req.specialInstructions || '',
     internalNotes: req.internalNotes ?? req.adminNotes ?? '',
     measurements: {
+      unit:
+        String(req.measurements?.unit || '').trim().toLowerCase() === 'cm' ? 'cm' : 'in',
       chest: req.measurements?.chest || '',
+      underbust: req.measurements?.underbust || '',
+      upperWaist: req.measurements?.upperWaist || '',
       waist: req.measurements?.waist || '',
       hips: req.measurements?.hips || '',
       shoulder: req.measurements?.shoulder || '',
@@ -121,9 +134,11 @@ function buildInitialDraft(req: TailorDesignBookingRecord): RequestDraft {
 export function AdminStitchRequests({
   token,
   onRefresh,
+  onOpenStitchingDesigns,
 }: {
   token: string;
   onRefresh: () => Promise<void>;
+  onOpenStitchingDesigns?: () => void;
 }) {
   const [subTab, setSubTab] = useState<'requests' | 'approvals'>('requests');
   const [requests, setRequests] = useState<TailorDesignBookingRecord[]>([]);
@@ -155,8 +170,12 @@ export function AdminStitchRequests({
   const [newDesignPrice, setNewDesignPrice] = useState('');
   const [newDesignDays, setNewDesignDays] = useState('10');
   const [newDesignImages, setNewDesignImages] = useState<string[]>([]);
+  const [newDesignDetails, setNewDesignDetails] = useState<DesignDetailsDraft>(() =>
+    createEmptyDesignDetailsDraft()
+  );
   const [newDesignUploading, setNewDesignUploading] = useState(false);
   const [newDesignSaving, setNewDesignSaving] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; label: string } | null>(null);
 
   // Edit existing stitching dress design
   const [editingDesignId, setEditingDesignId] = useState<number | null>(null);
@@ -169,6 +188,7 @@ export function AdminStitchRequests({
     estimatedDeliveryDays: string;
     description: string;
     images: string[];
+    details: DesignDetailsDraft;
   } | null>(null);
   const [editUploading, setEditUploading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
@@ -498,6 +518,7 @@ export function AdminStitchRequests({
     setFeedback(null);
     setError(null);
     try {
+      const detailsPayload = serializeDesignDetailsPayload(newDesignDetails);
       const res = await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
         method: 'POST',
         token,
@@ -507,7 +528,6 @@ export function AdminStitchRequests({
           dressType: newDesignCategory.trim() || 'Bespoke Dress',
           department: newDesignDept,
           description: newDesignDesc.trim(),
-          fabricType: newDesignFabric.trim(),
           fabricPrice: 0,
           stitchingCharges: totalNum,
           totalPrice: totalNum,
@@ -515,6 +535,8 @@ export function AdminStitchRequests({
           images: newDesignImages,
           approvalStatus: 'approved',
           isActive: true,
+          ...detailsPayload,
+          fabricType: detailsPayload.fabricType || newDesignFabric.trim(),
         },
       });
       setDesigns((prev) => [res.design, ...prev]);
@@ -524,6 +546,7 @@ export function AdminStitchRequests({
       setNewDesignPrice('');
       setNewDesignDays('10');
       setNewDesignImages([]);
+      setNewDesignDetails(createEmptyDesignDetailsDraft());
       setShowNewDesignForm(false);
       await onRefresh();
       setFeedback(`Uploaded and published stitching design "${res.design.title}".`);
@@ -548,6 +571,7 @@ export function AdminStitchRequests({
       estimatedDeliveryDays: String(d.estimatedDeliveryDays || 10),
       description: d.description || '',
       images: Array.isArray(d.images) ? [...d.images] : [],
+      details: designDetailsFromRecord(d),
     });
     setError(null);
     setFeedback(null);
@@ -600,6 +624,7 @@ export function AdminStitchRequests({
     setFeedback(null);
     try {
       const cat = editDesignDraft.categoryName.trim() || 'Bespoke Dress';
+      const detailsPayload = serializeDesignDetailsPayload(editDesignDraft.details);
       const res = await apiRequest<{ design: TailorDesignRecord }>(
         `/api/admin/tailor-designs/${designId}`,
         {
@@ -610,13 +635,13 @@ export function AdminStitchRequests({
             categoryName: cat,
             dressType: cat,
             department: editDesignDraft.department,
-            fabricType: editDesignDraft.fabricType.trim(),
             fabricPrice: 0,
             stitchingCharges: totalNum,
             totalPrice: totalNum,
             estimatedDeliveryDays: Math.max(1, Number(editDesignDraft.estimatedDeliveryDays) || 10),
             description: editDesignDraft.description.trim(),
             images: editDesignDraft.images,
+            ...detailsPayload,
           },
         }
       );
@@ -674,15 +699,21 @@ export function AdminStitchRequests({
         </button>
         <button
           type="button"
-          onClick={() => setSubTab('approvals')}
+          onClick={() => {
+            if (onOpenStitchingDesigns) {
+              onOpenStitchingDesigns();
+            } else {
+              setSubTab('approvals');
+            }
+          }}
           className={`min-h-[38px] px-4 py-2 rounded-lg font-semibold cursor-pointer inline-flex items-center gap-2 ${
-            subTab === 'approvals'
+            subTab === 'approvals' && !onOpenStitchingDesigns
               ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
-              : 'text-[#57544F] dark:text-[#A39F97]'
+              : 'text-[#57544F] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-white'
           }`}
         >
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>Dress Designs &amp; Approvals ({designs.length})</span>
+          <span>Stitching Designs ({designs.length})</span>
           {pendingApprovalsCount > 0 && (
             <span className="px-1.5 py-0.5 rounded bg-[#D97706] text-white text-[10px]">
               {pendingApprovalsCount} pending
@@ -823,8 +854,21 @@ export function AdminStitchRequests({
                               Age: <strong>{req.customerAge != null ? req.customerAge : '—'}</strong>
                             </span>
                             <span>
-                              Size:{' '}
-                              <strong>{req.selectedSize ? req.selectedSize : 'Not selected'}</strong>
+                              Fit:{' '}
+                              <strong>
+                                {req.measurements &&
+                                Object.keys(req.measurements).some(
+                                  (k) => k !== 'unit' && Boolean(req.measurements?.[k])
+                                )
+                                  ? `Custom Measurements (${
+                                      String(req.measurements.unit || 'in').toLowerCase() === 'cm'
+                                        ? 'cm'
+                                        : 'in'
+                                    })`
+                                  : req.selectedSize
+                                    ? `Size ${req.selectedSize}`
+                                    : 'Pending'}
+                              </strong>
                             </span>
                             <span>({req.customerEmail})</span>
                             {req.customerPhone ? (
@@ -863,6 +907,70 @@ export function AdminStitchRequests({
                               </>
                             )}
                           </div>
+                          {req.measurements &&
+                            Object.keys(req.measurements).some(
+                              (k) => k !== 'unit' && Boolean(req.measurements?.[k])
+                            ) && (
+                              <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                                  Measurements (
+                                  {String(req.measurements.unit || 'in').toLowerCase() === 'cm'
+                                    ? 'cm'
+                                    : 'in'}
+                                  ):
+                                </span>
+                                {(
+                                  [
+                                    ['chest', 'Bust'],
+                                    ['underbust', 'Underbust'],
+                                    ['upperWaist', 'Upper Waist'],
+                                    ['waist', 'Waist'],
+                                    ['hips', 'Hip'],
+                                    ['shoulder', 'Shoulder'],
+                                    ['sleeveLength', 'Sleeve'],
+                                    ['dressLength', 'Length'],
+                                    ['armhole', 'Armhole'],
+                                  ] as const
+                                )
+                                  .filter(([k]) => Boolean(req.measurements?.[k]))
+                                  .map(([k, lbl]) => (
+                                    <span
+                                      key={k}
+                                      className="px-2 py-0.5 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] font-mono-tabular"
+                                    >
+                                      {lbl}: <strong>{req.measurements?.[k]}</strong>
+                                    </span>
+                                  ))}
+                              </div>
+                            )}
+                          {(req.colorPreference || req.customColorRequested) && (
+                            <div className="pt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {req.colorPreference && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
+                                  <Palette className="w-3 h-3 text-[#C8A46B]" />
+                                  <span>
+                                    Colour: <strong>{req.colorPreference}</strong>
+                                  </span>
+                                </span>
+                              )}
+                              {req.customColorRequested && (
+                                <span className="px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D] font-semibold">
+                                  Custom Colour Requested
+                                </span>
+                              )}
+                              {req.colorReferenceImages && req.colorReferenceImages.length > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-[#EDE9FE] text-[#5B21B6] dark:bg-[#2E1065]/60 dark:text-[#DDD6FE] font-semibold">
+                                  {req.colorReferenceImages.length} Colour Photo
+                                  {req.colorReferenceImages.length > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {req.specialInstructions && (
+                            <div className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] truncate">
+                              <strong>Customer Requests:</strong> {req.specialInstructions}
+                            </div>
+                          )}
                           {(req.internalNotes || req.adminNotes) && (
                             <div className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] truncate">
                               <strong>Admin Notes:</strong> {req.internalNotes || req.adminNotes}
@@ -1014,16 +1122,136 @@ export function AdminStitchRequests({
                           </div>
                         </div>
 
-                        {/* Measurements confirmed on call */}
-                        <div className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2">
-                          <div className="font-semibold flex items-center gap-1.5">
-                            <Scissors className="w-3.5 h-3.5" />
-                            <span>Confirmed Customer Measurements (Inches)</span>
+                        {/* Colour Reference Photos & Design-Specific Tailor Instructions Snapshot */}
+                        {(req.customColorRequested ||
+                          req.customColorDescription ||
+                          (req.colorReferenceImages && req.colorReferenceImages.length > 0) ||
+                          req.designTailorNotesSnapshot ||
+                          req.designStitchingNotesSnapshot) && (
+                          <div className="p-3 rounded-xl border border-[#C8A46B]/55 bg-white dark:bg-[#16161A] space-y-3">
+                            <div className="font-semibold flex items-center gap-1.5 text-[#141413] dark:text-[#F5F3EE]">
+                              <FileText className="w-3.5 h-3.5 text-[#C8A46B]" />
+                              <span>Colour References &amp; Design Tailor Sheet</span>
+                            </div>
+
+                            {(req.customColorRequested ||
+                              req.customColorDescription ||
+                              (req.colorReferenceImages &&
+                                req.colorReferenceImages.length > 0)) && (
+                              <div className="space-y-2 text-[11px]">
+                                {req.customColorRequested && (
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D] font-semibold">
+                                    <Palette className="w-3 h-3" />
+                                    <span>Customer Requested a Custom Colour</span>
+                                  </div>
+                                )}
+                                {req.customColorDescription && (
+                                  <div className="text-[#57544F] dark:text-[#B5B0A8]">
+                                    <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                                      Preferred Colour Description:
+                                    </strong>{' '}
+                                    {req.customColorDescription}
+                                  </div>
+                                )}
+                                {req.colorReferenceImages && req.colorReferenceImages.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Customer Colour Reference Photo(s):
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                      {req.colorReferenceImages.map((imgUrl, idx) => (
+                                        <button
+                                          key={`req-${req.id}-cref-${idx}`}
+                                          type="button"
+                                          onClick={() =>
+                                            setLightboxImage({
+                                              url: imgUrl,
+                                              label: `${req.bookingNumber} · Colour Reference #${idx + 1}`,
+                                            })
+                                          }
+                                          className="w-16 h-16 rounded-lg overflow-hidden border border-[#C8A46B]/60 hover:opacity-85 cursor-pointer bg-[#EFECE6]"
+                                          title="View full reference photo"
+                                        >
+                                          <SmartImage
+                                            src={imgUrl}
+                                            alt={`Colour reference ${idx + 1}`}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {(req.designStitchingNotesSnapshot || req.designTailorNotesSnapshot) && (
+                              <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                                {req.designStitchingNotesSnapshot && (
+                                  <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Design Stitching Instructions (Snapshot)
+                                    </div>
+                                    <div className="text-[#57544F] dark:text-[#B5B0A8] whitespace-pre-line leading-relaxed">
+                                      {req.designStitchingNotesSnapshot}
+                                    </div>
+                                  </div>
+                                )}
+                                {req.designTailorNotesSnapshot && (
+                                  <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                                    <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                                      Design Tailor Notes &amp; Limitations (Snapshot)
+                                    </div>
+                                    <div className="text-[#57544F] dark:text-[#B5B0A8] whitespace-pre-line leading-relaxed">
+                                      {req.designTailorNotesSnapshot}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                        )}
+
+                        {/* Submitted Custom Body Measurements */}
+                        <div className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              <Scissors className="w-3.5 h-3.5" />
+                              <span>
+                                Customer Body Measurements (
+                                {String(draft.measurements.unit || 'in').toLowerCase() === 'cm'
+                                  ? 'Centimetres · cm'
+                                  : 'Inches · in'}
+                                )
+                              </span>
+                            </div>
+                            <select
+                              aria-label="Measurement unit"
+                              value={
+                                String(draft.measurements.unit || 'in').toLowerCase() === 'cm'
+                                  ? 'cm'
+                                  : 'in'
+                              }
+                              onChange={(e) =>
+                                updateDraft(req.id, req, {
+                                  measurements: {
+                                    ...draft.measurements,
+                                    unit: e.target.value === 'cm' ? 'cm' : 'in',
+                                  },
+                                })
+                              }
+                              className="px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px] font-semibold"
+                            >
+                              <option value="in">Inches (in)</option>
+                              <option value="cm">Centimetres (cm)</option>
+                            </select>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                             {(
                               [
-                                ['chest', 'Chest'],
+                                ['chest', 'Bust / Chest'],
+                                ['underbust', 'Underbust (Opt.)'],
+                                ['upperWaist', 'Upper Waist (Opt.)'],
                                 ['waist', 'Waist'],
                                 ['hips', 'Hips'],
                                 ['shoulder', 'Shoulder'],
@@ -1034,7 +1262,7 @@ export function AdminStitchRequests({
                             ).map(([k, lbl]) => (
                               <div key={k}>
                                 <label className="block text-[10px] text-[#6B6862] mb-0.5">
-                                  {lbl}
+                                  {lbl} ({draft.measurements.unit === 'cm' ? 'cm' : 'in'})
                                 </label>
                                 <input
                                   type="text"
@@ -1047,7 +1275,7 @@ export function AdminStitchRequests({
                                       },
                                     })
                                   }
-                                  className="w-full px-2 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                                  className="w-full px-2 py-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] font-mono-tabular"
                                 />
                               </div>
                             ))}
@@ -1338,7 +1566,7 @@ export function AdminStitchRequests({
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Price (₹) *</label>
                   <input
@@ -1349,16 +1577,6 @@ export function AdminStitchRequests({
                     onChange={(e) => setNewDesignPrice(e.target.value)}
                     placeholder="e.g. 2999"
                     className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Fabric Details</label>
-                  <input
-                    type="text"
-                    value={newDesignFabric}
-                    onChange={(e) => setNewDesignFabric(e.target.value)}
-                    placeholder="Pure Silk / Organza"
-                    className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                   />
                 </div>
                 <div>
@@ -1379,7 +1597,7 @@ export function AdminStitchRequests({
                   rows={2}
                   value={newDesignDesc}
                   onChange={(e) => setNewDesignDesc(e.target.value)}
-                  placeholder="Describe embroidery, fit, neckline, and customization details..."
+                  placeholder="Brief overview of this dress design..."
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
@@ -1417,6 +1635,15 @@ export function AdminStitchRequests({
                   </div>
                 )}
               </div>
+
+              <DesignDetailsEditor
+                idPrefix="new-design"
+                value={newDesignDetails}
+                onChange={setNewDesignDetails}
+                token={token}
+                onError={(msg) => setError(msg)}
+              />
+
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -1573,19 +1800,6 @@ export function AdminStitchRequests({
                               />
                             </div>
                             <div>
-                              <label className="block font-semibold mb-1">Fabric Details</label>
-                              <input
-                                type="text"
-                                value={editDesignDraft.fabricType}
-                                onChange={(e) =>
-                                  setEditDesignDraft((prev) =>
-                                    prev ? { ...prev, fabricType: e.target.value } : prev
-                                  )
-                                }
-                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
-                              />
-                            </div>
-                            <div>
                               <label className="block font-semibold mb-1">Est. Delivery Days</label>
                               <input
                                 type="number"
@@ -1664,6 +1878,18 @@ export function AdminStitchRequests({
                             )}
                           </div>
 
+                          <DesignDetailsEditor
+                            idPrefix={`edit-design-${d.id}`}
+                            value={editDesignDraft.details}
+                            onChange={(nextDetails) =>
+                              setEditDesignDraft((prev) =>
+                                prev ? { ...prev, details: nextDetails } : prev
+                              )
+                            }
+                            token={token}
+                            onError={(msg) => setError(msg)}
+                          />
+
                           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                             <button
                               type="button"
@@ -1687,15 +1913,51 @@ export function AdminStitchRequests({
                         </div>
                       )}
 
-                      <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1 text-[11px]">
+                      <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5 text-[11px]">
                         <div>
                           <Layers className="w-3 h-3 inline mr-1" />
                           <strong>Fabric:</strong> {[d.fabricType, d.fabricInfo].filter(Boolean).join(' — ') || '—'}{' '}
                           {d.fabricAvailability ? `(${d.fabricAvailability})` : ''}
                         </div>
-                        <div>
-                          <Scissors className="w-3 h-3 inline mr-1" />
-                          <strong>Stitching:</strong> {d.stitchingDetails || '—'}
+                        {(d.stitchingDetails || d.stitchingType || d.doubleStitchingLocations) && (
+                          <div>
+                            <Scissors className="w-3 h-3 inline mr-1" />
+                            <strong>Stitching:</strong>{' '}
+                            {[d.stitchingType, d.doubleStitchingLocations, d.stitchingDetails]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {d.availableColors && d.availableColors.length > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]">
+                              <Palette className="w-3 h-3 text-[#C8A46B]" />
+                              <span>
+                                {d.availableColors.length} Colour{d.availableColors.length > 1 ? 's' : ''}
+                              </span>
+                            </span>
+                          )}
+                          {d.customColorsAccepted && (
+                            <span className="px-2 py-0.5 rounded bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0] font-semibold">
+                              Custom Colour Accepted
+                            </span>
+                          )}
+                          {d.dupattaAvailability && (
+                            <span className="px-2 py-0.5 rounded bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]">
+                              Dupatta: {d.dupattaAvailability}
+                            </span>
+                          )}
+                          {d.liningAvailability && (
+                            <span className="px-2 py-0.5 rounded bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C]">
+                              Lining: {d.liningAvailability}
+                            </span>
+                          )}
+                          {(d.tailorNotes || d.designLimitations) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-[#16161A] border border-[#C8A46B]/60 font-semibold">
+                              <FileText className="w-3 h-3 text-[#C8A46B]" />
+                              <span>Tailor Notes Added</span>
+                            </span>
+                          )}
                         </div>
                         {d.otherDetails && (
                           <div>
@@ -1863,6 +2125,39 @@ export function AdminStitchRequests({
               })}
             </div>
           )}
+        </div>
+      )}
+      {/* In-Page Image Lightbox for Customer Colour Reference Photos */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                {lightboxImage.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close preview"
+                className="p-1.5 rounded-lg hover:bg-[#FAF9F7] dark:hover:bg-[#0E0E10] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="max-h-[75dvh] rounded-xl overflow-hidden bg-[#EFECE6] dark:bg-[#0E0E10] flex items-center justify-center">
+              <SmartImage
+                src={lightboxImage.url}
+                alt={lightboxImage.label}
+                className="max-h-[75dvh] w-auto object-contain"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

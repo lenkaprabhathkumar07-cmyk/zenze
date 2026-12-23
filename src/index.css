@@ -50,9 +50,205 @@
   -webkit-overflow-scrolling: touch;
 }
 
+@keyframes zenzeMissionPulse {
+  0% {
+    transform: scale(1);
+  }
+  28% {
+    transform: scale(1.1);
+  }
+  58% {
+    transform: scale(0.98);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes zenzeMissionRing {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.88;
+  }
+  100% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+}
+
+@keyframes zenzeMissionDrawerIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes zenzeMissionToastIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zenzeBagBounce {
+  0% {
+    transform: scale(1);
+  }
+  26% {
+    transform: scale(1.22) rotate(-4deg);
+  }
+  56% {
+    transform: scale(0.94) rotate(2deg);
+  }
+  80% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes zenzeMissionSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes zenzeTickPop {
+  0% {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.2);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes zenzeIntroCard {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  78% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.zenze-mission-pulse {
+  animation: zenzeMissionPulse 650ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.zenze-mission-ring {
+  animation: zenzeMissionRing 850ms cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+}
+
+.zenze-mission-drawer-in {
+  animation: zenzeMissionDrawerIn 220ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.zenze-mission-toast-in {
+  animation: zenzeMissionToastIn 260ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.zenze-bag-bounce {
+  animation: zenzeBagBounce 520ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.zenze-mission-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.zenze-mission-sweep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(110, 231, 183, 0.28) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: zenzeMissionSweep 900ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.zenze-tick-pop {
+  animation: zenzeTickPop 420ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.zenze-intro-card {
+  animation: zenzeIntroCard 2700ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+@keyframes zenzeCodeShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(6px);
+  }
+  60% {
+    transform: translateX(-4px);
+  }
+  80% {
+    transform: translateX(4px);
+  }
+}
+
+.zenze-code-shake {
+  animation: zenzeCodeShake 340ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 1;
+}
+
+.zenze-vignette {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 58%,
+    rgba(4, 6, 12, 0.42) 100%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+  .zenze-mission-ring,
+  .zenze-mission-sweep::after {
+    display: none;
   }
 }

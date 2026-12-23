@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { GitCompareArrows, Heart, Menu, Moon, Search, ShoppingBag, Sun, User, X } from 'lucide-react';
+import { Menu, Moon, Search, Sun, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BrandLogo } from './BrandLogo';
 
@@ -11,11 +11,6 @@ export function CustomerHeader() {
     toggleTheme,
     settings,
     brandIdentity,
-    cartCount,
-    customerUser,
-    setAuthModalOpen,
-    wishlistIds,
-    compareIds,
   } = useStore();
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -34,7 +29,7 @@ export function CustomerHeader() {
   return (
     <div className="sticky top-0 z-40 bg-[#FAF9F7]/95 dark:bg-[#0E0E10]/95 backdrop-blur-md border-b border-[#E8E4DC] dark:border-[#27272C]">
       <header className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-2.5 min-[360px]:px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 min-[360px]:gap-2 sm:gap-3 lg:gap-5">
-        {/* Zone 1: Single-element Brand Logo (Secondary on Desktop/Tablet, Simplified on Mobile) */}
+        {/* Zone 1: Brand Logo */}
         <button
           type="button"
           onClick={() => navigate('/style-select')}
@@ -50,29 +45,29 @@ export function CustomerHeader() {
           />
         </button>
 
-        {/* Zone 2a: Balanced Tablet quick navigation (768px - 1023px) */}
+        {/* Zone 2a: Balanced Tablet navigation (no duplicates of bottom nav & no New In) */}
         <nav
           aria-label="Tablet navigation"
-          className="hidden md:flex lg:hidden items-center gap-2.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]"
+          className="hidden md:flex lg:hidden items-center gap-3 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8]"
         >
           {[
-            { label: 'Men', to: '/mens' },
+            { label: 'Pre-Request', to: '/pre-request', ariaLabel: 'Pre-Request Dresses' },
+            { label: 'Boys', to: '/mens' },
             { label: 'Girls', to: '/womens' },
-            { label: 'Explore', to: '/explore' },
-            { label: 'New', to: '/new-in' },
             { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
             { label: 'Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/pre-request' && (currentPath === '/pre-request' || currentPath === '/pre-request-dresses')) ||
               (link.to === '/zenze-unlock' && currentPath === '/games-tasks') ||
               (link.to === '/womens' && currentPath.startsWith('/girls')) ||
-              (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
             return (
               <button
                 key={link.to}
                 type="button"
+                aria-label={'ariaLabel' in link ? link.ariaLabel : undefined}
                 onClick={() => navigate(link.to)}
                 className={`whitespace-nowrap shrink-0 py-1.5 border-b transition-colors cursor-pointer ${
                   active
@@ -86,24 +81,23 @@ export function CustomerHeader() {
           })}
         </nav>
 
-        {/* Zone 2b: Clean single-line Desktop/Laptop navigation links */}
+        {/* Zone 2b: Clean single-line Desktop navigation (no duplicates of bottom nav & no New In) */}
         <nav
           aria-label="Primary navigation"
-          className="hidden lg:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium text-[#57544F] dark:text-[#B5B0A8]"
+          className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs xl:text-[13px] font-medium text-[#57544F] dark:text-[#B5B0A8]"
         >
           {[
-            { label: 'Men', to: '/mens' },
+            { label: 'Pre-Request Dresses', to: '/pre-request' },
+            { label: 'Boys', to: '/mens' },
             { label: 'Girls', to: '/womens' },
-            { label: 'Explore', to: '/explore' },
-            { label: 'New', to: '/new-in' },
             { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
             { label: 'My Orders', to: '/orders' },
           ].map((link) => {
             const active =
               currentPath === link.to ||
+              (link.to === '/pre-request' && (currentPath === '/pre-request' || currentPath === '/pre-request-dresses')) ||
               (link.to === '/zenze-unlock' && currentPath === '/games-tasks') ||
               (link.to === '/womens' && currentPath.startsWith('/girls')) ||
-              (link.to === '/new-in' && currentPath === '/new-arrivals') ||
               (link.to !== '/' && currentPath.startsWith(link.to));
             return (
               <button
@@ -122,7 +116,7 @@ export function CustomerHeader() {
           })}
         </nav>
 
-        {/* Zone 3: Primary action & compact utility affordances */}
+        {/* Zone 3: Non-duplicate utility actions */}
         <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
@@ -140,53 +134,6 @@ export function CustomerHeader() {
             className="min-h-[40px] min-w-[36px] min-[360px]:min-w-[40px] flex items-center justify-center p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
           >
             {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('/compare')}
-            aria-label={`Compare Dresses (${compareIds.length})`}
-            className="hidden lg:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[38px] p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
-          >
-            <GitCompareArrows className="w-4 h-4" />
-            {compareIds.length > 0 && (
-              <span className="text-xs font-mono-tabular">{compareIds.length}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('/wishlist')}
-            aria-label="Wishlist"
-            className="hidden lg:inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[38px] p-2 text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors cursor-pointer"
-          >
-            <Heart className="w-4 h-4" />
-            {wishlistIds.length > 0 && (
-              <span className="text-xs font-mono-tabular">{wishlistIds.length}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => (customerUser ? navigate('/account') : setAuthModalOpen(true))}
-            aria-label="My Account"
-            className="hidden lg:inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-2 text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <User className="w-4 h-4" />
-            <span className="max-w-[82px] truncate">
-              {customerUser ? customerUser.name.split(' ')[0] : 'Account'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('/cart')}
-            aria-label={`Cart (${cartCount} items)`}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-2 min-[360px]:px-3 py-2 text-xs font-medium bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden min-[360px]:inline">Cart</span>
-            <span className="font-mono-tabular">({cartCount})</span>
           </button>
 
           <button
@@ -226,30 +173,21 @@ export function CustomerHeader() {
       {mobileMenuOpen && (
         <div className="lg:hidden border-t border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] px-4 py-3 max-h-[calc(100dvh-4rem)] overflow-y-auto space-y-1">
           {[
-            { label: 'Switch Style (Boy / Girl)', to: '/style-select' },
-            { label: "Men's Fashion", to: '/mens' },
+            { label: 'Switch Style (Boys / Girls)', to: '/style-select' },
+            { label: 'Pre-Request Dresses', to: '/pre-request' },
+            { label: "Boys' / Men's Fashion", to: '/mens' },
             { label: "Girls' Fashion", to: '/womens' },
             { label: 'Stitch My Dress', to: '/womens/stitch' },
-            { label: 'Explore Collections', to: '/explore' },
-            { label: 'New', to: '/new-in' },
             { label: 'ZENZE UNLOCK', to: '/zenze-unlock' },
-            { label: 'Shop All Dresses', to: '/shop' },
-            { label: `Compare Dresses${compareIds.length ? ` (${compareIds.length})` : ''}`, to: '/compare' },
-            { label: 'Wishlist', to: '/wishlist' },
             { label: 'My Orders', to: '/orders' },
             { label: 'Help & Support', to: '/contact' },
-            { label: customerUser ? 'My Account' : 'Sign In / Register', to: '/account' },
-          ].map((item) => (
+          ].map((item, idx) => (
             <button
-              key={item.to}
+              key={`${item.to}-${idx}`}
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
-                if (item.to === '/account' && !customerUser) {
-                  setAuthModalOpen(true);
-                } else {
-                  navigate(item.to);
-                }
+                navigate(item.to);
               }}
               className="block w-full text-left min-h-[44px] px-3 py-2.5 text-sm font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1A1A1E] rounded-md cursor-pointer"
             >

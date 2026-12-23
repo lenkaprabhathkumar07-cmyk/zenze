@@ -97,6 +97,7 @@ export function CartCheckoutPage() {
     supportSettings,
     navigate,
     showToast,
+    refreshStorefront,
   } = useStore();
 
   const [deliveryMode, setDeliveryMode] = useState<'standard' | 'express'>('standard');
@@ -126,6 +127,9 @@ export function CartCheckoutPage() {
   const [distanceKm] = useState(12);
 
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const checkoutKeyRef = useRef<string>('');
+  const lastCartSigRef = useRef<string>('');
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<OrderConfirmationState | null>(null);
 
@@ -224,7 +228,21 @@ export function CartCheckoutPage() {
       return;
     }
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
+
+    const cartSig = JSON.stringify(
+      cart.map((c) => [c.product.id, c.variantId, c.sizeCode, c.quantity])
+    ) + `|${deliveryMode}|${validation.address.phone}`;
+    if (!checkoutKeyRef.current || lastCartSigRef.current !== cartSig) {
+      lastCartSigRef.current = cartSig;
+      checkoutKeyRef.current =
+        typeof window.crypto?.randomUUID === 'function'
+          ? `chk_${window.crypto.randomUUID().replace(/-/g, '')}`
+          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`;
+    }
+
     try {
       const checkoutRes = await apiRequest<{
         orderNumber: string;
@@ -244,6 +262,7 @@ export function CartCheckoutPage() {
         method: 'POST',
         token: customerToken,
         body: {
+          idempotencyKey: checkoutKeyRef.current,
           items: cart.map((c) => ({
             productId: c.product.id,
             variantId: c.variantId,
@@ -268,7 +287,10 @@ export function CartCheckoutPage() {
         },
       });
 
+      checkoutKeyRef.current = '';
+      lastCartSigRef.current = '';
       clearCart();
+      refreshStorefront().catch(() => {});
       setConfirmation({
         orderNumber: checkoutRes.orderNumber,
         paymentMethod: checkoutRes.paymentMethod || 'COD',
@@ -284,8 +306,10 @@ export function CartCheckoutPage() {
         whatsapp: checkoutRes.whatsapp ?? null,
       });
     } catch (err) {
+      refreshStorefront().catch(() => {});
       setError(err instanceof Error ? err.message : 'Checkout failed.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -811,20 +835,18 @@ export function CartCheckoutPage() {
                     )}
                 </div>
 
-                {/* Instructional Video directly below the Pickup Location Coordinates input */}
-                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                      How to Find Location Coordinates &amp; Copy-Paste in ZENZE
-                    </h3>
-                    {tutorialVideoStatus.available && (
+                {/* Instructional Video — rendered only when a working video is uploaded via Admin */}
+                {tutorialVideoStatus.available && tutorialVideoStatus.videoUrl && (
+                  <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        How to Find Location Coordinates &amp; Copy-Paste in ZENZE
+                      </h3>
                       <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
                         Play, pause, or replay with audio
                       </span>
-                    )}
-                  </div>
+                    </div>
 
-                  {tutorialVideoStatus.available && tutorialVideoStatus.videoUrl ? (
                     <div className="relative w-full aspect-video rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-black">
                       <video
                         key={tutorialVideoStatus.videoUrl}
@@ -841,6 +863,13 @@ export function CartCheckoutPage() {
                         onEnded={() => {
                           setVideoPlaying(false);
                           setVideoEnded(true);
+                        }}
+                        onError={() => {
+                          setTutorialVideoStatus((prev) => ({
+                            ...prev,
+                            available: false,
+                            videoUrl: null,
+                          }));
                         }}
                         className="w-full h-full object-contain"
                       />
@@ -873,16 +902,8 @@ export function CartCheckoutPage() {
                         </button>
                       )}
                     </div>
-                  ) : (
-                    <div className="w-full rounded-lg border border-dashed border-[#D8D1C5] dark:border-[#303038] bg-[#FFFFFF] dark:bg-[#16161A] px-4 py-5 text-center">
-                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                        {tutorialVideoStatus.checked
-                          ? 'Pickup location tutorial video will be available soon.'
-                          : 'Loading tutorial video...'}
-                      </p>
-                    </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -98,7 +98,7 @@ const FILTER_TABS: Array<{ key: ReturnFilterKey; label: string }> = [
   { key: 'collected', label: 'Collected' },
   { key: 'inspection_pending', label: 'Inspection' },
   { key: 'refund_processing', label: 'Refund Pending' },
-  { key: 'completed', label: 'Refund Completed' },
+  { key: 'completed', label: 'Return Completed' },
   { key: 'rejected', label: 'Rejected' },
 ];
 
@@ -1098,6 +1098,17 @@ export function AdminReturnManagement({
                 <div className="p-3.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] space-y-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold">Reason: {selected.reasonLabel}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${
+                        selected.hasOriginalPackaging
+                          ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                          : 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                      }`}
+                    >
+                      {selected.hasOriginalPackaging
+                        ? 'Original Packaging Box Confirmed'
+                        : 'Original Box Not Confirmed'}
+                    </span>
                     {selected.isStatutoryException && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] text-[10px] font-semibold">
                         <ShieldAlert className="w-3 h-3" />
@@ -1382,17 +1393,36 @@ export function AdminReturnManagement({
                       runAction(
                         `/api/admin/returns/${selected.id}/review`,
                         {
-                          decision: 'under_review',
+                          decision: 'pending_review',
                           customerComment,
                           internalNote: reviewInternalNote,
                         },
-                        'Marked Admin Review.'
+                        'Set status to Pending Review.'
                       )
                     }
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg cursor-pointer"
                   >
                     <Clock className="w-3.5 h-3.5" />
-                    <span>Mark Admin Review</span>
+                    <span>Pending Review</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      runAction(
+                        `/api/admin/returns/${selected.id}/review`,
+                        {
+                          decision: 'under_review',
+                          customerComment,
+                          internalNote: reviewInternalNote,
+                        },
+                        'Marked Under Review.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-lg cursor-pointer"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Under Review</span>
                   </button>
                   <button
                     type="button"
@@ -1405,13 +1435,32 @@ export function AdminReturnManagement({
                           customerComment,
                           internalNote: reviewInternalNote,
                         },
-                        'Return request approved (2-day reverse pickup deadline started).'
+                        'Return request approved (refund remains separate for manual review).'
                       )
                     }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#15803D] text-white rounded-lg cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve Request</span>
+                    <span>Approved</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      runAction(
+                        `/api/admin/returns/${selected.id}/review`,
+                        {
+                          decision: 'complete',
+                          customerComment,
+                          internalNote: reviewInternalNote,
+                        },
+                        'Marked as Return Completed.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#1D4ED8] text-white rounded-lg cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Return Completed</span>
                   </button>
                   <button
                     type="button"
@@ -1432,6 +1481,36 @@ export function AdminReturnManagement({
                   >
                     <XCircle className="w-3.5 h-3.5" />
                     <span>Reject Request</span>
+                  </button>
+                </div>
+                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#57544F] dark:text-[#B5B0A8]">
+                    Re-request status:{' '}
+                    <strong>
+                      {selected.allowReRequest
+                        ? 'Customer is allowed to submit another return request for this item.'
+                        : 'Duplicate return requests are blocked for this order item.'}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      runAction(
+                        `/api/admin/returns/${selected.id}/allow-re-request`,
+                        { allowReRequest: !selected.allowReRequest },
+                        !selected.allowReRequest
+                          ? 'Allowed customer to submit another return request for this item.'
+                          : 'Closed re-request permission for this order item.'
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                      selected.allowReRequest
+                        ? 'border-[#DC2626]/40 text-[#991B1B] dark:text-[#FCA5A5] hover:bg-[#FEE2E2]/40'
+                        : 'border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E5C98B] hover:bg-[#8C1D2F]/10'
+                    }`}
+                  >
+                    {selected.allowReRequest ? 'Disable Re-Request' : 'Allow Another Return Request'}
                   </button>
                 </div>
               </div>

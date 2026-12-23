@@ -11,6 +11,9 @@ interface CustomerAuthFormProps {
   variant?: 'modal' | 'page';
   initialMode?: 'login' | 'register';
   onSuccess?: (user: UserProfile) => void;
+  idPrefix?: string;
+  hideBrandHeader?: boolean;
+  hideModeSwitch?: boolean;
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -61,6 +64,9 @@ export function CustomerAuthForm({
   variant = 'page',
   initialMode = 'login',
   onSuccess,
+  idPrefix = 'zenze',
+  hideBrandHeader = false,
+  hideModeSwitch = false,
 }: CustomerAuthFormProps) {
   const { setCustomerAuth, showToast, navigate, route, brandIdentity } = useStore();
   const brandName = brandIdentity.brandName || 'ZENZE';
@@ -220,25 +226,27 @@ export function CustomerAuthForm({
   return (
     <div className="space-y-6">
       {/* Brand Header */}
-      <div className={variant === 'page' ? 'text-center space-y-2' : 'space-y-1.5'}>
-        <div className={variant === 'page' ? 'flex flex-col items-center pb-1' : 'mb-3'}>
-          <BrandLogo
-            variant="secondary"
-            imgClassName="h-7 sm:h-8"
-            showTagline
-            align={variant === 'page' ? 'center' : 'start'}
-            taglineClassName="mt-1.5 text-[9px] sm:text-[10px] font-semibold tracking-[0.24em]"
-          />
+      {!hideBrandHeader && (
+        <div className={variant === 'page' ? 'text-center space-y-2' : 'space-y-1.5'}>
+          <div className={variant === 'page' ? 'flex flex-col items-center pb-1' : 'mb-3'}>
+            <BrandLogo
+              variant="secondary"
+              imgClassName="h-7 sm:h-8"
+              showTagline
+              align={variant === 'page' ? 'center' : 'start'}
+              taglineClassName="mt-1.5 text-[9px] sm:text-[10px] font-semibold tracking-[0.24em]"
+            />
+          </div>
+          <div className="pt-1 space-y-1">
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141413] dark:text-[#FAF9F7]">
+              {headingTitle}
+            </h1>
+            <p className="text-xs sm:text-sm text-[#57544F] dark:text-[#A39F97] leading-relaxed">
+              {headingSubtitle}
+            </p>
+          </div>
         </div>
-        <div className="pt-1 space-y-1">
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141413] dark:text-[#FAF9F7]">
-            {headingTitle}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#57544F] dark:text-[#A39F97] leading-relaxed">
-            {headingSubtitle}
-          </p>
-        </div>
-      </div>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs leading-relaxed">
@@ -251,7 +259,7 @@ export function CustomerAuthForm({
         <form onSubmit={handleLoginSubmit} className="space-y-4">
           <div>
             <label
-              htmlFor="zenze-login-identifier"
+              htmlFor={`${idPrefix}-login-identifier`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Phone Number or Email
@@ -259,7 +267,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <User className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-login-identifier"
+                id={`${idPrefix}-login-identifier`}
                 type="text"
                 required
                 autoComplete="username"
@@ -273,7 +281,7 @@ export function CustomerAuthForm({
 
           <div>
             <label
-              htmlFor="zenze-login-password"
+              htmlFor={`${idPrefix}-login-password`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Password
@@ -281,7 +289,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-login-password"
+                id={`${idPrefix}-login-password`}
                 type={showPassword ? 'text' : 'password'}
                 required
                 autoComplete="current-password"
@@ -309,18 +317,20 @@ export function CustomerAuthForm({
             {submitting ? 'Logging in...' : 'LOGIN'}
           </button>
 
-          <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
-            <button
-              type="button"
-              onClick={() => navigateAuthMode('register')}
-              className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
-            >
-              New to ZENZE?{' '}
-              <span className="font-semibold text-[#141413] dark:text-[#FAF9F7] underline underline-offset-4">
-                Create Account
-              </span>
-            </button>
-          </div>
+          {!hideModeSwitch && (
+            <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
+              <button
+                type="button"
+                onClick={() => navigateAuthMode('register')}
+                className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
+              >
+                New to ZENZE?{' '}
+                <span className="font-semibold text-[#141413] dark:text-[#FAF9F7] underline underline-offset-4">
+                  Create Account
+                </span>
+              </button>
+            </div>
+          )}
         </form>
       )}
 
@@ -329,7 +339,7 @@ export function CustomerAuthForm({
         <form onSubmit={handleCreateAccountSubmit} className="space-y-4">
           <div>
             <label
-              htmlFor="zenze-reg-name"
+              htmlFor={`${idPrefix}-reg-name`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Full Name
@@ -337,7 +347,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <User className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-reg-name"
+                id={`${idPrefix}-reg-name`}
                 type="text"
                 required
                 minLength={2}
@@ -353,7 +363,7 @@ export function CustomerAuthForm({
 
           <div>
             <label
-              htmlFor="zenze-reg-phone"
+              htmlFor={`${idPrefix}-reg-phone`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Phone Number
@@ -361,7 +371,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <Phone className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-reg-phone"
+                id={`${idPrefix}-reg-phone`}
                 type="tel"
                 required
                 autoComplete="tel"
@@ -375,7 +385,7 @@ export function CustomerAuthForm({
 
           <div>
             <label
-              htmlFor="zenze-reg-email"
+              htmlFor={`${idPrefix}-reg-email`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Email Address
@@ -383,7 +393,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <Mail className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-reg-email"
+                id={`${idPrefix}-reg-email`}
                 type="email"
                 required
                 autoComplete="email"
@@ -397,7 +407,7 @@ export function CustomerAuthForm({
 
           <div>
             <label
-              htmlFor="zenze-reg-password"
+              htmlFor={`${idPrefix}-reg-password`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Password
@@ -405,7 +415,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-reg-password"
+                id={`${idPrefix}-reg-password`}
                 type={showPassword ? 'text' : 'password'}
                 required
                 minLength={8}
@@ -437,7 +447,7 @@ export function CustomerAuthForm({
 
           <div>
             <label
-              htmlFor="zenze-reg-confirm-password"
+              htmlFor={`${idPrefix}-reg-confirm-password`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
               Confirm Password
@@ -445,7 +455,7 @@ export function CustomerAuthForm({
             <div className="relative">
               <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
-                id="zenze-reg-confirm-password"
+                id={`${idPrefix}-reg-confirm-password`}
                 type={showPassword ? 'text' : 'password'}
                 required
                 minLength={8}
@@ -475,18 +485,20 @@ export function CustomerAuthForm({
             {submitting ? 'Creating Account...' : 'CREATE ACCOUNT'}
           </button>
 
-          <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
-            <button
-              type="button"
-              onClick={() => navigateAuthMode('login')}
-              className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
-            >
-              Already have an account?{' '}
-              <span className="font-semibold text-[#141413] dark:text-[#FAF9F7] underline underline-offset-4">
-                Login
-              </span>
-            </button>
-          </div>
+          {!hideModeSwitch && (
+            <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
+              <button
+                type="button"
+                onClick={() => navigateAuthMode('login')}
+                className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
+              >
+                Already have an account?{' '}
+                <span className="font-semibold text-[#141413] dark:text-[#FAF9F7] underline underline-offset-4">
+                  Login
+                </span>
+              </button>
+            </div>
+          )}
         </form>
       )}
     </div>

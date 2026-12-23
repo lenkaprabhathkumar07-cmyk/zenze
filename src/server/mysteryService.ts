@@ -7,6 +7,7 @@ import {
   MYSTERY_GAMES_CATALOG,
   type MysteryMechanicFamily,
 } from '../shared/mysteryGames.ts';
+import { getVerifiedCompletedMissionStepIds } from '../shared/missionTracker.ts';
 import {
   applyMysteryHint,
   applyMysteryInteractiveAction,
@@ -168,6 +169,8 @@ function upsertAutoMysteryJournalEntry(params: {
   }
 }
 
+export const SEQUENTIAL_LOCK_MESSAGE = 'Complete the previous level to unlock this level.';
+
 export function addPlayerMysteryJournalNote(params: {
   sessionKey: string;
   targetType: 'product' | 'tailor_design';
@@ -176,21 +179,29 @@ export function addPlayerMysteryJournalNote(params: {
   userId?: number | null;
   title?: string;
   content: string;
-}): { ok: boolean; entry?: MysteryJournalEntry; error?: string } {
-  startMysterySlot({
+}): { ok: boolean; entry?: MysteryJournalEntry; error?: string; statusCode?: number } {
+  const startRes = startMysterySlot({
     sessionKey: params.sessionKey,
     targetType: params.targetType,
     targetId: params.targetId,
     slotIndex: params.slotIndex,
     userId: params.userId,
   });
+  if (!startRes.ok) {
+    return {
+      ok: false,
+      error: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      statusCode: startRes.statusCode || 403,
+    };
+  }
+  const canonicalKey = startRes.sessionKey || params.sessionKey;
 
   const row = db
     .prepare(
       `SELECT game_id, level_number FROM customer_mystery_level_states
        WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
     )
-    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as
+    .get(canonicalKey, params.targetType, params.targetId, params.slotIndex) as
     | { game_id: number; level_number: number }
     | undefined;
 
@@ -211,7 +222,7 @@ export function addPlayerMysteryJournalNote(params: {
        ) VALUES (?, ?, ?, ?, 'player_note', ?, ?)`
     )
     .run(
-      params.sessionKey,
+      canonicalKey,
       params.userId ?? null,
       Number(row.game_id),
       Number(row.level_number),
@@ -278,6 +289,64 @@ export function deletePlayerMysteryJournalNote(params: {
   return { ok: true };
 }
 
+function mergeVerifiedMissionSteps(params: {
+  sceneCfg: MysteryLevelPublicConfig['scene3d'];
+  runtimeState: Record<string, unknown>;
+  solution?: { mode?: string; answer?: string };
+  completed: boolean;
+}): string[] {
+  const toStrArray = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x)) : []);
+  const collectedItemIds = toStrArray(params.runtimeState.collectedItemIds);
+  const consumedSet = new Set(toStrArray(params.runtimeState.consumedItemIds));
+  const droppedItems =
+    params.runtimeState.droppedItems && typeof params.runtimeState.droppedItems === 'object'
+      ? (params.runtimeState.droppedItems as Record<string, unknown>)
+      : {};
+  const craftedItems = Array.isArray(params.runtimeState.craftedItems)
+    ? (params.runtimeState.craftedItems as Array<{ id: string }>)
+    : [];
+  const heldItemIds = Array.from(
+    new Set([...collectedItemIds, ...craftedItems.map((c) => String(c.id))])
+  ).filter((id) => !consumedSet.has(id) && !Object.prototype.hasOwnProperty.call(droppedItems, id));
+  const toggledSwitchIds = toStrArray(params.runtimeState.toggledSwitchIds);
+  const saved = new Set<string>(toStrArray(params.runtimeState.completedMissionStepIds));
+
+  // Verify grid_puzzle switch_pattern server-side without ever exposing the decoy switch to the client
+  if (params.solution?.mode === 'switch_pattern') {
+    const expected = String(params.solution.answer || '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+      .sort()
+      .join(',');
+    const actual = toggledSwitchIds
+      .map((id) => id.trim().toUpperCase())
+      .filter((id) => id.startsWith('SW_NODE_'))
+      .sort()
+      .join(',');
+    if (expected && actual === expected) {
+      saved.add('toggle_switches');
+    }
+  }
+
+  return getVerifiedCompletedMissionStepIds(
+    params.sceneCfg,
+    {
+      openedContainerIds: toStrArray(params.runtimeState.openedContainerIds),
+      collectedItemIds,
+      heldItemIds,
+      unlockedDoorIds: toStrArray(params.runtimeState.unlockedDoorIds),
+      openedDoorIds: toStrArray(params.runtimeState.openedDoorIds),
+      inspectedDocIds: toStrArray(params.runtimeState.inspectedDocIds),
+      revealedSecretIds: toStrArray(params.runtimeState.revealedSecretIds),
+      toggledSwitchIds,
+      mechanismSolved: Boolean(params.runtimeState.mechanismSolved),
+      completedMissionStepIds: Array.from(saved),
+    },
+    params.completed
+  );
+}
+
 function hydrateSlotPublicConfig(params: {
   gameId: number;
   levelNumber: number;
@@ -285,6 +354,7 @@ function hydrateSlotPublicConfig(params: {
   runtimeJson: string;
   attemptsUsed: number;
   maxAttempts: number;
+  slotCompleted?: boolean;
   sessionKey?: string;
   userId?: number | null;
 }): MysteryLevelPublicConfig {
@@ -385,6 +455,11 @@ function hydrateSlotPublicConfig(params: {
     toggledSwitchIds,
     disarmedTrapIds,
     mechanismSolved,
+    completedMissionStepIds: mergeVerifiedMissionSteps({
+      sceneCfg: pub.scene3d,
+      runtimeState: rt,
+      completed: Boolean(params.slotCompleted),
+    }),
     trapHits,
     hintsTotal: 3,
     hintsUsed: hintsRevealed.length,
@@ -619,23 +694,36 @@ function getOrCreateMysteryAssignment(params: {
       assignmentRow = existingUserRow;
       cleanKey = String(existingUserRow.session_key);
     } else if (assignmentRow && existingUserRow && String(existingUserRow.session_key) !== cleanKey) {
-      const currProg = (
-        db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
-             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status != 'Not Started'`
-          )
-          .get(cleanKey, params.targetType, params.targetId) as { cnt: number }
-      ).cnt;
-      const prevProg = (
-        db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
-             WHERE session_key = ? AND target_type = ? AND target_id = ? AND status != 'Not Started'`
-          )
-          .get(String(existingUserRow.session_key), params.targetType, params.targetId) as { cnt: number }
-      ).cnt;
-      if (currProg === 0 && (prevProg > 0 || Boolean(existingUserRow.unlocked_special_price))) {
+      const currStats = db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_cnt,
+             SUM(CASE WHEN status != 'Not Started' THEN 1 ELSE 0 END) AS started_cnt
+           FROM customer_mystery_level_states
+           WHERE session_key = ? AND target_type = ? AND target_id = ?`
+        )
+        .get(cleanKey, params.targetType, params.targetId) as { completed_cnt: number | null; started_cnt: number | null };
+      const prevStats = db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_cnt,
+             SUM(CASE WHEN status != 'Not Started' THEN 1 ELSE 0 END) AS started_cnt
+           FROM customer_mystery_level_states
+           WHERE session_key = ? AND target_type = ? AND target_id = ?`
+        )
+        .get(String(existingUserRow.session_key), params.targetType, params.targetId) as {
+        completed_cnt: number | null;
+        started_cnt: number | null;
+      };
+      const currCompleted = Number(currStats?.completed_cnt || 0);
+      const prevCompleted = Number(prevStats?.completed_cnt || 0);
+      const currStarted = Number(currStats?.started_cnt || 0);
+      const prevStarted = Number(prevStats?.started_cnt || 0);
+      if (
+        Boolean(existingUserRow.unlocked_special_price) ||
+        prevCompleted > currCompleted ||
+        (currStarted === 0 && prevStarted > 0)
+      ) {
         assignmentRow = existingUserRow;
         cleanKey = String(existingUserRow.session_key);
       }
@@ -803,8 +891,11 @@ export function buildCustomerMysterySessionResponse(params: {
     userId: params.userId ?? null,
   });
 
-  const slotItems: CustomerMysterySlotItem[] = slots.map((s) => {
+  const orderedSlots = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
+  const slotItems: CustomerMysterySlotItem[] = orderedSlots.map((s, idx) => {
     const row = slotStates.get(s.slotIndex)!;
+    const prevRow = idx > 0 ? slotStates.get(orderedSlots[idx - 1].slotIndex) : undefined;
+    const isUnlocked = idx === 0 || String(prevRow?.status || '') === 'Completed';
     const gameId = Number(row.game_id);
     const levelNumber = Number(row.level_number);
     const publicConfig = hydrateSlotPublicConfig({
@@ -814,6 +905,7 @@ export function buildCustomerMysterySessionResponse(params: {
       runtimeJson: String(row.runtime_state_json || '{}'),
       attemptsUsed: Number(row.attempts_used || 0),
       maxAttempts: Number(row.max_attempts || 6),
+      slotCompleted: String(row.status) === 'Completed',
       sessionKey: cleanKey,
       userId: params.userId ?? null,
     });
@@ -828,6 +920,8 @@ export function buildCustomerMysterySessionResponse(params: {
       levelNumber,
       difficultyTier: publicConfig.difficultyTier,
       status: String(row.status || 'Not Started') as MysteryLevelStatus,
+      isUnlocked,
+      lockReason: isUnlocked ? null : SEQUENTIAL_LOCK_MESSAGE,
       hintsUsed: Number(row.hints_used || 0),
       hintsTotal: 3,
       attemptsUsed: Number(row.attempts_used || 0),
@@ -958,8 +1052,11 @@ export function buildTailorDesignMysterySessionResponse(params: {
     userId: params.userId ?? null,
   });
 
-  const slotItems: CustomerMysterySlotItem[] = slots.map((s) => {
+  const orderedSlots = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
+  const slotItems: CustomerMysterySlotItem[] = orderedSlots.map((s, idx) => {
     const row = slotStates.get(s.slotIndex)!;
+    const prevRow = idx > 0 ? slotStates.get(orderedSlots[idx - 1].slotIndex) : undefined;
+    const isUnlocked = idx === 0 || String(prevRow?.status || '') === 'Completed';
     const gameId = Number(row.game_id);
     const levelNumber = Number(row.level_number);
     const publicConfig = hydrateSlotPublicConfig({
@@ -969,6 +1066,7 @@ export function buildTailorDesignMysterySessionResponse(params: {
       runtimeJson: String(row.runtime_state_json || '{}'),
       attemptsUsed: Number(row.attempts_used || 0),
       maxAttempts: Number(row.max_attempts || 6),
+      slotCompleted: String(row.status) === 'Completed',
       sessionKey: cleanKey,
       userId: params.userId ?? null,
     });
@@ -982,6 +1080,8 @@ export function buildTailorDesignMysterySessionResponse(params: {
       levelNumber,
       difficultyTier: publicConfig.difficultyTier,
       status: String(row.status || 'Not Started') as MysteryLevelStatus,
+      isUnlocked,
+      lockReason: isUnlocked ? null : SEQUENTIAL_LOCK_MESSAGE,
       hintsUsed: Number(row.hints_used || 0),
       hintsTotal: 3,
       attemptsUsed: Number(row.attempts_used || 0),
@@ -1041,19 +1141,54 @@ export function buildTailorDesignMysterySessionResponse(params: {
 
 // ==================== SLOT GAMEPLAY MUTATIONS ====================
 
+function verifySequentialSlotAccess(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  userId?: number | null;
+}): {
+  ok: boolean;
+  sessionKey: string;
+  error?: string;
+  statusCode?: number;
+} {
+  const { cleanKey, slots, slotStates } = getOrCreateMysteryAssignment({
+    sessionKey: params.sessionKey,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    userId: params.userId,
+  });
+
+  const orderedSlots = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
+  const pos = orderedSlots.findIndex((s) => s.slotIndex === params.slotIndex);
+  if (pos === -1) {
+    return { ok: false, sessionKey: cleanKey, error: 'Level slot not found.', statusCode: 404 };
+  }
+  if (pos > 0) {
+    const prevSlot = orderedSlots[pos - 1];
+    const prevRow = slotStates.get(prevSlot.slotIndex);
+    if (!prevRow || String(prevRow.status || '') !== 'Completed') {
+      return {
+        ok: false,
+        sessionKey: cleanKey,
+        error: SEQUENTIAL_LOCK_MESSAGE,
+        statusCode: 403,
+      };
+    }
+  }
+  return { ok: true, sessionKey: cleanKey };
+}
+
 export function startMysterySlot(params: {
   sessionKey: string;
   targetType: 'product' | 'tailor_design';
   targetId: number;
   slotIndex: number;
   userId?: number | null;
-}): void {
-  getOrCreateMysteryAssignment({
-    sessionKey: params.sessionKey,
-    targetType: params.targetType,
-    targetId: params.targetId,
-    userId: params.userId,
-  });
+}): { ok: boolean; sessionKey: string; error?: string; statusCode?: number } {
+  const access = verifySequentialSlotAccess(params);
+  if (!access.ok) return access;
 
   db.prepare(
     `UPDATE customer_mystery_level_states
@@ -1062,7 +1197,8 @@ export function startMysterySlot(params: {
          user_id = COALESCE(user_id, ?),
          updated_at = datetime('now')
      WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
-  ).run(params.userId ?? null, params.sessionKey, params.targetType, params.targetId, params.slotIndex);
+  ).run(params.userId ?? null, access.sessionKey, params.targetType, params.targetId, params.slotIndex);
+  return { ok: true, sessionKey: access.sessionKey };
 }
 
 export function revealMysterySlotHint(params: {
@@ -1076,14 +1212,26 @@ export function revealMysterySlotHint(params: {
   hintsUsed: number;
   hintsRevealed: string[];
   error?: string;
+  statusCode?: number;
 } {
-  startMysterySlot(params);
+  const startRes = startMysterySlot(params);
+  if (!startRes.ok) {
+    return {
+      revealedNow: null,
+      hintsUsed: 0,
+      hintsRevealed: [],
+      error: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      statusCode: startRes.statusCode || 403,
+    };
+  }
+  const canonicalKey = startRes.sessionKey;
+
   const row = db
     .prepare(
       `SELECT * FROM customer_mystery_level_states
        WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
     )
-    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+    .get(canonicalKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
   if (!row) {
     return { revealedNow: null, hintsUsed: 0, hintsRevealed: [], error: 'Level slot not found.' };
   }
@@ -1114,7 +1262,7 @@ export function revealMysterySlotHint(params: {
 
   if (hintOutcome.revealedNow) {
     upsertAutoMysteryJournalEntry({
-      sessionKey: params.sessionKey,
+      sessionKey: canonicalKey,
       userId: params.userId ?? null,
       gameId,
       levelNumber,
@@ -1144,14 +1292,26 @@ export function performMysterySlotAction(params: {
   solved: boolean;
   feedback: string;
   error?: string;
+  statusCode?: number;
 } {
-  startMysterySlot(params);
+  const startRes = startMysterySlot(params);
+  if (!startRes.ok) {
+    return {
+      ok: false,
+      solved: false,
+      feedback: '',
+      error: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      statusCode: startRes.statusCode || 403,
+    };
+  }
+  const canonicalKey = startRes.sessionKey;
+
   const row = db
     .prepare(
       `SELECT * FROM customer_mystery_level_states
        WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
     )
-    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+    .get(canonicalKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
 
   if (!row) {
     return { ok: false, solved: false, feedback: '', error: 'Level slot not found.' };
@@ -1173,6 +1333,17 @@ export function performMysterySlotAction(params: {
     return { ok: false, solved: false, feedback: '', error: result.error };
   }
 
+  const verifiedStepIds = mergeVerifiedMissionSteps({
+    sceneCfg: levelData.publicState.scene3d,
+    runtimeState: result.runtimeState,
+    solution: levelData.solution,
+    completed: Boolean(result.solved || String(row.status) === 'Completed'),
+  });
+  const nextRuntimeState = {
+    ...result.runtimeState,
+    completedMissionStepIds: verifiedStepIds,
+  };
+
   if (result.solved && String(row.status) !== 'Completed') {
     const dur = Math.max(1, elapsedSec(row.started_at));
     db.prepare(
@@ -1184,9 +1355,9 @@ export function performMysterySlotAction(params: {
            completed_at = COALESCE(completed_at, datetime('now')),
            completion_duration_sec = COALESCE(completion_duration_sec, ?),
            updated_at = datetime('now')
-       WHERE id = ?`
+       WHERE id = ? AND status != 'Completed'`
     ).run(
-      JSON.stringify(result.runtimeState),
+      JSON.stringify(nextRuntimeState),
       result.feedback,
       result.feedback,
       dur,
@@ -1199,13 +1370,13 @@ export function performMysterySlotAction(params: {
            feedback_note = ?,
            updated_at = datetime('now')
        WHERE id = ?`
-    ).run(JSON.stringify(result.runtimeState), result.feedback, Number(row.id));
+    ).run(JSON.stringify(nextRuntimeState), result.feedback, Number(row.id));
   }
 
   if (Array.isArray(result.autoJournal)) {
     for (const jEntry of result.autoJournal) {
       upsertAutoMysteryJournalEntry({
-        sessionKey: params.sessionKey,
+        sessionKey: canonicalKey,
         userId: params.userId ?? null,
         gameId,
         levelNumber,
@@ -1234,14 +1405,27 @@ export function submitMysterySlotAnswer(params: {
   passed: boolean;
   mechanismUnlocked?: boolean;
   feedback: string;
+  error?: string;
+  statusCode?: number;
 } {
-  startMysterySlot(params);
+  const startRes = startMysterySlot(params);
+  if (!startRes.ok) {
+    return {
+      passed: false,
+      mechanismUnlocked: false,
+      feedback: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      error: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      statusCode: startRes.statusCode || 403,
+    };
+  }
+  const canonicalKey = startRes.sessionKey;
+
   const row = db
     .prepare(
       `SELECT * FROM customer_mystery_level_states
        WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
     )
-    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+    .get(canonicalKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
 
   if (!row) {
     return { passed: false, feedback: 'Level slot not found.' };
@@ -1263,6 +1447,17 @@ export function submitMysterySlotAnswer(params: {
     body: params.body,
   });
 
+  const evalVerifiedStepIds = mergeVerifiedMissionSteps({
+    sceneCfg: levelData.publicState.scene3d,
+    runtimeState: evaluation.runtimeState,
+    solution: levelData.solution,
+    completed: Boolean(evaluation.passed),
+  });
+  const nextEvalRuntime = {
+    ...evaluation.runtimeState,
+    completedMissionStepIds: evalVerifiedStepIds,
+  };
+
   if (evaluation.passed) {
     const dur = Math.max(1, elapsedSec(row.started_at));
     db.prepare(
@@ -1274,9 +1469,9 @@ export function submitMysterySlotAnswer(params: {
            completed_at = COALESCE(completed_at, datetime('now')),
            completion_duration_sec = COALESCE(completion_duration_sec, ?),
            updated_at = datetime('now')
-       WHERE id = ?`
+       WHERE id = ? AND status != 'Completed'`
     ).run(
-      JSON.stringify(evaluation.runtimeState),
+      JSON.stringify(nextEvalRuntime),
       evaluation.summary,
       evaluation.feedback,
       dur,
@@ -1292,7 +1487,7 @@ export function submitMysterySlotAnswer(params: {
            feedback_note = ?,
            updated_at = datetime('now')
        WHERE id = ?`
-    ).run(JSON.stringify(evaluation.runtimeState), evaluation.feedback, Number(row.id));
+    ).run(JSON.stringify(nextEvalRuntime), evaluation.feedback, Number(row.id));
     return { passed: false, mechanismUnlocked: true, feedback: evaluation.feedback };
   }
 
@@ -1304,7 +1499,7 @@ export function submitMysterySlotAnswer(params: {
          feedback_note = ?,
          updated_at = datetime('now')
      WHERE id = ?`
-  ).run(JSON.stringify(evaluation.runtimeState), nextAttempts, evaluation.feedback, Number(row.id));
+  ).run(JSON.stringify(nextEvalRuntime), nextAttempts, evaluation.feedback, Number(row.id));
 
   return { passed: false, mechanismUnlocked: false, feedback: evaluation.feedback };
 }
@@ -1314,14 +1509,18 @@ export function resetMysterySlot(params: {
   targetType: 'product' | 'tailor_design';
   targetId: number;
   slotIndex: number;
-}): void {
+  userId?: number | null;
+}): { ok: boolean; error?: string; statusCode?: number } {
+  const access = verifySequentialSlotAccess(params);
+  if (!access.ok) return access;
+
   const row = db
     .prepare(
       `SELECT * FROM customer_mystery_level_states
        WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
     )
-    .get(params.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
-  if (!row || String(row.status) === 'Completed') return;
+    .get(access.sessionKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+  if (!row || String(row.status) === 'Completed') return { ok: true };
 
   const gameId = Number(row.game_id);
   const levelNumber = Number(row.level_number);
@@ -1344,6 +1543,7 @@ export function resetMysterySlot(params: {
          updated_at = datetime('now')
      WHERE id = ?`
   ).run(JSON.stringify(nextRt), Number(row.id));
+  return { ok: true };
 }
 
 // ==================== ADMIN MYSTERY GAME MANAGEMENT ====================

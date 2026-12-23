@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
 import { seedGirlsTraditionalCatalog } from './girlsTraditionalSeed.ts';
+import { initPreRequestSchema } from './preRequest.ts';
 import { normalizePhoneNumber } from './smsOtp.ts';
 import { MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
 
@@ -1196,11 +1197,78 @@ function runSchemaMigrations(): void {
   if (!colNames.has('delivered_at')) {
     db.exec(`ALTER TABLE orders ADD COLUMN delivered_at TEXT;`);
   }
+  if (!colNames.has('idempotency_key')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!colNames.has('stock_reserved')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN stock_reserved INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!colNames.has('stock_restored')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN stock_restored INTEGER NOT NULL DEFAULT 0;`);
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key
+      ON orders(idempotency_key)
+      WHERE idempotency_key != '';
+  `);
   // Safe backfill for any previously delivered orders missing delivered_at
   db.exec(`
     UPDATE orders
     SET delivered_at = COALESCE(delivered_at, updated_at, created_at)
     WHERE order_status = 'Delivered' AND (delivered_at IS NULL OR delivered_at = '');
+  `);
+  // Safe backfill: existing ready-to-ship orders placed before migration already deducted stock
+  db.exec(`
+    UPDATE orders
+    SET stock_reserved = 1
+    WHERE stock_reserved = 0
+      AND product_type_summary IN ('ready_to_ship', 'mixed');
+  `);
+
+  // 3b. Automatic Inventory Movement Logs & Hard Non-Negative Stock Guards
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inventory_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL,
+      variant_id INTEGER NOT NULL,
+      size_code TEXT NOT NULL,
+      order_id INTEGER,
+      order_number TEXT NOT NULL DEFAULT '',
+      event_type TEXT NOT NULL CHECK (event_type IN (
+        'initial',
+        'order_reserved',
+        'order_cancelled_restore',
+        'order_reinstated_reserve',
+        'restock_added',
+        'exchange_deducted',
+        'admin_set'
+      )),
+      delta_qty INTEGER NOT NULL,
+      previous_qty INTEGER NOT NULL,
+      new_qty INTEGER NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      actor_email TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_logs_created ON inventory_logs(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_inventory_logs_variant ON inventory_logs(variant_id, size_code);
+    CREATE INDEX IF NOT EXISTS idx_inventory_logs_order ON inventory_logs(order_id);
+
+    CREATE TRIGGER IF NOT EXISTS prevent_negative_inventory_insert
+    BEFORE INSERT ON inventory
+    FOR EACH ROW
+    WHEN NEW.stock_qty < 0
+    BEGIN
+      SELECT RAISE(ABORT, 'Inventory stock cannot be negative');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS prevent_negative_inventory_update
+    BEFORE UPDATE OF stock_qty ON inventory
+    FOR EACH ROW
+    WHEN NEW.stock_qty < 0
+    BEGIN
+      SELECT RAISE(ABORT, 'Inventory stock cannot be negative');
+    END;
   `);
 
   // 4. Migrate homepage_banners if missing 'account_carousel' / 'hero_slider' placement or description/button_text columns
@@ -2026,6 +2094,8 @@ function runSchemaMigrations(): void {
     ['verified_at', 'TEXT'],
     ['refunded_at', 'TEXT'],
     ['rejected_at', 'TEXT'],
+    ['has_original_packaging', 'INTEGER NOT NULL DEFAULT 0'],
+    ['allow_re_request', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [colName, colDef] of missingRrCols) {
     if (!rrColNames3.has(colName)) {
@@ -2699,6 +2769,42 @@ function runSchemaMigrations(): void {
   }
   if (!tdbColSet23.has('task_session_key')) {
     db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN task_session_key TEXT NOT NULL DEFAULT '';`);
+  }
+
+  // Design-wise Dress Details & Tailor Instructions (all empty defaults — never invent admin details)
+  const designDetailCols: Array<[string, string]> = [
+    ['available_colors_json', `TEXT NOT NULL DEFAULT '[]'`],
+    ['custom_colors_accepted', `INTEGER NOT NULL DEFAULT 0`],
+    ['double_stitching_locations', `TEXT NOT NULL DEFAULT ''`],
+    ['stitching_type', `TEXT NOT NULL DEFAULT ''`],
+    ['special_stitching_instructions', `TEXT NOT NULL DEFAULT ''`],
+    ['extra_care_areas', `TEXT NOT NULL DEFAULT ''`],
+    ['fabric_quality_description', `TEXT NOT NULL DEFAULT ''`],
+    ['dupatta_availability', `TEXT NOT NULL DEFAULT ''`],
+    ['lining_availability', `TEXT NOT NULL DEFAULT ''`],
+    ['sleeves_details', `TEXT NOT NULL DEFAULT ''`],
+    ['neck_design_details', `TEXT NOT NULL DEFAULT ''`],
+    ['dress_specific_info', `TEXT NOT NULL DEFAULT ''`],
+    ['tailor_notes', `TEXT NOT NULL DEFAULT ''`],
+    ['design_limitations', `TEXT NOT NULL DEFAULT ''`],
+  ];
+  for (const [col, def] of designDetailCols) {
+    if (!tdColSet23.has(col)) {
+      db.exec(`ALTER TABLE tailor_designs ADD COLUMN ${col} ${def};`);
+    }
+  }
+
+  const bookingDetailCols: Array<[string, string]> = [
+    ['color_reference_images_json', `TEXT NOT NULL DEFAULT '[]'`],
+    ['custom_color_requested', `INTEGER NOT NULL DEFAULT 0`],
+    ['custom_color_description', `TEXT NOT NULL DEFAULT ''`],
+    ['design_tailor_notes_snapshot', `TEXT NOT NULL DEFAULT ''`],
+    ['design_stitching_notes_snapshot', `TEXT NOT NULL DEFAULT ''`],
+  ];
+  for (const [col, def] of bookingDetailCols) {
+    if (!tdbColSet23.has(col)) {
+      db.exec(`ALTER TABLE tailor_design_bookings ADD COLUMN ${col} ${def};`);
+    }
   }
 
   db.exec(`
@@ -4159,6 +4265,12 @@ function seedInitialData(): void {
   if (!prodColSet25.has('is_demo')) {
     db.exec(`ALTER TABLE products ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;`);
   }
+  if (!prodColSet25.has('dress_model')) {
+    db.exec(`ALTER TABLE products ADD COLUMN dress_model TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!prodColSet25.has('price_display_mode')) {
+    db.exec(`ALTER TABLE products ADD COLUMN price_display_mode TEXT NOT NULL DEFAULT 'bill_breakdown';`);
+  }
   seedDemo100ProductsIfNeeded(db);
 
   // 26. Enable Tasks & Games by default on existing eligible products (Admin retains full ON/OFF toggle)
@@ -4321,6 +4433,18 @@ function seedInitialData(): void {
 
     CREATE INDEX IF NOT EXISTS idx_cmj_lookup ON customer_mystery_journals(session_key, game_id);
     CREATE INDEX IF NOT EXISTS idx_cmj_user ON customer_mystery_journals(user_id, game_id);
+
+    CREATE TABLE IF NOT EXISTS landing_advertisements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      image_url TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      display_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_landing_ads_active_order ON landing_advertisements(is_active, display_order, id);
   `);
 
   const upsertMysteryGame = db.prepare(`
@@ -4392,6 +4516,7 @@ function seedInitialData(): void {
   }
 
   seedGirlsTraditionalCatalog(db);
+  initPreRequestSchema();
 }
 
 function seedProducts(): void {

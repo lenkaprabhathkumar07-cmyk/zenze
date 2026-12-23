@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  Boxes,
   CheckCircle2,
   Edit3,
   Eye,
   Gamepad2,
   Gift,
   Headphones,
+  Images,
   KeyRound,
   LogOut,
   Menu,
@@ -14,6 +17,7 @@ import {
   Plus,
   Scissors,
   ShieldCheck,
+  Shirt,
   ShoppingBag,
   Star,
   Sun,
@@ -29,6 +33,10 @@ import { apiRequest, type ApiRequestError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
 import type { Category, Product, UserProfile } from '../../shared/types';
+import { AdminPreRequestManager } from '../../components/admin/AdminPreRequestManager';
+import { AdminStitchingDesignsManager } from '../../components/admin/AdminStitchingDesignsManager';
+import { AdminAdvertisements } from './AdminAdvertisements';
+import { AdminInventoryPanel } from './AdminInventoryPanel';
 import { AdminPickupTutorialVideo } from './AdminPickupTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReferralsRewards } from './AdminReferralsRewards';
@@ -41,7 +49,14 @@ import { AdminTasksGames } from './AdminTasksGames';
 
 type AdminNavId =
   | 'products'
+  | 'ready_made'
   | 'add_product'
+  | 'add_ready_made'
+  | 'add_boys_ready_made'
+  | 'add_girls_ready_made'
+  | 'stitching_designs'
+  | 'pre_requests'
+  | 'inventory'
   | 'stitch_requests'
   | 'staff_tailors'
   | 'tasks_games'
@@ -49,6 +64,7 @@ type AdminNavId =
   | 'reviews'
   | 'referrals_rewards'
   | 'pickup_video'
+  | 'advertisements'
   | 'support_settings';
 
 const NAV_ITEMS: Array<{
@@ -56,14 +72,19 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'products', label: 'Products', icon: ShoppingBag },
-  { id: 'add_product', label: 'Add New Product', icon: Plus },
+  { id: 'products', label: 'Ready-Made Dresses', icon: ShoppingBag },
+  { id: 'add_boys_ready_made', label: 'Boys Ready-Made', icon: Plus },
+  { id: 'add_girls_ready_made', label: 'Girls Ready-Made', icon: Plus },
+  { id: 'stitching_designs', label: 'Stitching Designs', icon: Scissors },
+  { id: 'pre_requests', label: 'Pre-Request Dresses', icon: Shirt },
+  { id: 'inventory', label: 'Stock & Inventory', icon: Boxes },
   { id: 'stitch_requests', label: 'Stitching Order Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
   { id: 'reviews', label: 'Reviews Moderation', icon: Star },
   { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
+  { id: 'advertisements', label: 'Advertisement Management', icon: Images },
   { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
-  { id: 'support_settings', label: 'Support Settings', icon: Headphones },
+  { id: 'support_settings', label: 'Customer Care Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
   { id: 'tasks_games', label: 'Mystery Games', icon: Gamepad2 },
 ];
@@ -78,14 +99,70 @@ interface AdminOverviewData {
   };
 }
 
+const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
+  'products',
+  'ready_made',
+  'add_product',
+  'add_ready_made',
+  'add_boys_ready_made',
+  'add_girls_ready_made',
+  'stitching_designs',
+  'pre_requests',
+  'inventory',
+  'stitch_requests',
+  'staff_tailors',
+  'tasks_games',
+  'orders',
+  'reviews',
+  'referrals_rewards',
+  'advertisements',
+  'pickup_video',
+  'support_settings',
+];
+
 export function AdminPanel() {
-  const { adminUser, adminToken, setAdminAuth, theme, toggleTheme, refreshStorefront } = useStore();
-  const [activeNav, setActiveNav] = useState<AdminNavId>('products');
+  const {
+    adminUser,
+    adminToken,
+    setAdminAuth,
+    theme,
+    toggleTheme,
+    route,
+    navigate,
+    goBack,
+    getPageState,
+    setPageState,
+    refreshStorefront,
+  } = useStore();
+  const pathPart = (route || '/admin').split('?')[0].replace(/\/+$/, '');
+  const subSlug = pathPart.startsWith('/admin/') ? pathPart.slice('/admin/'.length) : '';
+  const rawNav: AdminNavId = VALID_ADMIN_NAV_IDS.includes(subSlug as AdminNavId)
+    ? (subSlug as AdminNavId)
+    : 'products';
+  const activeNav: AdminNavId =
+    rawNav === 'ready_made'
+      ? 'products'
+      : rawNav === 'add_ready_made' || rawNav === 'add_product'
+        ? 'add_girls_ready_made'
+        : rawNav;
+  const isEditorNav = activeNav === 'add_boys_ready_made' || activeNav === 'add_girls_ready_made';
+  const editorDepartment: 'boys' | 'girls' =
+    activeNav === 'add_boys_ready_made' ? 'boys' : 'girls';
+  const [autoOpenStitchUpload, setAutoOpenStitchUpload] = useState(false);
+  const selectAdminNav = useCallback(
+    (nextNav: AdminNavId, options?: { replace?: boolean }) => {
+      navigate(nextNav === 'products' ? '/admin' : `/admin/${nextNav}`, options);
+    },
+    [navigate]
+  );
   const [productFilter, setProductFilter] = useState<
-    'all' | 'ready_to_ship' | 'custom_stitching' | 'real_only' | 'demo_only'
-  >('all');
-  const [productCategoryFilter, setProductCategoryFilter] = useState<string>('all');
-  const [productSearch, setProductSearch] = useState('');
+    'all' | 'girls' | 'mens' | 'real_only' | 'demo_only'
+  >(() => getPageState('admin_product_filter', 'all'));
+  const [productCategoryFilter, setProductCategoryFilter] = useState<string>(() =>
+    getPageState('admin_product_cat', 'all')
+  );
+  const [productSearch, setProductSearch] = useState(() => getPageState('admin_product_search', ''));
+  const adminRouteRef = useRef(route);
   const [demoBulkBusy, setDemoBulkBusy] = useState(false);
   const [setupState, setSetupState] = useState<{
     requiresSetup: boolean;
@@ -116,6 +193,37 @@ export function AdminPanel() {
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
+  const adminScrollMapRef = useRef<Map<string, number>>(new Map());
+  const restoringAdminScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (adminRouteRef.current !== route) {
+      adminRouteRef.current = route;
+      setProductFilter(getPageState('admin_product_filter', 'all'));
+      setProductCategoryFilter(getPageState('admin_product_cat', 'all'));
+      setProductSearch(getPageState('admin_product_search', ''));
+      const savedTop = adminScrollMapRef.current.get(route) ?? 0;
+      restoringAdminScrollRef.current = true;
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          mainScrollRef.current?.scrollTo({ top: savedTop, behavior: 'auto' });
+          window.setTimeout(() => {
+            restoringAdminScrollRef.current = false;
+          }, 80);
+        });
+      });
+      return;
+    }
+    setPageState('admin_product_filter', productFilter);
+    setPageState('admin_product_cat', productCategoryFilter);
+    setPageState('admin_product_search', productSearch);
+  }, [route, productFilter, productCategoryFilter, productSearch, getPageState, setPageState]);
+
+  useEffect(() => {
+    if (!isEditorNav && editingProduct) {
+      setEditingProduct(null);
+    }
+  }, [isEditorNav, editingProduct]);
 
   useEffect(() => {
     let active = true;
@@ -364,13 +472,24 @@ export function AdminPanel() {
     }
   };
 
-  const realProductsCount = adminProducts.filter((p) => !p.isDemo).length;
-  const demoProductsCount = adminProducts.filter((p) => p.isDemo).length;
-  const publishedDemoCount = adminProducts.filter((p) => p.isDemo && p.isPublished).length;
+  // Strictly Ready-Made products only — Stitching Designs are managed exclusively in Stitching Designs.
+  const stitchingCategoryIds = new Set(
+    adminCategories
+      .filter((c) => c.slug.toLowerCase() === 'stitching-dresses')
+      .map((c) => c.id)
+  );
+  const readyMadeProducts = adminProducts.filter(
+    (p) => p.productType === 'ready_to_ship' && !stitchingCategoryIds.has(p.categoryId)
+  );
+  const realProductsCount = readyMadeProducts.filter((p) => !p.isDemo).length;
+  const demoProductsCount = readyMadeProducts.filter((p) => p.isDemo).length;
+  const publishedDemoCount = readyMadeProducts.filter((p) => p.isDemo && p.isPublished).length;
+  const girlsReadyCount = readyMadeProducts.filter((p) => isGirlsParentSection(p.parentSection)).length;
+  const mensReadyCount = readyMadeProducts.filter((p) => isMensParentSection(p.parentSection)).length;
 
-  const filteredProducts = adminProducts.filter((p) => {
-    if (productFilter === 'ready_to_ship' && p.productType !== 'ready_to_ship') return false;
-    if (productFilter === 'custom_stitching' && p.productType !== 'custom_stitching') return false;
+  const filteredProducts = readyMadeProducts.filter((p) => {
+    if (productFilter === 'girls' && !isGirlsParentSection(p.parentSection)) return false;
+    if (productFilter === 'mens' && !isMensParentSection(p.parentSection)) return false;
     if (productFilter === 'real_only' && p.isDemo) return false;
     if (productFilter === 'demo_only' && !p.isDemo) return false;
     if (productCategoryFilter !== 'all' && String(p.categoryId) !== productCategoryFilter) return false;
@@ -386,12 +505,11 @@ export function AdminPanel() {
     return true;
   });
 
-  const activeTitle =
-    activeNav === 'add_product'
-      ? editingProduct
-        ? `Edit Product: ${editingProduct.name}`
-        : 'Add New Product'
-      : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'Products';
+  const activeTitle = isEditorNav
+    ? editingProduct
+      ? `Edit ${editorDepartment === 'boys' ? 'Boys' : 'Girls'} Ready-Made: ${editingProduct.name}`
+      : `${editorDepartment === 'boys' ? 'Boys' : 'Girls'} Ready-Made Upload`
+    : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'Ready-Made Dresses';
 
   return (
     <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
@@ -433,11 +551,11 @@ export function AdminPanel() {
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  if (item.id === 'add_product') {
+                  if (item.id === 'add_boys_ready_made' || item.id === 'add_girls_ready_made') {
                     setEditingProduct(null);
                   }
-                  setActiveNav(item.id);
                   setMobileNavOpen(false);
+                  selectAdminNav(item.id);
                   mainScrollRef.current?.scrollTo({ top: 0 });
                 }}
                 className={`w-full min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
@@ -489,6 +607,20 @@ export function AdminPanel() {
             >
               <Menu className="w-4 h-4" />
             </button>
+            {activeNav !== 'products' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isEditorNav) setEditingProduct(null);
+                  goBack('/admin');
+                }}
+                aria-label="Back to previous admin page"
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1B1B20] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] text-xs font-medium shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
             <span className="truncate">
               <span className="hidden sm:inline">ZENZE Admin / </span>
               <strong className="text-[#141413] dark:text-[#F5F3EE]">{activeTitle}</strong>
@@ -507,26 +639,58 @@ export function AdminPanel() {
             <button
               type="button"
               onClick={() => {
-                setEditingProduct(null);
-                setActiveNav('add_product');
+                setAutoOpenStitchUpload(true);
+                selectAdminNav('stitching_designs');
                 mainScrollRef.current?.scrollTo({ top: 0 });
               }}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-2 text-xs font-medium border border-[#8C1D2F] text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F] hover:text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Upload Stitching</span>
+              <span className="sm:hidden">Stitching</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingProduct(null);
+                selectAdminNav('add_boys_ready_made');
+                mainScrollRef.current?.scrollTo({ top: 0 });
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add New Product</span>
+              <span className="hidden sm:inline">Boys Ready-Made</span>
+              <span className="sm:hidden">Boys</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingProduct(null);
+                selectAdminNav('add_girls_ready_made');
+                mainScrollRef.current?.scrollTo({ top: 0 });
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Girls Ready-Made</span>
+              <span className="sm:hidden">Girls</span>
             </button>
           </div>
         </header>
 
         <main
           ref={mainScrollRef}
+          onScroll={(e) => {
+            if (!restoringAdminScrollRef.current) {
+              adminScrollMapRef.current.set(route, e.currentTarget.scrollTop);
+            }
+          }}
           aria-label="Admin main content"
           className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain"
         >
           <div className="p-4 sm:p-6 lg:p-8 max-w-6xl 2xl:max-w-7xl mx-auto w-full space-y-6">
             {/* 5 Focused KPI Cards */}
-            {overview && activeNav !== 'add_product' && (
+            {overview && !isEditorNav && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {[
                   ['Total Products', overview.kpis.totalProducts],
@@ -550,16 +714,22 @@ export function AdminPanel() {
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-xl sm:text-2xl font-semibold mr-2">
-                      Products Catalog
-                    </h2>
+                    <div className="w-full mb-1">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#15803D] dark:text-[#86EFAC]">
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        <span>Ready-Made Category Only · Never Mixed With Stitching</span>
+                      </div>
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold">
+                        Ready-Made Dresses ({readyMadeProducts.length})
+                      </h2>
+                    </div>
                     {(
                       [
-                        ['all', `All (${adminProducts.length})`],
+                        ['all', `All (${readyMadeProducts.length})`],
+                        ['girls', `Girls (${girlsReadyCount})`],
+                        ['mens', `Men's (${mensReadyCount})`],
                         ['real_only', `Real (${realProductsCount})`],
                         ['demo_only', `Demo / Test (${demoProductsCount})`],
-                        ['ready_to_ship', 'Ready-to-Ship'],
-                        ['custom_stitching', 'Custom Stitching'],
                       ] as const
                     ).map(([key, label]) => (
                       <button
@@ -637,13 +807,25 @@ export function AdminPanel() {
                       type="button"
                       onClick={() => {
                         setEditingProduct(null);
-                        setActiveNav('add_product');
+                        selectAdminNav('add_boys_ready_made');
                         mainScrollRef.current?.scrollTo({ top: 0 });
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#8C1D2F] text-white rounded-md cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add New Product</span>
+                      <span>Boys Ready-Made</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProduct(null);
+                        selectAdminNav('add_girls_ready_made');
+                        mainScrollRef.current?.scrollTo({ top: 0 });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Girls Ready-Made</span>
                     </button>
                   </div>
                 </div>
@@ -749,10 +931,14 @@ export function AdminPanel() {
                               : 'Ready-to-Ship'}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular">
-                            {formatINR(dressCostDisplay)}
+                            {p.priceDisplayMode === 'selling_price'
+                              ? '—'
+                              : formatINR(dressCostDisplay)}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular">
-                            {formatINR(deliveryDisplay)}
+                            {p.priceDisplayMode === 'selling_price'
+                              ? 'Selling Price'
+                              : formatINR(deliveryDisplay)}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular font-semibold">
                             {formatINR(totalPriceDisplay)}
@@ -805,7 +991,11 @@ export function AdminPanel() {
                               type="button"
                               onClick={() => {
                                 setEditingProduct(p);
-                                setActiveNav('add_product');
+                                selectAdminNav(
+                                  isMensParentSection(p.parentSection)
+                                    ? 'add_boys_ready_made'
+                                    : 'add_girls_ready_made'
+                                );
                                 mainScrollRef.current?.scrollTo({ top: 0 });
                               }}
                               className="inline-flex items-center gap-1 px-2 py-1 border border-[#E8E4DC] dark:border-[#27272C] rounded cursor-pointer hover:bg-[#FAF9F7] dark:hover:bg-[#1E1E24]"
@@ -831,27 +1021,60 @@ export function AdminPanel() {
               </div>
             )}
 
-            {activeNav === 'add_product' && (
+            {isEditorNav && (
               <AdminProductEditor
+                key={`editor-${editorDepartment}-${editingProduct?.id ?? 'new'}`}
                 adminToken={adminToken}
                 categories={adminCategories}
+                department={editorDepartment}
                 initialProduct={editingProduct}
                 onSaved={async () => {
                   const wasEditing = Boolean(editingProduct);
+                  const deptLabel = editorDepartment === 'boys' ? 'Boys' : 'Girls';
                   await refreshAll();
-                  setCatalogNotice(wasEditing ? 'Product changes saved.' : 'New product published to ZENZE.');
+                  setCatalogNotice(
+                    wasEditing
+                      ? `${deptLabel} ready-made dress changes saved.`
+                      : `New ${deptLabel} ready-made dress published.`
+                  );
                   setEditingProduct(null);
-                  setActiveNav('products');
+                  selectAdminNav('products', { replace: true });
                 }}
                 onCancel={() => {
                   setEditingProduct(null);
-                  setActiveNav('products');
+                  goBack('/admin');
+                }}
+              />
+            )}
+
+            {activeNav === 'stitching_designs' && (
+              <AdminStitchingDesignsManager
+                token={adminToken}
+                onRefresh={refreshAll}
+                autoOpenUpload={autoOpenStitchUpload}
+                onAutoOpenConsumed={() => setAutoOpenStitchUpload(false)}
+              />
+            )}
+
+            {activeNav === 'pre_requests' && (
+              <AdminPreRequestManager
+                token={adminToken}
+                onRefreshStorefront={() => {
+                  void refreshAll();
+                  void refreshStorefront();
                 }}
               />
             )}
 
             {activeNav === 'stitch_requests' && (
-              <AdminStitchRequests token={adminToken} onRefresh={refreshAll} />
+              <AdminStitchRequests
+                token={adminToken}
+                onRefresh={refreshAll}
+                onOpenStitchingDesigns={() => {
+                  selectAdminNav('stitching_designs');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+              />
             )}
 
             {activeNav === 'staff_tailors' && (
@@ -878,12 +1101,20 @@ export function AdminPanel() {
               <AdminReferralsRewards token={adminToken} />
             )}
 
+            {activeNav === 'advertisements' && (
+              <AdminAdvertisements token={adminToken} />
+            )}
+
             {activeNav === 'pickup_video' && (
               <AdminPickupTutorialVideo token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'support_settings' && (
               <AdminSupportSettings token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'inventory' && (
+              <AdminInventoryPanel token={adminToken} onInventoryChanged={refreshAll} />
             )}
           </div>
         </main>
@@ -953,9 +1184,28 @@ export function AdminPanel() {
                 {viewingProduct.description || 'No description added.'}
               </p>
               <p className="text-[#6B6862] dark:text-[#A39F97]">
-                Fabric: <strong className="text-[#141413] dark:text-[#F5F3EE]">{viewingProduct.fabricName || viewingProduct.dressMaterial || '—'}</strong>
-                {viewingProduct.fabricComposition ? ` · ${viewingProduct.fabricComposition}` : ''}
-                {viewingProduct.fabricQuality ? ` · ${viewingProduct.fabricQuality}` : ''}
+                Price Model:{' '}
+                <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                  {viewingProduct.priceDisplayMode === 'selling_price'
+                    ? 'Customer Selling Price'
+                    : 'Customer Bill Breakdown'}
+                </strong>
+                {viewingProduct.fabricName?.trim() && (
+                  <>
+                    {' · '}Cloth / Fabric:{' '}
+                    <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                      {viewingProduct.fabricName}
+                    </strong>
+                  </>
+                )}
+                {viewingProduct.dressModel?.trim() && (
+                  <>
+                    {' · '}Model:{' '}
+                    <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                      {viewingProduct.dressModel}
+                    </strong>
+                  </>
+                )}
               </p>
             </div>
 
@@ -1027,7 +1277,11 @@ export function AdminPanel() {
                   const target = viewingProduct;
                   setViewingProduct(null);
                   setEditingProduct(target);
-                  setActiveNav('add_product');
+                  selectAdminNav(
+                    isMensParentSection(target.parentSection)
+                      ? 'add_boys_ready_made'
+                      : 'add_girls_ready_made'
+                  );
                   mainScrollRef.current?.scrollTo({ top: 0 });
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#8C1D2F] text-white font-medium cursor-pointer"

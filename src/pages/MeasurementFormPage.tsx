@@ -11,7 +11,7 @@ interface MeasurementOrderData {
 }
 
 export function MeasurementFormPage({ orderNumber }: { orderNumber: string }) {
-  const { route, customerToken, navigate, showToast } = useStore();
+  const { route, customerToken, navigate, goBack, showToast } = useStore();
   const tokenParam = new URLSearchParams(route.includes('?') ? route.slice(route.indexOf('?')) : '').get('token') || '';
 
   const [data, setData] = useState<MeasurementOrderData | null>(null);
@@ -120,13 +120,22 @@ export function MeasurementFormPage({ orderNumber }: { orderNumber: string }) {
       <div className="max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">Access Required</h1>
         <p className="text-sm text-[#6B6862]">{error || 'Please sign in or use the WhatsApp measurement link.'}</p>
-        <button
-          type="button"
-          onClick={() => navigate('/orders')}
-          className="px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
-        >
-          Go to My Orders
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => goBack('/orders')}
+            className="px-5 py-2.5 text-xs font-medium border border-[#E8E4DC] dark:border-[#27272C] rounded-md cursor-pointer"
+          >
+            Go Back
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/orders')}
+            className="px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
+          >
+            Go to My Orders
+          </button>
+        </div>
       </div>
     );
   }

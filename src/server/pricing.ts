@@ -393,6 +393,11 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
   const pricing = db
     .prepare(`SELECT * FROM product_pricing WHERE product_id = ?`)
     .get(opts.productId) as ProductPricingRow | undefined;
+  const prodModeRow = db
+    .prepare(`SELECT price_display_mode FROM products WHERE id = ?`)
+    .get(opts.productId) as { price_display_mode?: string } | undefined;
+  const priceDisplayMode: 'selling_price' | 'bill_breakdown' =
+    prodModeRow?.price_display_mode === 'selling_price' ? 'selling_price' : 'bill_breakdown';
 
   const qty = Math.max(1, Math.floor(opts.quantity ?? 1));
   const variantAdj = Math.round(Number(opts.variantPriceAdjustment ?? 0));
@@ -412,6 +417,10 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     unitDeliveryCharge = roundMoney(Math.max(0, Number(pricing.delivery_charges ?? pricing.delivery_expense ?? 0) || 0));
     unitDressCost = roundMoney(Math.max(0, unitCustomerDressPrice + unitCompanyProfit + variantAdj));
     rawSelling = roundMoney(unitDressCost + unitDeliveryCharge);
+    if (priceDisplayMode === 'selling_price') {
+      unitDressCost = rawSelling;
+      unitDeliveryCharge = 0;
+    }
   } else {
     rawSelling = Math.max(0, Math.round(Number(pricing?.selling_price ?? 0)) + variantAdj);
     unitDressCost = rawSelling;
@@ -484,6 +493,7 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
   const remainingBalance = Math.max(0, roundMoney(lineTotal - advanceAmount));
 
   return {
+    priceDisplayMode,
     baseDressPrice,
     unitDeliveryCharge: effectiveUnitDelivery,
     fabricPrice,

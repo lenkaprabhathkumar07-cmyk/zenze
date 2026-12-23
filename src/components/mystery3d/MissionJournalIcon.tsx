@@ -33,10 +33,11 @@ export function MissionJournalIcon({
       onClick={onClick}
       aria-label={open ? 'Close Mission Journal' : 'Open Mission Journal'}
       aria-expanded={open}
+      aria-controls="zenze-mission-panel"
       title={
         open
-          ? 'Close Mission Journal'
-          : `Mission Journal (${completedCount}/${totalCount})`
+          ? 'Close Mission Journal [J]'
+          : `Mission Journal (${completedCount}/${totalCount}) [J]`
       }
       className={`pointer-events-auto group relative w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F2D27C] ${
         pulseKey > 0 ? 'zenze-mission-pulse' : ''

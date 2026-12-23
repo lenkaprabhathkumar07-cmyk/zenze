@@ -283,30 +283,25 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
                 ? `${approvedGirlsDesignsCount} ${approvedGirlsDesignsCount === 1 ? 'Design' : 'Designs'}`
                 : `${categoryProducts.length} ${categoryProducts.length === 1 ? 'Product' : 'Products'}`}
             </span>
-            <button
-              type="button"
-              onClick={() => navigate('/womens/instant')}
-              className="min-h-[40px] px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] text-xs font-medium cursor-pointer"
-            >
-              Ready-Made Dresses
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/womens/stitch')}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold cursor-pointer"
-            >
-              <Scissors className="w-3.5 h-3.5" />
-              <span>Stitch My Dress</span>
-            </button>
+            {!isStitchingCategory && (
+              <button
+                type="button"
+                onClick={() => navigate('/womens/instant')}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] text-xs font-medium cursor-pointer"
+              >
+                Ready-Made Dresses
+              </button>
+            )}
           </div>
         </div>
       </section>
 
-      {/* Girls Category Switcher + Filter Toolbar */}
+      {/* Girls Category Switcher + Filter Toolbar (Ready-Made categories only) */}
+      {!isStitchingCategory && (
       <section className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/85 dark:bg-[#141417]/85 backdrop-blur-sm">
         <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-4 space-y-3">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-            {girlsCategories.map((cat) => {
+            {girlsCategories.filter((cat) => cat.slug.toLowerCase() !== 'stitching-dresses').map((cat) => {
               const isCurrent = cat.id === activeCategory.id;
               return (
                 <button
@@ -411,6 +406,7 @@ export function GirlsCategoryPage({ slug }: { slug: string }) {
           )}
         </div>
       </section>
+      )}
 
       {/* Main Content: Dedicated Stitching Dresses Catalog vs Ready-Made Product Grid */}
       <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-8 sm:pt-10">

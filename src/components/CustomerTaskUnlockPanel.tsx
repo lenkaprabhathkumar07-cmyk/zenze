@@ -1,14 +1,49 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, ChevronRight, Lightbulb, RefreshCw } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Lock } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
-import { formatINR } from '../lib/format';
 import type {
   CustomerMysterySession,
   CustomerMysterySlotItem,
-  MysteryLevelStatus,
+  Mystery3DSceneConfig,
 } from '../shared/types';
 import { Mystery3DViewport } from './mystery3d/Mystery3DViewport';
+import { prewarmLevelPbrBitmaps } from './mystery3d/textures';
+
+const SEQUENTIAL_LOCK_MESSAGE = 'Complete the previous level to unlock this level.';
+
+function getOrderedSlots(slots: CustomerMysterySlotItem[]): CustomerMysterySlotItem[] {
+  return [...slots].sort((a, b) => a.slotIndex - b.slotIndex).slice(0, 5);
+}
+
+function isSlotSequentiallyUnlocked(
+  ordered: CustomerMysterySlotItem[],
+  idx: number
+): boolean {
+  const slot = ordered[idx];
+  if (!slot) return false;
+  if (typeof slot.isUnlocked === 'boolean') return slot.isUnlocked;
+  return idx === 0 || ordered[idx - 1]?.status === 'Completed';
+}
+
+function warmSlotTextures(slot: CustomerMysterySlotItem | undefined): void {
+  if (!slot) return;
+  const scene3d = slot.publicConfig?.scene3d as Mystery3DSceneConfig | undefined;
+  if (!scene3d?.theme) return;
+  try {
+    prewarmLevelPbrBitmaps({
+      floorPattern: scene3d.theme.floorPattern,
+      floorHex: scene3d.theme.floorHex,
+      wallHex: scene3d.theme.wallHex,
+      accentHex: scene3d.theme.accentHex,
+      biome: scene3d.biome,
+      targetSize: 512,
+    });
+  } catch {
+    // ignore prewarm errors on restricted environments
+  }
+}
 
 export interface TaskSessionProgressMeta {
   approvedCount: number;
@@ -57,46 +92,38 @@ function getOrCreateTaskSessionKey(): string {
   }
 }
 
-function tierTextTone(tier: CustomerMysterySlotItem['difficultyTier']): string {
-  if (tier === 'Easy') return 'text-[#166534] dark:text-[#86EFAC] font-semibold';
-  if (tier === 'Extremely Hard' || tier === 'Brutal' || tier === 'Master Mystery') {
-    return 'text-[#8C1D2F] dark:text-[#E06D7E] font-semibold';
-  }
-  return 'text-[#B45309] dark:text-[#FCD34D] font-semibold';
-}
-
-function statusTextTone(status: MysteryLevelStatus): string {
-  switch (status) {
-    case 'Completed':
-      return 'text-[#166534] dark:text-[#6EE7B7] font-semibold';
-    case 'In Progress':
-      return 'text-[#141413] dark:text-[#F5F3EE] font-semibold';
-    default:
-      return 'text-[#6B6862] dark:text-[#A39F97]';
-  }
-}
-
 export function CustomerTaskUnlockPanel({
   slug,
   productId,
   apiBasePath,
-  completionMessage,
   customerToken,
   autoLaunchKey,
-  hidePriceComparison = false,
   onUnlockStateChange,
 }: Props) {
+  const { pushOverlayState, popOverlayState, setPopInterceptor } = useStore();
   const resolvedApiBase = apiBasePath || `/api/products/${encodeURIComponent(slug)}/mystery`;
   const [sessionKey, setSessionKey] = useState<string>(() => getOrCreateTaskSessionKey());
   const [session, setSession] = useState<CustomerMysterySession | null>(null);
+  const sessionRef = useRef<CustomerMysterySession | null>(null);
+  sessionRef.current = session;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [lockedNotice, setLockedNotice] = useState<string | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
+  const activeSlotIndexRef = useRef<number | null>(null);
+  activeSlotIndexRef.current = activeSlotIndex;
+  const [exitConfirmSignal, setExitConfirmSignal] = useState<number>(0);
   const lastHandledLaunchRef = useRef<number>(0);
+  const lockedNoticeTimerRef = useRef<number | null>(null);
 
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const [dragPct, setDragPct] = useState(0);
-  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    return () => {
+      if (lockedNoticeTimerRef.current !== null) {
+        window.clearTimeout(lockedNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const syncSession = useCallback(
     (nextSession: CustomerMysterySession) => {
@@ -131,108 +158,152 @@ export function CustomerTaskUnlockPanel({
     [onUnlockStateChange, sessionKey]
   );
 
-  const loadMysterySession = useCallback(async () => {
-    setLoadError(null);
-    try {
-      const res = await apiRequest<{ session: CustomerMysterySession }>(
-        `${resolvedApiBase}?sessionKey=${encodeURIComponent(sessionKey)}`,
-        {
-          token: customerToken || undefined,
+  const loadMysterySession = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoadError(null);
+      try {
+        const res = await apiRequest<{ session: CustomerMysterySession }>(
+          `${resolvedApiBase}?sessionKey=${encodeURIComponent(sessionKey)}`,
+          {
+            token: customerToken || undefined,
+          }
+        );
+        syncSession(res.session);
+      } catch (err) {
+        // Never unmount an already-loaded session (or active 3D world) on a transient refetch error
+        if (!sessionRef.current && !opts?.silent) {
+          setSession(null);
+          setLoadError(err instanceof Error ? err.message : 'Unable to load right now.');
+          onUnlockStateChange(false, sessionKey, null);
         }
-      );
-      syncSession(res.session);
-    } catch (err) {
-      setSession(null);
-      setLoadError(err instanceof Error ? err.message : 'Unable to load mystery levels right now.');
-      onUnlockStateChange(false, sessionKey, null);
-    } finally {
-      setLoading(false);
-    }
-  }, [resolvedApiBase, sessionKey, customerToken, syncSession, onUnlockStateChange]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [resolvedApiBase, sessionKey, customerToken, syncSession, onUnlockStateChange]
+  );
 
   useEffect(() => {
+    setIsExpanded(false);
     setLoading(true);
     loadMysterySession();
   }, [loadMysterySession, productId]);
 
   useEffect(() => {
     const onFocus = () => {
-      loadMysterySession();
+      // Never interrupt or reset an active 3D game level on window focus changes
+      if (activeSlotIndexRef.current !== null) return;
+      loadMysterySession({ silent: true });
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [loadMysterySession]);
 
-  const handleOpenSlot = (slot: CustomerMysterySlotItem) => {
-    playTapSound();
-    setActiveSlotIndex(slot.slotIndex);
-  };
+  const showLockedMessage = useCallback(() => {
+    setLockedNotice(SEQUENTIAL_LOCK_MESSAGE);
+    if (lockedNoticeTimerRef.current !== null) {
+      window.clearTimeout(lockedNoticeTimerRef.current);
+    }
+    lockedNoticeTimerRef.current = window.setTimeout(() => {
+      setLockedNotice(null);
+      lockedNoticeTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const handleOpenSlot = useCallback(
+    (slot: CustomerMysterySlotItem, unlocked: boolean) => {
+      playTapSound();
+      if (!unlocked) {
+        showLockedMessage();
+        return;
+      }
+      setLockedNotice(null);
+      warmSlotTextures(slot);
+      setExitConfirmSignal(0);
+      pushOverlayState('mystery-3d');
+      setActiveSlotIndex(slot.slotIndex);
+    },
+    [pushOverlayState, showLockedMessage]
+  );
+
+  const handleCloseActiveSlot = useCallback(() => {
+    setActiveSlotIndex(null);
+    setExitConfirmSignal(0);
+    popOverlayState();
+    loadMysterySession({ silent: true });
+  }, [popOverlayState, loadMysterySession]);
+
+  useEffect(() => {
+    if (activeSlotIndex === null) {
+      setPopInterceptor(null);
+      return;
+    }
+    const interceptor = () => {
+      const currentSlot = sessionRef.current?.slots.find(
+        (s) => s.slotIndex === activeSlotIndexRef.current
+      );
+      if (!currentSlot || currentSlot.status === 'Completed') {
+        handleCloseActiveSlot();
+        return true;
+      }
+      // Keep the overlay history entry intact while the exit confirmation dialog is shown
+      pushOverlayState('mystery-3d');
+      setExitConfirmSignal((n) => n + 1);
+      return true;
+    };
+    setPopInterceptor(interceptor);
+    return () => {
+      setPopInterceptor(null);
+    };
+  }, [activeSlotIndex, setPopInterceptor, pushOverlayState, handleCloseActiveSlot]);
 
   const handleStartNextLevel = useCallback(() => {
     if (!session || session.slots.length === 0) return;
-    const nextPending =
-      session.slots.find((s) => s.status !== 'Completed') || session.slots[0];
-    if (nextPending) {
+    const ordered = getOrderedSlots(session.slots);
+    const nextPendingIdx = ordered.findIndex(
+      (s, i) => s.status !== 'Completed' && isSlotSequentiallyUnlocked(ordered, i)
+    );
+    const target = nextPendingIdx >= 0 ? ordered[nextPendingIdx] : ordered[0];
+    if (target) {
       playTapSound();
-      setActiveSlotIndex(nextPending.slotIndex);
+      setLockedNotice(null);
+      warmSlotTextures(target);
+      setExitConfirmSignal(0);
+      pushOverlayState('mystery-3d');
+      setActiveSlotIndex(target.slotIndex);
     }
-  }, [session]);
+  }, [session, pushOverlayState]);
 
   useEffect(() => {
     if (!autoLaunchKey || autoLaunchKey <= lastHandledLaunchRef.current) return;
     if (loading || !session || !session.tasksEnabled || session.slots.length === 0) return;
     lastHandledLaunchRef.current = autoLaunchKey;
     if (!session.unlockedSpecialPrice) {
+      setIsExpanded(true);
       handleStartNextLevel();
     }
   }, [autoLaunchKey, loading, session, handleStartNextLevel]);
 
-  const handlePointerMove = (clientX: number) => {
-    if (!dragging || !trackRef.current) return;
-    const rect = trackRef.current.getBoundingClientRect();
-    const usableWidth = Math.max(40, rect.width - 52);
-    const offset = Math.min(usableWidth, Math.max(0, clientX - rect.left - 26));
-    const pct = Math.round((offset / usableWidth) * 100);
-    setDragPct(pct);
-    if (pct >= 80) {
-      setDragging(false);
-      setDragPct(0);
-      handleStartNextLevel();
-    }
-  };
-
   if (loading) {
     return (
-      <section
-        aria-label="Loading ZENZE UNLOCK"
-        className="p-5 sm:p-6 border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-3 animate-pulse"
-      >
-        <div className="h-5 w-48 bg-[#E8E4DC] dark:bg-[#27272C]" />
-        <div className="h-3 w-64 bg-[#E8E4DC] dark:bg-[#27272C]" />
-        <div className="h-12 w-full bg-[#E8E4DC] dark:bg-[#27272C]" />
+      <section aria-label="ZENZE UNLOCK">
+        <div className="h-[60px] w-full bg-[#141413]/10 dark:bg-[#27272C] border border-[#C6A769]/25 animate-pulse" />
       </section>
     );
   }
 
   if (loadError) {
     return (
-      <section
-        aria-label="Mystery Level Load Error"
-        className="p-5 border border-[#8C1D2F]/40 bg-[#FFF8F8] dark:bg-[#1E1417] space-y-3 text-xs"
-      >
-        <div className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-          Unable to load mystery levels
-        </div>
-        <p className="text-[#57544F] dark:text-[#B5B0A8]">{loadError}</p>
+      <section aria-label="ZENZE UNLOCK">
         <button
           type="button"
           onClick={() => {
             setLoading(true);
             loadMysterySession();
           }}
-          className="px-4 py-2 bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-[11px] font-semibold uppercase tracking-[0.14em] cursor-pointer"
+          className="w-full min-h-[60px] px-6 py-4 bg-[#0B0B0D] text-white border border-[#C6A769]/60 hover:border-[#D8BA73] flex items-center justify-center text-xs font-semibold uppercase tracking-[0.2em] transition-colors cursor-pointer"
         >
-          Retry Loading Mystery Levels
+          Retry ZENZE UNLOCK
         </button>
       </section>
     );
@@ -242,242 +313,155 @@ export function CustomerTaskUnlockPanel({
     return null;
   }
 
-  const progressPct =
-    session.totalRequired > 0
-      ? Math.round((session.completedCount / session.totalRequired) * 100)
-      : 0;
+  const orderedSlots = getOrderedSlots(session.slots);
+
   const activeSlot =
     activeSlotIndex !== null
       ? session.slots.find((s) => s.slotIndex === activeSlotIndex) || null
       : null;
+  const activeOrderedIdx = activeSlot
+    ? orderedSlots.findIndex((s) => s.slotIndex === activeSlot.slotIndex)
+    : -1;
 
   return (
-    <section
-      aria-label="ZENZE UNLOCK"
-      className="p-4 sm:p-6 border border-[#141413]/20 dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] space-y-5"
-    >
-      {/* Brand Identity & Tagline */}
-      <div className="space-y-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-[0.06em] text-[#141413] dark:text-[#F5F3EE]">
-              ZENZE 3D MYSTERY UNLOCK
-            </h2>
-            <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              COMPLETE 5 CONNECTED 3D CHAPTERS. UNLOCK SPECIAL PRICE.
-            </p>
-            <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-              {session.assignedGameTitle ? (
-                <>
-                  Assigned World: <strong className="text-[#141413] dark:text-[#F5F3EE]">{session.assignedGameTitle}</strong> ·{' '}
-                </>
-              ) : null}
-              Chapter 1 Easy 3D tutorial, Chapters 2–5 escalating Hard through Brutal / Master Mystery · 3 free hints per level.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              playTapSound();
-              loadMysterySession();
-            }}
-            aria-label="Refresh ZENZE UNLOCK progress"
-            title="Refresh ZENZE UNLOCK progress"
-            className="w-8 h-8 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#18181D] text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
+    <section aria-label="ZENZE UNLOCK" className="w-full">
+      {/* Primary ZENZE UNLOCK Trigger */}
+      <button
+        type="button"
+        onClick={() => {
+          playTapSound();
+          setIsExpanded((prev) => {
+            const next = !prev;
+            if (next) {
+              const nextUnlocked = orderedSlots.find(
+                (s, i) => s.status !== 'Completed' && isSlotSequentiallyUnlocked(orderedSlots, i)
+              );
+              // Prewarm only the single next playable level asynchronously after opening panel
+              window.setTimeout(() => warmSlotTextures(nextUnlocked || orderedSlots[0]), 60);
+            } else {
+              setLockedNotice(null);
+            }
+            return next;
+          });
+        }}
+        aria-expanded={isExpanded}
+        className="group relative w-full min-h-[62px] px-6 py-4 bg-[#0B0B0D] hover:bg-[#141418] text-white border border-[#C6A769]/60 hover:border-[#D8BA73] shadow-[0_12px_28px_-16px_rgba(11,11,13,0.65)] flex items-center justify-between transition-all duration-300 cursor-pointer"
+      >
+        <span className="w-5 shrink-0 flex items-center justify-center">
+          {session.unlockedSpecialPrice && (
+            <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />
+          )}
+        </span>
+        <span className="font-display text-lg sm:text-xl font-semibold tracking-[0.22em] text-white">
+          ZENZE UNLOCK
+        </span>
+        <ChevronDown
+          className={`w-4 h-4 text-[#D8BA73] shrink-0 transition-transform duration-300 ${
+            isExpanded ? 'rotate-180' : ''
+          }`}
+          aria-hidden="true"
+        />
+      </button>
 
-        {/* Normal vs Special Price Breakdown */}
-        {!hidePriceComparison && (
-          <div className="grid grid-cols-2 gap-3 pt-2">
-            <div className="p-3 bg-white dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
-              <span className="block text-[10px] uppercase tracking-[0.16em] text-[#6B6862]">
-                Normal Price
-              </span>
-              <span
-                className={`font-mono-tabular text-sm sm:text-base font-semibold ${
-                  session.unlockedSpecialPrice
-                    ? 'line-through text-[#8E8980] font-medium'
-                    : 'text-[#141413] dark:text-[#F5F3EE]'
-                }`}
+      {/* Smoothly Expanding 5-Level Selector */}
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+          isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+        aria-hidden={!isExpanded}
+      >
+        <div className="overflow-hidden">
+          <div className="border-x border-b border-[#C6A769]/45 bg-white dark:bg-[#111114] p-3 sm:p-4 space-y-2.5">
+            {lockedNotice && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 px-3.5 py-2.5 bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/40 text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium"
               >
-                {formatINR(session.normalPrice)}
-              </span>
-            </div>
-            <div
-              className={`p-3 bg-white dark:bg-[#18181D] border ${
-                session.unlockedSpecialPrice ? 'border-[#166534]/50' : 'border-[#8C1D2F]/40'
-              }`}
-            >
-              <span
-                className={`block text-[10px] uppercase tracking-[0.16em] font-semibold ${
-                  session.unlockedSpecialPrice
-                    ? 'text-[#15803D] dark:text-[#86EFAC]'
-                    : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                }`}
-              >
-                {session.unlockedSpecialPrice ? 'Special Price Unlocked.' : 'Special Price'}
-              </span>
-              {session.unlockedSpecialPrice ? (
-                <span className="font-mono-tabular text-base sm:text-lg font-bold text-[#15803D] dark:text-[#86EFAC]">
-                  {formatINR(session.specialPrice)}
-                </span>
-              ) : (
-                <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#141413] dark:text-[#F5F3EE]">
-                  Locked
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Deterministic Progress Bar */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.1em] sm:tracking-[0.16em]">
-          <span className="font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular min-w-0">
-            ZENZE MYSTERY · {session.completedCount} / {session.totalRequired} LEVELS
-          </span>
-          <span className="font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
-            {progressPct}%
-          </span>
-        </div>
-        <div className="h-1.5 bg-[#E8E4DC] dark:bg-[#27272C] overflow-hidden">
-          <div
-            className="h-full bg-[#141413] dark:bg-[#8C1D2F] transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-      </div>
-
-      {/* Completion State OR Swipe-to-Begin Gesture Control */}
-      {session.unlockedSpecialPrice ? (
-        <div className="p-4 bg-[#141413] text-[#FAF9F7] dark:bg-[#1B1B20] border border-[#B89B5E] flex items-start gap-3">
-          <Award className="w-5 h-5 text-[#B89B5E] shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D8BA73]">
-              ALL 5 MYSTERY LEVELS COMPLETED — SPECIAL PRICE UNLOCKED.
-            </div>
-            <p className="text-xs text-[#D5D1C8]">
-              {completionMessage || (
-                <>
-                  Select your size above and add to cart at{' '}
-                  <strong className="font-mono-tabular text-white">{formatINR(session.specialPrice)}</strong>.
-                </>
-              )}
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div
-          ref={trackRef}
-          onMouseMove={(e) => handlePointerMove(e.clientX)}
-          onMouseUp={() => {
-            setDragging(false);
-            setDragPct(0);
-          }}
-          onMouseLeave={() => {
-            setDragging(false);
-            setDragPct(0);
-          }}
-          onTouchMove={(e) => {
-            if (e.touches[0]) handlePointerMove(e.touches[0].clientX);
-          }}
-          onTouchEnd={() => {
-            setDragging(false);
-            setDragPct(0);
-          }}
-          className="relative h-12 bg-[#141413] dark:bg-[#1F1F26] text-[#FAF9F7] border border-[#2D2C2A] overflow-hidden select-none touch-none flex items-center px-1.5"
-        >
-          <div
-            onMouseDown={() => setDragging(true)}
-            onTouchStart={() => setDragging(true)}
-            onClick={handleStartNextLevel}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') handleStartNextLevel();
-            }}
-            aria-label="Swipe or press to start ZENZE Mystery Unlock"
-            style={{
-              transform: `translateX(${Math.round((dragPct / 100) * Math.max(40, (trackRef.current?.clientWidth || 240) - 52))}px)`,
-            }}
-            className="z-10 w-9 h-9 bg-[#8C1D2F] text-white flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0 transition-transform duration-75"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </div>
-          <button
-            type="button"
-            onClick={handleStartNextLevel}
-            className="flex-1 min-w-0 text-center text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.16em] px-2 truncate cursor-pointer"
-          >
-            SWIPE TO START NEXT MYSTERY LEVEL
-          </button>
-        </div>
-      )}
-
-      {/* Shuffled 5-Level Mystery Ledger */}
-      <div className="divide-y divide-[#E8E4DC] dark:divide-[#27272C] border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161B]">
-        {session.slots.map((slot) => {
-          const isDone = slot.status === 'Completed';
-          const isInProgress = slot.status === 'In Progress';
-          return (
-            <div
-              key={`${slot.slotIndex}-${slot.gameId}-${slot.levelNumber}`}
-              className="p-3 sm:px-4 flex items-center justify-between gap-2.5 sm:gap-3 text-xs"
-            >
-              <div className="min-w-0 space-y-1 flex-1">
-                <div className="flex items-baseline gap-2 min-w-0">
-                  <span className="font-mono-tabular text-[11px] text-[#8E8980] shrink-0">
-                    {String(slot.slotIndex).padStart(2, '0')}
-                  </span>
-                  <span className="font-semibold text-sm text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words">
-                    {slot.gameTitle}
-                  </span>
-                </div>
-                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] flex flex-wrap items-center gap-x-1.5">
-                  <span className="font-mono-tabular">Lvl {slot.levelNumber}/50</span>
-                  <span>·</span>
-                  <span className={tierTextTone(slot.difficultyTier)}>{slot.difficultyTier}</span>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-0.5 font-mono-tabular">
-                    <Lightbulb className="w-3 h-3 text-[#B45309] dark:text-[#FCD34D]" />
-                    {3 - slot.hintsUsed}/3 Free Hints
-                  </span>
-                  <span>·</span>
-                  <span className={statusTextTone(slot.status)}>{slot.status}</span>
-                </div>
-                {slot.feedbackNote && slot.status !== 'Not Started' && (
-                  <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] line-clamp-1">
-                    {slot.feedbackNote}
-                  </p>
-                )}
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{lockedNotice}</span>
               </div>
+            )}
 
-              <button
-                type="button"
-                onClick={() => handleOpenSlot(slot)}
-                className={`shrink-0 min-h-[40px] px-3 sm:px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold transition-colors cursor-pointer ${
-                  isDone
-                    ? 'border border-[#166534]/40 text-[#166534] dark:text-[#6EE7B7]'
-                    : 'bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white'
-                }`}
-              >
-                {isDone ? 'Verified' : isInProgress ? 'Resume 3D' : 'Enter 3D'}
-              </button>
-            </div>
-          );
-        })}
+            {orderedSlots.map((slot, idx) => {
+              const levelNumber = idx + 1;
+              const isCompleted = slot.status === 'Completed';
+              const isUnlocked = isSlotSequentiallyUnlocked(orderedSlots, idx);
+              return (
+                <div
+                  key={`${slot.slotIndex}-${slot.gameId}-${slot.levelNumber}`}
+                  onClick={() => {
+                    if (!isUnlocked) {
+                      playTapSound();
+                      showLockedMessage();
+                    }
+                  }}
+                  onMouseEnter={() => {
+                    if (isUnlocked) warmSlotTextures(slot);
+                  }}
+                  className={`flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5 sm:py-4 border transition-colors duration-200 ${
+                    isCompleted
+                      ? 'bg-[#F0FDF4] dark:bg-[#0F1F16] border-emerald-500/45'
+                      : isUnlocked
+                        ? 'bg-[#FAF9F7] dark:bg-[#17171B] border-[#C6A769]/65 hover:border-[#D8BA73]'
+                        : 'bg-[#F4F3F0] dark:bg-[#141417] border-[#E0DDD6] dark:border-[#242327] opacity-80 cursor-pointer'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`font-display text-sm sm:text-base font-semibold tracking-[0.18em] ${
+                        isUnlocked || isCompleted
+                          ? 'text-[#141413] dark:text-[#F5F3EE]'
+                          : 'text-[#6F6C65] dark:text-[#8E8B84]'
+                      }`}
+                    >
+                      LEVEL {levelNumber}
+                    </span>
+                    {isCompleted ? (
+                      <CheckCircle2
+                        className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                        aria-label="Completed"
+                      />
+                    ) : !isUnlocked ? (
+                      <Lock
+                        className="w-4 h-4 text-[#8C8981] dark:text-[#78756E] shrink-0"
+                        aria-label="Locked"
+                      />
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    tabIndex={isExpanded ? 0 : -1}
+                    aria-disabled={!isUnlocked}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenSlot(slot, isUnlocked);
+                    }}
+                    className={`shrink-0 min-h-[40px] px-5 sm:px-6 text-[11px] font-semibold uppercase tracking-[0.18em] transition-colors duration-200 border flex items-center gap-1.5 cursor-pointer ${
+                      isCompleted
+                        ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                        : isUnlocked
+                          ? 'bg-[#0B0B0D] text-white border-[#C6A769]/60 hover:bg-[#C6A769] hover:text-[#0B0B0D] hover:border-[#C6A769] dark:bg-[#F5F3EE] dark:text-[#0B0B0D] dark:border-[#C6A769]/60 dark:hover:bg-[#D8BA73] dark:hover:text-[#0B0B0D]'
+                          : 'bg-[#E7E5DF] dark:bg-[#222226] text-[#7A776F] dark:text-[#8C8981] border-[#D5D1C8] dark:border-[#323136]'
+                    }`}
+                  >
+                    {!isUnlocked && <Lock className="w-3 h-3" aria-hidden="true" />}
+                    <span>Enter</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* First-Person 3D Mystery Viewport */}
       {activeSlot && (() => {
-        const nextRemaining =
-          session.slots.find(
-            (s) => s.slotIndex !== activeSlot.slotIndex && s.status !== 'Completed'
-          ) || null;
+        const isCurrentCompleted = activeSlot.status === 'Completed';
+        const nextSequentialSlot =
+          isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length
+            ? orderedSlots[activeOrderedIdx + 1]
+            : null;
+        const nextSequentialLevel = nextSequentialSlot ? activeOrderedIdx + 2 : null;
         return (
           <Mystery3DViewport
             apiBasePath={resolvedApiBase}
@@ -485,12 +469,13 @@ export function CustomerTaskUnlockPanel({
             customerToken={customerToken}
             slot={activeSlot}
             onSessionUpdate={syncSession}
-            nextSlotTitle={nextRemaining ? `${nextRemaining.gameTitle} (Lvl ${nextRemaining.levelNumber})` : null}
+            nextSlotTitle={nextSequentialLevel ? `LEVEL ${nextSequentialLevel}` : null}
             onNextSlot={
-              nextRemaining
+              nextSequentialSlot
                 ? () => {
                     playTapSound();
-                    setActiveSlotIndex(nextRemaining.slotIndex);
+                    warmSlotTextures(nextSequentialSlot);
+                    setActiveSlotIndex(nextSequentialSlot.slotIndex);
                   }
                 : undefined
             }
@@ -498,7 +483,8 @@ export function CustomerTaskUnlockPanel({
               completedCount: session.completedCount,
               totalRequired: session.totalRequired,
             }}
-            onClose={() => setActiveSlotIndex(null)}
+            exitConfirmSignal={exitConfirmSignal}
+            onClose={handleCloseActiveSlot}
           />
         );
       })()}

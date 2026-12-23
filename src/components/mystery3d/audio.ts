@@ -53,6 +53,11 @@ class Mystery3DAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.ambientGain) return;
     this.activeProfile = profile;
+    // Smooth ambient fade-in to prevent harsh pops on level transitions
+    const startNow = ctx.currentTime;
+    this.ambientGain.gain.cancelScheduledValues(startNow);
+    this.ambientGain.gain.setValueAtTime(0.001, startNow);
+    this.ambientGain.gain.linearRampToValueAtTime(0.22, startNow + 0.9);
 
     const scales: Record<Mystery3DMusicProfile, number[]> = {
       manor: [110, 130.81, 164.81, 196, 220],
@@ -228,11 +233,17 @@ class Mystery3DAudioEngine {
       window.clearInterval(this.ambientTimer);
       this.ambientTimer = null;
     }
-    for (const node of this.ambientNodes) {
-      node.stop();
+    if (this.ambientGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.ambientGain.gain.cancelScheduledValues(now);
+      this.ambientGain.gain.setTargetAtTime(0.0001, now, 0.08);
     }
+    const toStop = this.ambientNodes;
     this.ambientNodes = [];
     this.activeProfile = null;
+    for (const node of toStop) {
+      node.stop();
+    }
   }
 
   public playFootstep(surface: 'wood' | 'stone' | 'metal' = 'stone'): void {
@@ -439,6 +450,127 @@ class Mystery3DAudioEngine {
     g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.4);
+  }
+
+  public playMissionStepComplete(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    // Soft, refined antique-chime triad (G4 -> B4 -> D5) — distinct from pickup & victory sounds
+    [392.0, 493.88, 587.33].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = now + idx * 0.065;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.095, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.46);
+    });
+  }
+
+  public playDoorUnlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    // Mechanical brass bolt snap followed by warm release chime
+    const bolt = ctx.createOscillator();
+    const bg = ctx.createGain();
+    bolt.type = 'triangle';
+    bolt.frequency.setValueAtTime(420, now);
+    bolt.frequency.exponentialRampToValueAtTime(160, now + 0.085);
+    bg.gain.setValueAtTime(0.2, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    bolt.connect(bg);
+    bg.connect(this.sfxGain);
+    bolt.start(now);
+    bolt.stop(now + 0.1);
+
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = now + 0.07 + idx * 0.065;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  public playClueDiscovered(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [523.25, 783.99].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = now + idx * 0.08;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.08, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.48);
+    });
+  }
+
+  public playPuzzleSolved(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [329.63, 415.3, 493.88, 659.25, 987.77].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = now + idx * 0.06;
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.125, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.68);
+    });
+  }
+
+  public playDistantThunder(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const dur = 2.4;
+    const bufSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      const p = i / bufSize;
+      const env = Math.sin(Math.min(1, p * 4) * Math.PI * 0.5) * Math.pow(1 - p, 1.8);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(160, now);
+    lp.frequency.exponentialRampToValueAtTime(58, now + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
   }
 
   public playVictoryChord(): void {

@@ -1487,6 +1487,7 @@ export function generateMysteryLevel(
     toggledSwitchIds: [],
     disarmedTrapIds: [],
     mechanismSolved: false,
+    completedMissionStepIds: [],
     trapHits: 0,
     hintsTotal: 3,
     hintsUsed: 0,
@@ -1519,6 +1520,7 @@ export function generateMysteryLevel(
       toggledSwitchIds: [],
       disarmedTrapIds: [],
       mechanismSolved: false,
+      completedMissionStepIds: [],
       trapHits: 0,
       hintsUsed: 0,
       hintsRevealed: [],
@@ -2115,7 +2117,7 @@ export function evaluateMysterySubmission(params: {
   }
 
   const submittedRaw = String(
-    params.body.answer || params.body.selectedOptionId || params.body.code || ''
+    params.body.answer ?? params.body.selectedOptionId ?? params.body.code ?? ''
   )
     .trim()
     .toUpperCase()
@@ -2126,7 +2128,12 @@ export function evaluateMysterySubmission(params: {
     return {
       passed: false,
       summary: '',
-      feedback: mode === 'suspect_verdict' ? 'Select a suspect before submitting.' : 'Enter your solution code.',
+      feedback:
+        mode === 'suspect_verdict'
+          ? 'Select a suspect before submitting.'
+          : mode === 'switch_pattern'
+            ? 'Conduit levers do not match the wiring schematic! Toggle the shorted line OFF and engage the 3 active relays.'
+            : 'WRONG CODE! TRY AGAIN.',
       runtimeState: params.runtimeState,
     };
   }
@@ -2150,7 +2157,7 @@ export function evaluateMysterySubmission(params: {
         passed: false,
         mechanismUnlocked: true,
         summary: '',
-        feedback: 'Conduit Matrix Calibrated! Proceed into the glowing green Exit Portal to complete this chapter.',
+        feedback: 'CORRECT CODE! UNLOCKED.',
         runtimeState: {
           ...params.runtimeState,
           mechanismSolved: true,
@@ -2170,7 +2177,7 @@ export function evaluateMysterySubmission(params: {
       passed: false,
       mechanismUnlocked: true,
       summary: '',
-      feedback: 'Mechanism Unlocked! Proceed into the glowing green Exit Portal to complete this chapter.',
+      feedback: 'CORRECT CODE! UNLOCKED.',
       runtimeState: {
         ...params.runtimeState,
         mechanismSolved: true,
@@ -2181,7 +2188,10 @@ export function evaluateMysterySubmission(params: {
   return {
     passed: false,
     summary: '',
-    feedback: 'Incorrect combination or verdict. Inspect documents, open chests, and question witnesses carefully.',
+    feedback:
+      mode === 'suspect_verdict'
+        ? 'Incorrect suspect verdict. Inspect documents, open chests, and question witnesses carefully.'
+        : 'WRONG CODE! TRY AGAIN.',
     runtimeState: params.runtimeState,
   };
 }

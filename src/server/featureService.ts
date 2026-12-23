@@ -5,6 +5,11 @@ import {
   hydrateProduct,
 } from './catalog.ts';
 import { evaluateAndApplyDelayedDeliveryBenefits } from './deliveryGuaranteeService.ts';
+import {
+  InsufficientStockError,
+  reReserveOrderInventoryOnReinstate,
+  restoreOrderInventoryOnCancellation,
+} from './inventoryService.ts';
 import { resolveDepartmentGender, type DepartmentGender } from '../shared/gender.ts';
 import {
   MANUAL_ORDER_STATUSES,
@@ -114,72 +119,104 @@ export function setManualOrderStatus(params: {
   }
   const nextPaymentStatus = params.nextPaymentStatus || existing.payment_status;
 
-  runSavepoint('manual_order_status', () => {
-    const syncPaidAmounts = nextPaymentStatus === 'paid' && existing.payment_status !== 'paid';
-    const syncPendingAmounts = nextPaymentStatus === 'pending' && existing.payment_status !== 'pending';
-    if (cleanStatus === 'Delivered') {
-      db.prepare(
-        `UPDATE orders
-         SET order_status = ?,
-             payment_status = ?,
-             amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
-             remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
-             delivered_at = COALESCE(delivered_at, datetime('now')),
-             updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(
+  let stockError: { error: string; statusCode: number } | null = null;
+  let inventoryRestoredCount = 0;
+
+  try {
+    runSavepoint('manual_order_status', () => {
+      const syncPaidAmounts = nextPaymentStatus === 'paid' && existing.payment_status !== 'paid';
+      const syncPendingAmounts = nextPaymentStatus === 'pending' && existing.payment_status !== 'pending';
+      if (cleanStatus === 'Delivered') {
+        db.prepare(
+          `UPDATE orders
+           SET order_status = ?,
+               payment_status = ?,
+               amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
+               remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
+               delivered_at = COALESCE(delivered_at, datetime('now')),
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          cleanStatus,
+          nextPaymentStatus,
+          syncPaidAmounts ? 1 : 0,
+          syncPendingAmounts ? 1 : 0,
+          syncPaidAmounts ? 1 : 0,
+          syncPendingAmounts ? 1 : 0,
+          params.orderId
+        );
+      } else {
+        db.prepare(
+          `UPDATE orders
+           SET order_status = ?,
+               payment_status = ?,
+               amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
+               remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          cleanStatus,
+          nextPaymentStatus,
+          syncPaidAmounts ? 1 : 0,
+          syncPendingAmounts ? 1 : 0,
+          syncPaidAmounts ? 1 : 0,
+          syncPendingAmounts ? 1 : 0,
+          params.orderId
+        );
+      }
+
+      if (cleanStatus === 'Cancelled' && existing.order_status !== 'Cancelled') {
+        const restored = restoreOrderInventoryOnCancellation({
+          orderId: params.orderId,
+          previousOrderStatus: existing.order_status,
+          actorEmail: params.updatedBy,
+          note: String(params.note || '').trim() || undefined,
+        });
+        inventoryRestoredCount = restored.itemsRestored;
+      } else if (existing.order_status === 'Cancelled' && cleanStatus !== 'Cancelled') {
+        reReserveOrderInventoryOnReinstate({
+          orderId: params.orderId,
+          actorEmail: params.updatedBy,
+        });
+      }
+
+      if (syncPaidAmounts) {
+        db.prepare(
+          `UPDATE payments SET status = 'verified', verified_at = COALESCE(verified_at, datetime('now')) WHERE order_id = ?`
+        ).run(params.orderId);
+      } else if (syncPendingAmounts) {
+        db.prepare(`UPDATE payments SET status = 'created', verified_at = NULL WHERE order_id = ?`).run(
+          params.orderId
+        );
+      }
+
+      const defaultNote =
+        existing.order_status !== cleanStatus
+          ? `Status updated manually by Admin from "${existing.order_status}" to "${cleanStatus}".${
+              inventoryRestoredCount > 0 ? ' Reserved stock automatically restored.' : ''
+            }`
+          : `Order details updated manually by Admin (${cleanStatus}).`;
+
+      recordOrderStatusHistory(
+        params.orderId,
         cleanStatus,
-        nextPaymentStatus,
-        syncPaidAmounts ? 1 : 0,
-        syncPendingAmounts ? 1 : 0,
-        syncPaidAmounts ? 1 : 0,
-        syncPendingAmounts ? 1 : 0,
-        params.orderId
+        String(params.note || '').trim() || defaultNote,
+        params.updatedBy
       );
+
+      evaluateOrderReferralReward(params.orderId);
+    });
+  } catch (err) {
+    if (err instanceof InsufficientStockError) {
+      stockError = { error: err.message, statusCode: err.statusCode };
     } else {
-      db.prepare(
-        `UPDATE orders
-         SET order_status = ?,
-             payment_status = ?,
-             amount_paid = CASE WHEN ? = 1 THEN total_amount WHEN ? = 1 THEN 0 ELSE amount_paid END,
-             remaining_balance = CASE WHEN ? = 1 THEN 0 WHEN ? = 1 THEN total_amount ELSE remaining_balance END,
-             updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(
-        cleanStatus,
-        nextPaymentStatus,
-        syncPaidAmounts ? 1 : 0,
-        syncPendingAmounts ? 1 : 0,
-        syncPaidAmounts ? 1 : 0,
-        syncPendingAmounts ? 1 : 0,
-        params.orderId
-      );
+      throw err;
     }
+  }
 
-    if (syncPaidAmounts) {
-      db.prepare(
-        `UPDATE payments SET status = 'verified', verified_at = COALESCE(verified_at, datetime('now')) WHERE order_id = ?`
-      ).run(params.orderId);
-    } else if (syncPendingAmounts) {
-      db.prepare(`UPDATE payments SET status = 'created', verified_at = NULL WHERE order_id = ?`).run(
-        params.orderId
-      );
-    }
-
-    const defaultNote =
-      existing.order_status !== cleanStatus
-        ? `Status updated manually by Admin from "${existing.order_status}" to "${cleanStatus}".`
-        : `Order details updated manually by Admin (${cleanStatus}).`;
-
-    recordOrderStatusHistory(
-      params.orderId,
-      cleanStatus,
-      String(params.note || '').trim() || defaultNote,
-      params.updatedBy
-    );
-
-    evaluateOrderReferralReward(params.orderId);
-  });
+  if (stockError) {
+    return stockError;
+  }
 
   evaluateAndApplyDelayedDeliveryBenefits({ orderId: params.orderId });
 
@@ -1203,6 +1240,21 @@ export function validateSupportPhone(rawPhone: string): {
   return { valid: true, display, dialable: stripped };
 }
 
+function validateSupportEmail(rawEmail: string): { valid: boolean; email: string; error?: string } {
+  const trimmed = String(rawEmail || '').trim().toLowerCase();
+  if (!trimmed) {
+    return { valid: true, email: '' };
+  }
+  if (trimmed.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return {
+      valid: false,
+      email: '',
+      error: 'Enter a valid Customer Care Email address (e.g. support@yourdomain.com).',
+    };
+  }
+  return { valid: true, email: trimmed };
+}
+
 export function getSupportCenterSettings(): SupportCenterSettings {
   const row = db
     .prepare(`SELECT value_json, updated_at FROM admin_settings WHERE key = 'support_center_settings'`)
@@ -1212,8 +1264,9 @@ export function getSupportCenterSettings(): SupportCenterSettings {
     return {
       supportEnabled: false,
       supportPhone: '',
-      supportHours: 'Monday – Saturday · 10:00 AM to 7:00 PM IST',
-      supportNote: 'Speak directly with our ZENZE support team for order help, custom sizing, or returns.',
+      supportEmail: '',
+      supportHours: '',
+      supportNote: '',
       isCallable: false,
       dialablePhone: '',
     };
@@ -1221,17 +1274,18 @@ export function getSupportCenterSettings(): SupportCenterSettings {
 
   try {
     const parsed = JSON.parse(row.value_json) as Partial<SupportCenterSettings>;
-    const supportEnabled = Boolean(parsed.supportEnabled);
     const rawPhone = String(parsed.supportPhone || '').trim();
     const checked = validateSupportPhone(rawPhone);
+    const supportEnabled = Boolean(parsed.supportEnabled);
     const isCallable = supportEnabled && checked.valid;
+    const rawEmail = String(parsed.supportEmail || '').trim();
+    const emailChecked = validateSupportEmail(rawEmail);
     return {
       supportEnabled,
       supportPhone: checked.valid ? checked.display : '',
-      supportHours: String(parsed.supportHours || 'Monday – Saturday · 10:00 AM to 7:00 PM IST'),
-      supportNote: String(
-        parsed.supportNote || 'Speak directly with our ZENZE support team for order help, custom sizing, or returns.'
-      ),
+      supportEmail: emailChecked.valid ? emailChecked.email : '',
+      supportHours: String(parsed.supportHours || '').trim(),
+      supportNote: String(parsed.supportNote || '').trim(),
       isCallable,
       dialablePhone: isCallable ? checked.dialable : '',
       updatedAt: parsed.updatedAt || row.updated_at || undefined,
@@ -1241,7 +1295,8 @@ export function getSupportCenterSettings(): SupportCenterSettings {
     return {
       supportEnabled: false,
       supportPhone: '',
-      supportHours: 'Monday – Saturday · 10:00 AM to 7:00 PM IST',
+      supportEmail: '',
+      supportHours: '',
       supportNote: '',
       isCallable: false,
       dialablePhone: '',
@@ -1254,10 +1309,10 @@ export function saveSupportCenterSettings(
   actorEmail: string
 ): { settings?: SupportCenterSettings; error?: string; statusCode?: number } {
   const current = getSupportCenterSettings();
-  const nextEnabled =
-    input.supportEnabled !== undefined ? Boolean(input.supportEnabled) : current.supportEnabled;
   const rawPhone =
     input.supportPhone !== undefined ? String(input.supportPhone || '').trim() : current.supportPhone;
+  const rawEmail =
+    input.supportEmail !== undefined ? String(input.supportEmail || '').trim() : String(current.supportEmail || '');
 
   let storedPhone = '';
   if (rawPhone) {
@@ -1266,16 +1321,28 @@ export function saveSupportCenterSettings(
       return { error: validation.error, statusCode: 400 };
     }
     storedPhone = validation.display;
-  } else if (nextEnabled) {
+  }
+
+  const emailValidation = validateSupportEmail(rawEmail);
+  if (!emailValidation.valid) {
+    return { error: emailValidation.error, statusCode: 400 };
+  }
+  const storedEmail = emailValidation.email;
+
+  const hasExplicitEnabled = input.supportEnabled !== undefined;
+  const nextEnabled = hasExplicitEnabled ? Boolean(input.supportEnabled) : Boolean(storedPhone);
+
+  if (hasExplicitEnabled && nextEnabled && !storedPhone) {
     return {
-      error: 'A valid Customer Support Phone Number is required when support is enabled.',
+      error: 'A valid Customer Care Phone Number is required when phone support is enabled.',
       statusCode: 400,
     };
   }
 
   const nextPayload = {
-    supportEnabled: nextEnabled,
+    supportEnabled: Boolean(storedPhone) && nextEnabled,
     supportPhone: storedPhone,
+    supportEmail: storedEmail,
     supportHours: String(input.supportHours ?? current.supportHours).trim().slice(0, 140),
     supportNote: String(input.supportNote ?? current.supportNote).trim().slice(0, 400),
     updatedAt: new Date().toISOString(),
@@ -1288,14 +1355,17 @@ export function saveSupportCenterSettings(
        VALUES ('support_center_settings', ?, datetime('now'))`
     ).run(JSON.stringify(nextPayload));
 
-    // Synchronize website_settings.supportPhone so legacy fields never drift out of sync
+    // Synchronize website_settings contact fields so legacy references never drift out of sync
     const wsRow = db.prepare(`SELECT value_json FROM admin_settings WHERE key = 'website_settings'`).get() as
       | { value_json: string }
       | undefined;
     if (wsRow) {
       try {
         const ws = JSON.parse(wsRow.value_json) as Record<string, unknown>;
-        ws.supportPhone = nextEnabled && storedPhone ? storedPhone : '';
+        ws.supportPhone = nextPayload.supportEnabled && storedPhone ? storedPhone : '';
+        if (input.supportEmail !== undefined) {
+          ws.supportEmail = storedEmail;
+        }
         db.prepare(
           `UPDATE admin_settings SET value_json = ?, updated_at = datetime('now') WHERE key = 'website_settings'`
         ).run(JSON.stringify(ws));

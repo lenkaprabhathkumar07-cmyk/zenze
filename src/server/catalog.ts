@@ -350,6 +350,9 @@ export function hydrateProduct(
     styleTags,
     estimatedStitchingDays: Number(productRow.estimated_stitching_days || 7),
     fabricName: String(productRow.fabric_name),
+    dressModel: String(productRow.dress_model || ''),
+    priceDisplayMode:
+      productRow.price_display_mode === 'selling_price' ? 'selling_price' : 'bill_breakdown',
     fabricComposition: String(productRow.fabric_composition),
     fabricQuality: String(productRow.fabric_quality),
     dressMaterial: String(productRow.dress_material),

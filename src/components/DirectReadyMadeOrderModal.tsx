@@ -4,6 +4,7 @@ import { SmartImage } from './SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
 import type { Product } from '../shared/types';
 
 export function DirectReadyMadeOrderModal({
@@ -75,6 +76,9 @@ export function DirectReadyMadeOrderModal({
   const [email, setEmail] = useState(customerUser?.email || '');
   const [fullDeliveryAddress, setFullDeliveryAddress] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = React.useRef(false);
+  const idempotencyKeyRef = React.useRef<string>('');
+  const lastSigRef = React.useRef<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<{
     orderNumber: string;
@@ -124,8 +128,20 @@ export function DirectReadyMadeOrderModal({
       return;
     }
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setErrorMsg(null);
     setSubmitting(true);
+
+    const sig = `${product.id}|${activeVariant?.id || 0}|${sizeCode}|${quantity}|${cleanPhone}`;
+    if (!idempotencyKeyRef.current || lastSigRef.current !== sig) {
+      lastSigRef.current = sig;
+      idempotencyKeyRef.current =
+        typeof window.crypto?.randomUUID === 'function'
+          ? `dir_${window.crypto.randomUUID().replace(/-/g, '')}`
+          : `dir_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`;
+    }
+
     try {
       const res = await apiRequest<{
         orderNumber: string;
@@ -135,6 +151,7 @@ export function DirectReadyMadeOrderModal({
         method: 'POST',
         token: customerToken,
         body: {
+          idempotencyKey: idempotencyKeyRef.current,
           productId: product.id,
           variantId: activeVariant?.id || undefined,
           sizeCode,
@@ -145,6 +162,8 @@ export function DirectReadyMadeOrderModal({
           fullDeliveryAddress: cleanAddress,
         },
       });
+      idempotencyKeyRef.current = '';
+      lastSigRef.current = '';
       setConfirmedOrder({
         orderNumber: res.orderNumber,
         totalAmount: res.totalAmount,
@@ -155,8 +174,10 @@ export function DirectReadyMadeOrderModal({
       showToast('Order received successfully.');
       await refreshStorefront();
     } catch (err) {
+      refreshStorefront().catch(() => {});
       setErrorMsg(err instanceof Error ? err.message : 'Unable to place your order. Please try again.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -208,7 +229,8 @@ export function DirectReadyMadeOrderModal({
               <div className="min-w-0 text-xs space-y-0.5">
                 <div className="font-semibold truncate">{product.name}</div>
                 <div className="text-[#6B6862] dark:text-[#A39F97]">
-                  Size: {sizeCode} · Qty: {quantity} · Colour: {activeVariant?.colorName || 'Standard'}
+                  Size: {sizeCode} · Qty: {quantity}
+                  {activeVariant?.colorName?.trim() ? ` · Colour: ${activeVariant.colorName}` : ''}
                 </div>
                 <div className="font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
                   Pay on Delivery: {formatINR(confirmedOrder.totalAmount)}
@@ -238,6 +260,9 @@ export function DirectReadyMadeOrderModal({
                 <div className="font-display text-base font-semibold leading-tight line-clamp-1">
                   {product.name}
                 </div>
+                <p className="text-[10px] text-[#57544F] dark:text-[#B5B0A8] leading-snug">
+                  {DELIVERY_POLICY_INLINE_NOTE}
+                </p>
                 <div className="flex items-center justify-between text-xs pt-0.5">
                   <span className="font-mono-tabular font-semibold">{formatINR(unitPrice)}</span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-[#6B6862] dark:text-[#A39F97]">
@@ -252,24 +277,32 @@ export function DirectReadyMadeOrderModal({
               <div>
                 <label className="block text-xs font-medium mb-1.5">Colour Option</label>
                 <div className="flex flex-wrap gap-2">
-                  {enabledVariants.map((v) => {
+                  {enabledVariants.map((v, idx) => {
                     const active = v.id === activeVariant?.id;
+                    const namedColor = v.colorName.trim();
+                    const thumb = v.images?.[0] || product.primaryImages?.[0] || '';
                     return (
                       <button
                         key={v.id}
                         type="button"
+                        aria-label={namedColor || `Colour option ${idx + 1}`}
                         onClick={() => setSelectedVariantId(v.id)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg border text-xs cursor-pointer ${
+                          namedColor ? 'px-2 py-1.5' : 'p-1'
+                        } ${
                           active
                             ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 font-semibold text-[#8C1D2F] dark:text-[#E06D7E]'
                             : 'border-[#E8E4DC] dark:border-[#27272C]'
                         }`}
                       >
-                        <span
-                          className="w-3 h-3 rounded-full border border-black/15"
-                          style={{ backgroundColor: v.colorHex }}
-                        />
-                        <span>{v.colorName}</span>
+                        {thumb && (
+                          <SmartImage
+                            src={thumb}
+                            alt={namedColor || `Colour option ${idx + 1}`}
+                            className="w-7 h-8 rounded object-cover shrink-0"
+                          />
+                        )}
+                        {namedColor && <span>{namedColor}</span>}
                       </button>
                     );
                   })}
@@ -378,6 +411,11 @@ export function DirectReadyMadeOrderModal({
 
             <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-3">
               <div className="text-xs">
+                {product.priceDisplayMode !== 'selling_price' && (
+                  <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular mb-0.5">
+                    Dress: {formatINR(Math.max(0, Number(product.priceBreakdown.baseDressPrice || 0) + Number(activeVariant?.priceAdjustment || 0)) * quantity)} + Delivery: {formatINR(Number(product.priceBreakdown.unitDeliveryCharge || 0) * quantity)}
+                  </div>
+                )}
                 <span className="text-[#6B6862] dark:text-[#A39F97] block">COD Payable on Delivery</span>
                 <span className="font-mono-tabular font-semibold text-base">{formatINR(totalAmount)}</span>
               </div>

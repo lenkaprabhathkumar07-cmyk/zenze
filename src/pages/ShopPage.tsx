@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Flame, Search, SlidersHorizontal, Sparkles, TrendingDown, X } from 'lucide-react';
+import { ArrowRight, Compass, Flame, Search, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
@@ -7,7 +7,7 @@ import { apiRequest } from '../lib/api';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../shared/gender';
 import type { Product } from '../shared/types';
 
-export type ShopPageMode = 'shop' | 'explore' | 'new_in';
+export type ShopPageMode = 'shop' | 'explore';
 
 export function ShopPage({
   mode,
@@ -24,6 +24,8 @@ export function ShopPage({
     tailorDesigns,
     offerSections,
     activeOffers,
+    fashionConfig,
+    updateFashionPreference,
     navigate,
     customerToken,
     recentlyViewedIds,
@@ -46,62 +48,140 @@ export function ShopPage({
     return raw;
   };
 
-  const [search, setSearch] = useState(queryParams.get('search') || '');
-  const [typeFilter, setTypeFilter] = useState<string>(queryParams.get('type') || 'all');
-  const [sectionFilter, setSectionFilter] = useState<string>(normalizeSectionParam(queryParams.get('section')));
-  const [categoryFilter, setCategoryFilter] = useState<string>(queryParams.get('category') || 'all');
-  const [collectionFilter, setCollectionFilter] = useState<string>(queryParams.get('collection') || 'all');
+  const exploreGender: 'boys' | 'girls' | null = useMemo(() => {
+    if (effectiveMode !== 'explore') return null;
+    const raw = (queryParams.get('section') || '').trim().toLowerCase();
+    if (raw === 'boys' || raw === 'boy' || raw === 'mens' || raw === 'men') return 'boys';
+    if (raw === 'girls' || raw === 'girl' || raw === 'womens' || raw === 'women') return 'girls';
+    return null;
+  }, [effectiveMode, queryParams]);
+
+  const [search, setSearch] = useState(() => getPageState('shop_search', queryParams.get('search') || ''));
+  const [typeFilter, setTypeFilter] = useState<string>(() =>
+    getPageState('shop_type', queryParams.get('type') || 'all')
+  );
+  const [sectionFilter, setSectionFilter] = useState<string>(() =>
+    effectiveMode === 'explore'
+      ? exploreGender === 'boys'
+        ? 'Mens'
+        : exploreGender === 'girls'
+          ? 'Girls'
+          : 'all'
+      : getPageState('shop_section', normalizeSectionParam(queryParams.get('section')))
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>(() =>
+    getPageState('shop_category', queryParams.get('category') || 'all')
+  );
+  const [collectionFilter, setCollectionFilter] = useState<string>(() =>
+    getPageState('shop_collection', queryParams.get('collection') || 'all')
+  );
   const [colorFilter, setColorFilter] = useState<string>(() => getPageState('shop_color', 'all'));
   const [sizeFilter, setSizeFilter] = useState<string>(() => getPageState('shop_size', 'all'));
   const [priceRangeFilter, setPriceRangeFilter] = useState<string>(() => getPageState('shop_price', 'all'));
-  const [tagFilter, setTagFilter] = useState<string>(queryParams.get('tag') || '');
-  const [newInScope, setNewInScope] = useState<'all_recent' | 'tagged_only'>(() =>
-    getPageState<'all_recent' | 'tagged_only'>('shop_new_scope', 'all_recent')
-  );
-  const [sortBy, setSortBy] = useState<string>(
-    effectiveMode === 'new_in' ? 'newest' : queryParams.get('sort') || 'featured'
+  const [tagFilter, setTagFilter] = useState<string>(() => getPageState('shop_tag', queryParams.get('tag') || ''));
+  const [sortBy, setSortBy] = useState<string>(() =>
+    getPageState('shop_sort', queryParams.get('sort') || 'featured')
   );
   const [offerFilter, setOfferFilter] = useState<string>(queryParams.get('offer') || '');
   const [offerSectionFilter, setOfferSectionFilter] = useState<string>(
     queryParams.get('offerSection') || ''
   );
 
+  // In Explore mode, keep active section locked strictly to the URL gender selection
+  const activeSectionFilter =
+    effectiveMode === 'explore'
+      ? exploreGender === 'boys'
+        ? 'Mens'
+        : exploreGender === 'girls'
+          ? 'Girls'
+          : 'all'
+      : sectionFilter;
+
   const activeRouteRef = useRef(route);
+  const prevExploreGenderRef = useRef<'boys' | 'girls' | null>(exploreGender);
 
   useEffect(() => {
+    const genderChanged =
+      effectiveMode === 'explore' && prevExploreGenderRef.current !== exploreGender;
+    if (genderChanged) {
+      prevExploreGenderRef.current = exploreGender;
+      activeRouteRef.current = route;
+      const nextSection =
+        exploreGender === 'boys' ? 'Mens' : exploreGender === 'girls' ? 'Girls' : 'all';
+      setSectionFilter(nextSection);
+      setCategoryFilter('all');
+      setCollectionFilter('all');
+      setColorFilter('all');
+      setSizeFilter('all');
+      setTagFilter('');
+      setOfferFilter('');
+      setOfferSectionFilter('');
+      setPageState('shop_category', 'all');
+      setPageState('shop_collection', 'all');
+      setPageState('shop_color', 'all');
+      setPageState('shop_size', 'all');
+      setPageState('shop_tag', '');
+      return;
+    }
     if (activeRouteRef.current !== route) {
       activeRouteRef.current = route;
-      setSearch(queryParams.get('search') || '');
-      setTypeFilter(queryParams.get('type') || 'all');
-      setSectionFilter(normalizeSectionParam(queryParams.get('section')));
-      setCategoryFilter(queryParams.get('category') || 'all');
-      setCollectionFilter(queryParams.get('collection') || 'all');
+      setSearch(getPageState('shop_search', queryParams.get('search') || ''));
+      setTypeFilter(getPageState('shop_type', queryParams.get('type') || 'all'));
+      setSectionFilter(
+        effectiveMode === 'explore'
+          ? exploreGender === 'boys'
+            ? 'Mens'
+            : exploreGender === 'girls'
+              ? 'Girls'
+              : 'all'
+          : getPageState('shop_section', normalizeSectionParam(queryParams.get('section')))
+      );
+      setCategoryFilter(
+        effectiveMode === 'explore'
+          ? queryParams.get('category') || 'all'
+          : getPageState('shop_category', queryParams.get('category') || 'all')
+      );
+      setCollectionFilter(
+        effectiveMode === 'explore'
+          ? queryParams.get('collection') || 'all'
+          : getPageState('shop_collection', queryParams.get('collection') || 'all')
+      );
       setOfferFilter(queryParams.get('offer') || '');
       setOfferSectionFilter(queryParams.get('offerSection') || '');
-      setTagFilter(queryParams.get('tag') || '');
+      setTagFilter(getPageState('shop_tag', queryParams.get('tag') || ''));
       setColorFilter(getPageState('shop_color', 'all'));
       setSizeFilter(getPageState('shop_size', 'all'));
       setPriceRangeFilter(getPageState('shop_price', 'all'));
-      setSortBy(effectiveMode === 'new_in' ? 'newest' : queryParams.get('sort') || 'featured');
-      if (effectiveMode !== 'new_in') {
-        setNewInScope('all_recent');
-      } else {
-        setNewInScope(getPageState<'all_recent' | 'tagged_only'>('shop_new_scope', 'all_recent'));
-      }
+      setSortBy(getPageState('shop_sort', queryParams.get('sort') || 'featured'));
       return;
     }
+    setPageState('shop_search', search);
+    setPageState('shop_type', typeFilter);
+    if (effectiveMode !== 'explore') {
+      setPageState('shop_section', sectionFilter);
+    }
+    setPageState('shop_category', categoryFilter);
+    setPageState('shop_collection', collectionFilter);
+    setPageState('shop_tag', tagFilter);
+    setPageState('shop_sort', sortBy);
     setPageState('shop_color', colorFilter);
     setPageState('shop_size', sizeFilter);
     setPageState('shop_price', priceRangeFilter);
-    setPageState('shop_new_scope', newInScope);
   }, [
     route,
     queryParams,
     effectiveMode,
+    exploreGender,
+    search,
+    typeFilter,
+    sectionFilter,
+    categoryFilter,
+    collectionFilter,
+    tagFilter,
+    sortBy,
     colorFilter,
     sizeFilter,
     priceRangeFilter,
-    newInScope,
     getPageState,
     setPageState,
   ]);
@@ -114,17 +194,23 @@ export function ShopPage({
       visitorKey = '';
     }
     const viewedParam = recentlyViewedIds.join(',');
-    const deptParam = sectionFilter !== 'all' ? sectionFilter : '';
+    const deptParam = activeSectionFilter !== 'all' ? activeSectionFilter : '';
     apiRequest<{ products: Product[]; basisSummary: string }>(
       `/api/recommendations?viewedIds=${encodeURIComponent(viewedParam)}&visitorKey=${encodeURIComponent(visitorKey)}&department=${encodeURIComponent(deptParam)}&limit=4`,
       { token: customerToken || undefined }
     )
       .then((res) => {
-        setRecommendedProducts(res.products || []);
+        const list = res.products || [];
+        if (effectiveMode === 'explore' && exploreGender) {
+          const target = exploreGender === 'boys' ? 'Mens' : 'Girls';
+          setRecommendedProducts(list.filter((p) => resolveDepartmentGender(p.parentSection) === target));
+        } else {
+          setRecommendedProducts(list);
+        }
         setRecommendBasis(res.basisSummary || '');
       })
       .catch(() => {});
-  }, [customerToken, recentlyViewedIds, sectionFilter]);
+  }, [customerToken, recentlyViewedIds, activeSectionFilter, effectiveMode, exploreGender]);
 
   const mensCategories = useMemo(
     () => categories.filter((c) => isMensParentSection(c.parentSection)),
@@ -170,43 +256,37 @@ export function ShopPage({
     [categories]
   );
 
+  const baseScopedProducts = useMemo(() => {
+    if (effectiveMode === 'explore' && exploreGender) {
+      const target = exploreGender === 'boys' ? 'Mens' : 'Girls';
+      return products.filter((p) => resolveDepartmentGender(p.parentSection) === target);
+    }
+    return products;
+  }, [products, effectiveMode, exploreGender]);
+
   // Popular & Best-Selling driven strictly by verified order sales (`unitsSold`), falling back to Admin best-seller highlight when no sales yet
   const popularBestSellingProducts = useMemo(() => {
-    const withSales = products
+    const withSales = baseScopedProducts
       .filter((p) => (p.unitsSold || 0) > 0)
       .sort((a, b) => (b.unitsSold || 0) - (a.unitsSold || 0) || b.id - a.id);
     if (withSales.length >= 4) {
       return withSales.slice(0, 8);
     }
-    const flagged = products.filter(
+    const flagged = baseScopedProducts.filter(
       (p) => p.isBestSeller && !withSales.some((ws) => ws.id === p.id)
     );
     return [...withSales, ...flagged].slice(0, 8);
-  }, [products]);
-
-  // Undiscovered & Fewer-Purchases items (real lowest unitsSold, prioritized for New In discovery)
-  const undiscoveredLowPurchaseProducts = useMemo(() => {
-    const bestIds = new Set(popularBestSellingProducts.slice(0, 4).map((p) => p.id));
-    const sortedByLowestSales = [...products].sort((a, b) => {
-      const salesDiff = (a.unitsSold || 0) - (b.unitsSold || 0);
-      if (salesDiff !== 0) return salesDiff;
-      const ta = Date.parse(a.createdAt || '') || 0;
-      const tb = Date.parse(b.createdAt || '') || 0;
-      return tb - ta || b.id - a.id;
-    });
-    const withoutTopSellers = sortedByLowestSales.filter((p) => !bestIds.has(p.id));
-    return (withoutTopSellers.length >= 4 ? withoutTopSellers : sortedByLowestSales).slice(0, 8);
-  }, [products, popularBestSellingProducts]);
+  }, [baseScopedProducts]);
 
   const scopedForMeta = useMemo(() => {
-    if (sectionFilter === 'all') return products;
-    const lowerSec = sectionFilter.toLowerCase();
+    if (activeSectionFilter === 'all') return baseScopedProducts;
+    const lowerSec = activeSectionFilter.toLowerCase();
     if (lowerSec === 'traditional' || lowerSec === 'special') {
-      return products.filter((p) => p.parentSection.toLowerCase() === lowerSec);
+      return baseScopedProducts.filter((p) => p.parentSection.toLowerCase() === lowerSec);
     }
-    const targetGender = resolveDepartmentGender(sectionFilter);
-    return products.filter((p) => resolveDepartmentGender(p.parentSection) === targetGender);
-  }, [products, sectionFilter]);
+    const targetGender = resolveDepartmentGender(activeSectionFilter);
+    return baseScopedProducts.filter((p) => resolveDepartmentGender(p.parentSection) === targetGender);
+  }, [baseScopedProducts, activeSectionFilter]);
 
   const availableColors = useMemo(() => {
     const map = new Map<string, string>();
@@ -255,10 +335,7 @@ export function ShopPage({
   );
 
   const filtered = useMemo(() => {
-    let list = [...products];
-    if (effectiveMode === 'new_in' && newInScope === 'tagged_only') {
-      list = list.filter((p) => p.isNewArrival);
-    }
+    let list = [...baseScopedProducts];
     if (activeOfferObj) {
       if (activeOfferObj.products.length > 0) {
         const assignedIds = new Set(activeOfferObj.products.map((p) => p.productId));
@@ -277,12 +354,12 @@ export function ShopPage({
     if (typeFilter !== 'all') {
       list = list.filter((p) => p.productType === typeFilter);
     }
-    if (sectionFilter !== 'all') {
-      const lowerSec = sectionFilter.toLowerCase();
+    if (activeSectionFilter !== 'all') {
+      const lowerSec = activeSectionFilter.toLowerCase();
       if (lowerSec === 'traditional' || lowerSec === 'special') {
         list = list.filter((p) => p.parentSection.toLowerCase() === lowerSec);
       } else {
-        const targetGender = resolveDepartmentGender(sectionFilter);
+        const targetGender = resolveDepartmentGender(activeSectionFilter);
         list = list.filter((p) => resolveDepartmentGender(p.parentSection) === targetGender);
       }
     }
@@ -366,15 +443,13 @@ export function ShopPage({
     }
     return list;
   }, [
-    products,
+    baseScopedProducts,
     categories,
-    effectiveMode,
-    newInScope,
     activeOfferObj,
     activeOfferSectionObj,
     offerSections,
     typeFilter,
-    sectionFilter,
+    activeSectionFilter,
     categoryFilter,
     collectionFilter,
     colorFilter,
@@ -388,7 +463,9 @@ export function ShopPage({
   const clearFilters = () => {
     setSearch('');
     setTypeFilter('all');
-    setSectionFilter('all');
+    if (effectiveMode !== 'explore') {
+      setSectionFilter('all');
+    }
     setCategoryFilter('all');
     setCollectionFilter('all');
     setColorFilter('all');
@@ -397,17 +474,18 @@ export function ShopPage({
     setTagFilter('');
     setOfferFilter('');
     setOfferSectionFilter('');
-    setNewInScope('all_recent');
-    setSortBy(effectiveMode === 'new_in' ? 'newest' : 'featured');
-    navigate(
-      effectiveMode === 'explore' ? '/explore' : effectiveMode === 'new_in' ? '/new-in' : '/shop'
-    );
+    setSortBy('featured');
+    if (effectiveMode === 'explore' && exploreGender) {
+      navigate(`/explore?section=${exploreGender}`);
+    } else {
+      navigate(effectiveMode === 'explore' ? '/explore' : '/shop');
+    }
   };
 
   const hasActiveFilters =
     Boolean(search) ||
     typeFilter !== 'all' ||
-    sectionFilter !== 'all' ||
+    (effectiveMode !== 'explore' && sectionFilter !== 'all') ||
     categoryFilter !== 'all' ||
     collectionFilter !== 'all' ||
     colorFilter !== 'all' ||
@@ -415,8 +493,76 @@ export function ShopPage({
     priceRangeFilter !== 'all' ||
     Boolean(tagFilter) ||
     Boolean(offerFilter) ||
-    Boolean(offerSectionFilter) ||
-    (effectiveMode === 'new_in' && newInScope !== 'all_recent');
+    Boolean(offerSectionFilter);
+
+  // EXPLORE GATE: Ask "Are you shopping for Boys or Girls?" before showing any catalog or categories
+  if (effectiveMode === 'explore' && !exploreGender) {
+    const handleExploreGenderSelect = async (choice: 'boys' | 'girls') => {
+      try {
+        await updateFashionPreference(choice === 'boys' ? 'Mens' : 'Womens');
+      } catch {
+        // preserve navigation even if preference sync fails
+      }
+      navigate(`/explore?section=${choice}`);
+    };
+
+    return (
+      <section className="min-h-[calc(100dvh-8.5rem)] max-w-4xl mx-auto px-3 sm:px-6 py-6 sm:py-12 flex flex-col justify-center">
+        <div className="text-center space-y-2 mb-6 sm:mb-9">
+          <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#8C1D2F] dark:text-[#E5C98B]">
+            <Compass className="w-3.5 h-3.5" />
+            <span>EXPLORE</span>
+          </p>
+          <h1 className="font-display text-[clamp(1.45rem,4vw,2.65rem)] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance leading-[1.12]">
+            Are you shopping for Boys or Girls?
+          </h1>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:gap-6 items-stretch">
+          {(
+            [
+              {
+                id: 'boys' as const,
+                label: 'BOYS',
+                image: fashionConfig.boyImage,
+                alt: 'Explore Boys fashion collection',
+              },
+              {
+                id: 'girls' as const,
+                label: 'GIRLS',
+                image: fashionConfig.girlImage,
+                alt: 'Explore Girls fashion collection',
+              },
+            ] as const
+          ).map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => void handleExploreGenderSelect(card.id)}
+              className="group flex flex-col w-full overflow-hidden rounded-xl sm:rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] shadow-md hover:shadow-xl hover:border-[#8C1D2F]/60 dark:hover:border-[#C8A46B] transition-all duration-200 ease-out active:scale-[0.98] hover:-translate-y-0.5 cursor-pointer text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8C1D2F]"
+            >
+              <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#EFECE6] dark:bg-[#1E1E24]">
+                <SmartImage
+                  src={card.image}
+                  alt={card.alt}
+                  className="w-full h-full object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                />
+              </div>
+              <div className="p-3 sm:p-5 space-y-1 flex-1 flex flex-col justify-center">
+                <span className="font-display text-lg sm:text-2xl font-bold uppercase tracking-[0.16em] text-[#141413] dark:text-[#F5F3EE]">
+                  {card.label}
+                </span>
+                <span className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E5C98B]">
+                  <span>Explore</span>
+                  <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 transition-transform group-hover:translate-x-0.5" />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-10">
@@ -425,73 +571,75 @@ export function ShopPage({
         <div>
           <p className="inline-flex items-center gap-1.5 text-xs text-[#8C1D2F] dark:text-[#E06D7E] font-medium mb-1">
             {effectiveMode === 'explore' && <Compass className="w-3.5 h-3.5" />}
-            {effectiveMode === 'new_in' && <Sparkles className="w-3.5 h-3.5" />}
             <span>
               {effectiveMode === 'explore'
-                ? 'Fashion Discovery'
-                : effectiveMode === 'new_in'
-                  ? 'Just Landed · Newest First'
-                  : 'ZENZE Collection'}
+                ? exploreGender === 'boys'
+                  ? "Boys' Collection"
+                  : "Girls' Collection"
+                : 'ZENZE Collection'}
             </span>
           </p>
           <h1 className="font-display text-[clamp(1.75rem,4vw,2.5rem)] font-semibold text-[#141413] dark:text-[#F5F3EE] text-balance leading-[1.1]">
             {effectiveMode === 'explore'
-              ? 'Explore Categories, Collections & Edits'
-              : effectiveMode === 'new_in'
-                ? 'New In — Latest Arrivals'
-                : 'Shop All Dresses & Bespoke Designs'}
+              ? exploreGender === 'boys'
+                ? "Explore Boys' Dresses & Styles"
+                : "Explore Girls' Dresses & Styles"
+              : 'Shop All Dresses & Bespoke Designs'}
           </h1>
         </div>
-        <p className="text-xs font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-          Showing {filtered.length} of {products.length} pieces
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          {effectiveMode === 'explore' && exploreGender && (
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EFECE6] dark:bg-[#1B1B20] border border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => {
+                  void updateFashionPreference('Mens');
+                  navigate('/explore?section=boys');
+                }}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  exploreGender === 'boys'
+                    ? 'bg-[#141413] text-white dark:bg-[#E5C98B] dark:text-[#141413]'
+                    : 'text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-white'
+                }`}
+              >
+                Boys
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void updateFashionPreference('Womens');
+                  navigate('/explore?section=girls');
+                }}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  exploreGender === 'girls'
+                    ? 'bg-[#8C1D2F] text-white dark:bg-[#E5C98B] dark:text-[#141413]'
+                    : 'text-[#6B6862] dark:text-[#A39F97] hover:text-[#141413] dark:hover:text-white'
+                }`}
+              >
+                Girls
+              </button>
+            </div>
+          )}
+          <p className="text-xs font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+            Showing {filtered.length} of {baseScopedProducts.length} pieces
+          </p>
+        </div>
       </div>
 
-      {/* NEW IN Scope Selector */}
-      {effectiveMode === 'new_in' && (
-        <div className="pt-6 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EFECE6] dark:bg-[#1B1B20] border border-[#E8E4DC] dark:border-[#27272C] max-w-full">
-            <button
-              type="button"
-              onClick={() => setNewInScope('all_recent')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                newInScope === 'all_recent'
-                  ? 'bg-[#FFFFFF] dark:bg-[#141416] text-[#141413] dark:text-[#F5F3EE] shadow-xs'
-                  : 'text-[#6B6862] dark:text-[#A39F97]'
-              }`}
-            >
-              All Recently Added ({products.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewInScope('tagged_only')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                newInScope === 'tagged_only'
-                  ? 'bg-[#FFFFFF] dark:bg-[#141416] text-[#141413] dark:text-[#F5F3EE] shadow-xs'
-                  : 'text-[#6B6862] dark:text-[#A39F97]'
-              }`}
-            >
-              New Arrival Highlights ({products.filter((p) => p.isNewArrival).length})
-            </button>
-          </div>
-          <span className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Sorted chronologically by newest release first
-          </span>
-        </div>
-      )}
-
-      {/* EXPLORE DISCOVERY BLOCKS */}
-      {effectiveMode === 'explore' && (
+      {/* EXPLORE DISCOVERY BLOCKS (Strictly isolated to Boys OR Girls) */}
+      {effectiveMode === 'explore' && exploreGender && (
         <div className="space-y-9 py-6 border-b border-[#E8E4DC] dark:border-[#27272C]">
-          {/* Strictly Grouped Categories: Men's vs Girls' */}
+          {/* Strictly Scoped Categories */}
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  Shop by Category
+                  {exploreGender === 'boys' ? "Boys' Categories" : "Girls' Categories"}
                 </h2>
                 <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                  Men&apos;s and Girls&apos; clothing categories are strictly separated.
+                  {exploreGender === 'boys'
+                    ? "Showing only Boys' dresses and styles."
+                    : "Showing only Girls' dresses and styles."}
                 </p>
               </div>
               {(categoryFilter !== 'all' || sectionFilter !== 'all') && (
@@ -508,7 +656,7 @@ export function ShopPage({
               )}
             </div>
 
-            {mensCategories.length > 0 && (
+            {exploreGender === 'boys' && mensCategories.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#141413] dark:text-[#F5F3EE]">
@@ -570,7 +718,7 @@ export function ShopPage({
               </div>
             )}
 
-            {girlsCategories.length > 0 && (
+            {exploreGender === 'girls' && girlsCategories.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
@@ -629,7 +777,7 @@ export function ShopPage({
               </div>
             )}
 
-            {kidsCategories.length > 0 && (
+            {false && kidsCategories.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#57544F] dark:text-[#B5B0A8]">
@@ -842,19 +990,21 @@ export function ShopPage({
             <option value="custom_stitching">Custom-Stitching</option>
           </select>
 
-          <select
-            value={sectionFilter}
-            onChange={(e) => setSectionFilter(e.target.value)}
-            aria-label="Filter by department"
-            className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
-          >
-            <option value="all">All Departments</option>
-            <option value="Girls">Girls&apos; Fashion</option>
-            <option value="Mens">Men&apos;s Fashion</option>
-            <option value="Kids">Kids Fashion</option>
-            <option value="Traditional">Traditional Wear</option>
-            <option value="Special">Special Collections</option>
-          </select>
+          {effectiveMode !== 'explore' && (
+            <select
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              aria-label="Filter by department"
+              className="min-h-[40px] max-w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE]"
+            >
+              <option value="all">All Departments</option>
+              <option value="Girls">Girls&apos; Fashion</option>
+              <option value="Mens">Men&apos;s Fashion</option>
+              <option value="Kids">Kids Fashion</option>
+              <option value="Traditional">Traditional Wear</option>
+              <option value="Special">Special Collections</option>
+            </select>
+          )}
 
           <select
             value={colorFilter}
@@ -946,38 +1096,6 @@ export function ShopPage({
             <ProductCard key={product.id} product={product} />
           ))}
         </div>
-      )}
-
-      {/* Distinct Undiscovered / Fewer-Purchases Shelf on New In */}
-      {effectiveMode === 'new_in' && undiscoveredLowPurchaseProducts.length > 0 && (
-        <section className="mt-14 pt-10 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-5">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                <TrendingDown className="w-3.5 h-3.5" />
-                <span>Fresh &amp; Undiscovered</span>
-              </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE] mt-0.5">
-                Undiscovered &amp; Fewer-Purchases Designs
-              </h2>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                Real lowest-ordered silhouettes in the catalog — curated separately from best-sellers.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSortBy('low_selling')}
-              className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-            >
-              View All Undiscovered
-            </button>
-          </div>
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6">
-            {undiscoveredLowPurchaseProducts.slice(0, 4).map((product) => (
-              <ProductCard key={`undiscovered-${product.id}`} product={product} />
-            ))}
-          </div>
-        </section>
       )}
 
       {/* Personalized Recommendations Shelf */}

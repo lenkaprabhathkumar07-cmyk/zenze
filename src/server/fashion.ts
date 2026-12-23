@@ -283,6 +283,25 @@ export function mapTailorDesign(
       ? Number(rawTaskPrice)
       : null;
 
+  let availableColors: Array<{ name: string; hex?: string; imageUrl?: string }> = [];
+  try {
+    const parsedColors = JSON.parse(String(row.available_colors_json || '[]')) as unknown[];
+    if (Array.isArray(parsedColors)) {
+      availableColors = parsedColors
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => {
+          const name = String(c.name || '').trim();
+          const hex = typeof c.hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c.hex.trim()) ? c.hex.trim() : undefined;
+          const rawImg = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+          const imageUrl = rawImg && isSafeAssetOrUploadUrl(rawImg) ? rawImg : undefined;
+          return { name, hex, imageUrl };
+        })
+        .filter((c) => Boolean(c.name));
+    }
+  } catch {
+    availableColors = [];
+  }
+
   return {
     id: Number(row.id),
     designCode: String(row.design_code),
@@ -292,7 +311,7 @@ export function mapTailorDesign(
     description: String(row.description || ''),
     fabricType: String(row.fabric_type || ''),
     fabricInfo: String(row.fabric_info || ''),
-    fabricAvailability: String(row.fabric_availability || 'In Stock'),
+    fabricAvailability: String(row.fabric_availability || ''),
     stitchingDetails: String(row.stitching_details || ''),
     department: (row.department === 'Mens' ? 'Mens' : 'Womens') as FashionDepartment,
     dressType,
@@ -305,6 +324,20 @@ export function mapTailorDesign(
     customizationAvailable: Boolean(row.customization_available),
     otherDetails: String(row.other_details || ''),
     images,
+    availableColors,
+    customColorsAccepted: Boolean(row.custom_colors_accepted),
+    doubleStitchingLocations: String(row.double_stitching_locations || ''),
+    stitchingType: String(row.stitching_type || ''),
+    specialStitchingInstructions: String(row.special_stitching_instructions || ''),
+    extraCareAreas: String(row.extra_care_areas || ''),
+    fabricQualityDescription: String(row.fabric_quality_description || ''),
+    dupattaAvailability: String(row.dupatta_availability || ''),
+    liningAvailability: String(row.lining_availability || ''),
+    sleevesDetails: String(row.sleeves_details || ''),
+    neckDesignDetails: String(row.neck_design_details || ''),
+    dressSpecificInfo: String(row.dress_specific_info || ''),
+    tailorNotes: String(row.tailor_notes || ''),
+    designLimitations: String(row.design_limitations || ''),
     approvalStatus: (['pending', 'approved', 'rejected'].includes(String(row.approval_status))
       ? String(row.approval_status)
       : 'pending') as TailorDesignApprovalStatus,
@@ -425,6 +458,24 @@ export function mapTailorDesignBooking(
     selectedSize: String(row.selected_size || ''),
     colorPreference: String(row.color_preference || ''),
     fabricPreference: String(row.fabric_preference || ''),
+    colorReferenceImages: (() => {
+      try {
+        const parsed = JSON.parse(String(row.color_reference_images_json || '[]')) as unknown[];
+        return Array.isArray(parsed)
+          ? parsed.map((u) => String(u || '').trim()).filter((u) => u && isSafeAssetOrUploadUrl(u))
+          : [];
+      } catch {
+        return [];
+      }
+    })(),
+    customColorRequested: Boolean(row.custom_color_requested),
+    customColorDescription: String(row.custom_color_description || ''),
+    designTailorNotesSnapshot: String(
+      row.design_tailor_notes_snapshot || row.design_tailor_notes || ''
+    ),
+    designStitchingNotesSnapshot: String(
+      row.design_stitching_notes_snapshot || row.stitching_details || ''
+    ),
     measurements,
     specialInstructions: String(row.special_instructions || ''),
     deliveryAddress,

@@ -7,8 +7,6 @@ import {
   Briefcase,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Columns2,
   DoorOpen,
@@ -17,7 +15,6 @@ import {
   Flashlight,
   Hand,
   KeyRound,
-  ListChecks,
   Lightbulb,
   Loader2,
   Lock,
@@ -27,6 +24,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  RotateCw,
   Search,
   Settings,
   ShieldAlert,
@@ -39,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { useMobileLandscape } from './useMobileLandscape';
 import type {
   CustomerMysterySession,
   CustomerMysterySlotItem,
@@ -66,7 +65,10 @@ import {
   buildTrapModel,
 } from './models';
 import { LootDocumentThumbnail, LootItemThumbnail } from './LootThumbnail';
+import { MissionJournalIcon } from './MissionJournalIcon';
 import { createProceduralFloorPbr, createProceduralWallPbr } from './textures';
+import { Mystery3DVfxEngine } from './vfx';
+import { computeMissionSteps } from '../../shared/missionTracker';
 
 type QualityPreset = 'low' | 'medium' | 'high';
 type BagTab = 'objects' | 'keys' | 'clues' | 'journal';
@@ -83,6 +85,7 @@ interface Props {
   nextSlotTitle?: string | null;
   onSessionUpdate: (nextSession: CustomerMysterySession) => void;
   onNextSlot?: () => void;
+  exitConfirmSignal?: number;
   onClose: () => void;
 }
 
@@ -94,13 +97,6 @@ interface ColliderBox {
   maxZ: number;
   active: boolean;
   isWall?: boolean;
-}
-
-interface MissionStep {
-  id: string;
-  title: string;
-  detail: string;
-  done: boolean;
 }
 
 interface NearbyLootEntry {
@@ -196,133 +192,6 @@ function normalizeDisplayItemPos(it: Mystery3DItemSpec): { x: number; y: number;
   return { x: it.x, y: it.y, z: it.z };
 }
 
-function buildMissionSteps(
-  sceneCfg: Mystery3DSceneConfig | undefined,
-  cfg: CustomerMysterySlotItem['publicConfig'],
-  completed: boolean
-): MissionStep[] {
-  if (!sceneCfg) return [];
-  const openedCont = new Set(cfg.openedContainerIds || []);
-  const collected = new Set(cfg.collectedItemIds || []);
-  const held = new Set(cfg.heldItemIds || cfg.collectedItemIds || []);
-  const unlockedDoors = new Set(cfg.unlockedDoorIds || cfg.openedDoorIds || []);
-  const openedDoors = new Set(cfg.openedDoorIds || []);
-  const inspectedDocs = new Set(cfg.inspectedDocIds || []);
-  const revealedSecrets = new Set(cfg.revealedSecretIds || []);
-  const toggledSwitches = new Set(cfg.toggledSwitchIds || []);
-  const mechSolved = Boolean(cfg.mechanismSolved || completed);
-
-  const steps: MissionStep[] = [];
-
-  const desk = sceneCfg.containers.find((c) => c.id === 'cont_desk');
-  if (desk) {
-    steps.push({
-      id: 'open_desk',
-      title: 'Search the Entry Desk',
-      detail: 'Walk to the north-west desk and press E to slide open the drawer.',
-      done: openedCont.has(desk.id) || mechSolved,
-    });
-  }
-
-  const deskKey = sceneCfg.items.find((it) => it.id === 'key_brass');
-  if (deskKey) {
-    steps.push({
-      id: 'pickup_desk_key',
-      title: `Pick Up ${deskKey.label}`,
-      detail: 'Look inside the open desk drawer and press E to store the key in your Bag.',
-      done: collected.has(deskKey.id) || held.has(deskKey.id) || mechSolved,
-    });
-  }
-
-  const cupboard = sceneCfg.containers.find((c) => c.id === 'cont_cupboard');
-  if (cupboard) {
-    steps.push({
-      id: 'open_cupboard',
-      title: 'Open the Oak Supply Cupboard',
-      detail: cupboard.lockedByItemId
-        ? `North-east corner — unlock with ${deskKey?.label || 'the Brass Key'}.`
-        : 'Walk to the north-east corner and press E to open the cupboard doors.',
-      done: openedCont.has(cupboard.id) || mechSolved,
-    });
-  }
-
-  const vaultKey = sceneCfg.items.find((it) => it.id === 'key_vault_silver');
-  if (vaultKey) {
-    steps.push({
-      id: 'pickup_vault_key',
-      title: `Collect ${vaultKey.label}`,
-      detail: 'Take the gleaming passkey from inside the cupboard shelf.',
-      done: collected.has(vaultKey.id) || held.has(vaultKey.id) || mechSolved,
-    });
-  }
-
-  const mainDocs = sceneCfg.documents.filter((d) => !d.parentContainerId || openedCont.has(d.parentContainerId));
-  const totalDocs = sceneCfg.documents.length;
-  if (totalDocs > 0) {
-    const readCount = sceneCfg.documents.filter((d) => inspectedDocs.has(d.id)).length;
-    const needed = Math.min(totalDocs, 2);
-    steps.push({
-      id: 'inspect_clues',
-      title: `Read Clues & Notes (${readCount}/${totalDocs})`,
-      detail:
-        mainDocs.length > 0 && readCount < needed
-          ? `Press E on "${mainDocs.find((d) => !inspectedDocs.has(d.id))?.title || 'nearby notes'}" to save its clue.`
-          : 'Inspect discovered documents to reveal the lock solution.',
-      done: readCount >= needed || mechSolved,
-    });
-  }
-
-  const vaultDoor = sceneCfg.doors.find((d) => Boolean(d.lockedByItemId) || d.id === 'door_vault');
-  if (vaultDoor) {
-    steps.push({
-      id: 'unlock_vault_door',
-      title: `Unlock ${vaultDoor.label}`,
-      detail: vaultDoor.lockedByItemLabel
-        ? `Approach the door, press E, and use ${vaultDoor.lockedByItemLabel}.`
-        : 'Approach the main door and press E to open.',
-      done: unlockedDoors.has(vaultDoor.id) || openedDoors.has(vaultDoor.id) || mechSolved,
-    });
-  }
-
-  if (sceneCfg.secretPassages.length > 0) {
-    const sec = sceneCfg.secretPassages[0];
-    const doneCount = sceneCfg.secretPassages.filter((sp) => revealedSecrets.has(sp.id)).length;
-    steps.push({
-      id: 'reveal_secret',
-      title: `Check Hidden Passage`,
-      detail: sec.clueText || 'Inspect suspicious walls or shelves for a secret slide panel.',
-      done: doneCount > 0 || mechSolved,
-    });
-  }
-
-  if (sceneCfg.mechanism.inputMode === 'switch_pattern' && sceneCfg.switches.length > 0) {
-    const req = sceneCfg.switches.filter((sw) => !sw.disarmsTrapId && !sw.revealsSecretId);
-    const activeCount = req.filter((sw) => toggledSwitches.has(sw.id)).length;
-    steps.push({
-      id: 'toggle_switches',
-      title: `Set Required Switches (${activeCount}/${req.length || sceneCfg.switches.length})`,
-      detail: 'Pull the switches matching the clue pattern before checking the console.',
-      done: mechSolved || (req.length > 0 && activeCount >= req.length),
-    });
-  }
-
-  steps.push({
-    id: 'solve_mechanism',
-    title: `Solve ${sceneCfg.mechanism.label}`,
-    detail: 'Use your clues (or Hints button) and press E on the vault lock mechanism.',
-    done: mechSolved,
-  });
-
-  steps.push({
-    id: 'exit_portal',
-    title: 'Escape Through the Exit Portal',
-    detail: 'Once unlocked, step into the glowing green Exit Portal to complete this location.',
-    done: completed,
-  });
-
-  return steps;
-}
-
 export function Mystery3DViewport({
   apiBasePath,
   sessionKey,
@@ -332,6 +201,7 @@ export function Mystery3DViewport({
   nextSlotTitle,
   onSessionUpdate,
   onNextSlot,
+  exitConfirmSignal = 0,
   onClose,
 }: Props) {
   const mysteryBase = useMemo(
@@ -344,26 +214,110 @@ export function Mystery3DViewport({
   const isCompleted = slot.status === 'Completed';
 
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const viewportRootRef = useRef<HTMLDivElement | null>(null);
+  const {
+    isMobile,
+    effectiveOrientation,
+    layoutMode,
+    layoutModeRef,
+    resizeVersion,
+    toggleOrientation,
+    exitLandscapeMode,
+  } = useMobileLandscape(viewportRootRef);
+  const triggerResizeRef = useRef<() => void>(() => {});
   const [loading3D, setLoading3D] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(4);
+  const [, setLoadStage] = useState('Initializing 3D engine...');
+  const [sceneReady, setSceneReady] = useState(false);
+  const startedSlotKeysRef = useRef<Set<string>>(new Set());
   const [webglError, setWebglError] = useState<string | null>(null);
   const [quality, setQuality] = useState<QualityPreset>(() => detectDefaultQuality());
-  const [missionGuideOpen, setMissionGuideOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
-  );
+  const [missionGuideOpen, setMissionGuideOpen] = useState<boolean>(false);
+  const missionGuideOpenRef = useRef<boolean>(false);
+  useEffect(() => {
+    missionGuideOpenRef.current = missionGuideOpen;
+  }, [missionGuideOpen]);
+  const [missionPulseKey, setMissionPulseKey] = useState<number>(0);
+  const [missionNotice, setMissionNotice] = useState<{
+    heading: string;
+    detail: string;
+    nextDetail?: string;
+    kind: 'completed' | 'new';
+    ts: number;
+  } | null>(null);
+  const missionTrackRef = useRef<{
+    key: string;
+    initialized: boolean;
+    doneIds: Set<string>;
+    activeId: string | null;
+  }>({
+    key: '',
+    initialized: false,
+    doneIds: new Set(),
+    activeId: null,
+  });
   const [pickupBanner, setPickupBanner] = useState<{
     label: string;
     kind: 'key' | 'clue' | 'object';
     ts: number;
   } | null>(null);
+  const [bagBounceKey, setBagBounceKey] = useState<number>(0);
+  const [keysBounceKey, setKeysBounceKey] = useState<number>(0);
   const [nearbyLoot, setNearbyLoot] = useState<NearbyLootEntry[]>([]);
   const [pickupBusyIds, setPickupBusyIds] = useState<Record<string, boolean>>({});
   const pickingUpIdsRef = useRef<Set<string>>(new Set());
   const startPickupAnimRef = useRef<(itemId: string) => void>(() => {});
   const restoreItemMeshRef = useRef<(itemId: string) => void>(() => {});
   const proximityTriggerRef = useRef<() => boolean>(() => false);
+  const vfxApiRef = useRef<{
+    pickup: (x: number, y: number, z: number, isKey: boolean, colorHex?: string) => void;
+    doorUnlock: (x: number, y: number, z: number, rotY?: number) => void;
+    doorSwing: (x: number, z: number) => void;
+    clue: (x: number, y: number, z: number) => void;
+    secretReveal: (x: number, z: number) => void;
+    puzzleSolved: (x: number, y: number, z: number) => void;
+    levelComplete: (x: number, z: number) => void;
+  }>({
+    pickup: () => {},
+    doorUnlock: () => {},
+    doorSwing: () => {},
+    clue: () => {},
+    secretReveal: () => {},
+    puzzleSolved: () => {},
+    levelComplete: () => {},
+  });
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [showHints, setShowHints] = useState(false);
+  const lastExitSignalRef = useRef<number>(exitConfirmSignal);
+
+  const handleExitViewport = useCallback(() => {
+    exitLandscapeMode();
+    onClose();
+  }, [exitLandscapeMode, onClose]);
+
+  const requestExitLevel = useCallback(() => {
+    if (isCompleted || webglError || !sceneCfg) {
+      handleExitViewport();
+      return;
+    }
+    try {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // ignore pointer lock release errors
+    }
+    setShowExitConfirm(true);
+  }, [isCompleted, webglError, sceneCfg, handleExitViewport]);
+
+  useEffect(() => {
+    if (exitConfirmSignal > lastExitSignalRef.current) {
+      lastExitSignalRef.current = exitConfirmSignal;
+      requestExitLevel();
+    }
+  }, [exitConfirmSignal, requestExitLevel]);
   const [showInventoryBag, setShowInventoryBag] = useState(false);
   const [bagTab, setBagTab] = useState<BagTab>('objects');
   const [selectedKeyId, setSelectedKeyId] = useState<string | null>(null);
@@ -400,6 +354,29 @@ export function Mystery3DViewport({
   const [showMechanismModal, setShowMechanismModal] = useState(false);
   const [mechanismInput, setMechanismInput] = useState('');
   const [selectedOptionId, setSelectedOptionId] = useState('');
+  const [mechanismFeedback, setMechanismFeedback] = useState<{
+    status: 'wrong' | 'correct';
+    message: string;
+    ts: number;
+  } | null>(null);
+  const mechanismCloseTimerRef = useRef<number | null>(null);
+
+  const closeMechanismModal = useCallback(() => {
+    if (mechanismCloseTimerRef.current !== null) {
+      window.clearTimeout(mechanismCloseTimerRef.current);
+      mechanismCloseTimerRef.current = null;
+    }
+    setShowMechanismModal(false);
+    setMechanismFeedback(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (mechanismCloseTimerRef.current !== null) {
+        window.clearTimeout(mechanismCloseTimerRef.current);
+      }
+    };
+  }, []);
 
   const [toastMsg, setToastMsg] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [trapFlash, setTrapFlash] = useState(false);
@@ -421,6 +398,7 @@ export function Mystery3DViewport({
     const arr = [...dialDigits];
     arr[idx] = (arr[idx] + delta + 10) % 10;
     setMechanismInput(arr.join(''));
+    setMechanismFeedback((prev) => (prev?.status === 'wrong' ? null : prev));
   };
 
   const syncSceneItemsRef = useRef<(latestSceneCfg?: Mystery3DSceneConfig) => void>(() => {});
@@ -481,34 +459,24 @@ export function Mystery3DViewport({
     stateRef.current.paused = paused;
   }, [paused]);
 
+  const isModalOpen = Boolean(
+    activeDoc ||
+      activeNpc ||
+      inspectingItem ||
+      activeDoorMenuId ||
+      activeItemMenuId ||
+      activeContainerMenuId ||
+      showInventoryBag ||
+      showMechanismModal ||
+      showHints ||
+      paused ||
+      endingBanner
+  );
+
   useEffect(() => {
     stateRef.current.inspectItemSpec = inspectingItem;
-    stateRef.current.modalOpen = Boolean(
-      activeDoc ||
-        activeNpc ||
-        inspectingItem ||
-        activeDoorMenuId ||
-        activeItemMenuId ||
-        activeContainerMenuId ||
-        showInventoryBag ||
-        showMechanismModal ||
-        showHints ||
-        paused ||
-        endingBanner
-    );
-  }, [
-    activeDoc,
-    activeNpc,
-    inspectingItem,
-    activeDoorMenuId,
-    activeItemMenuId,
-    activeContainerMenuId,
-    showInventoryBag,
-    showMechanismModal,
-    showHints,
-    paused,
-    endingBanner,
-  ]);
+    stateRef.current.modalOpen = isModalOpen;
+  }, [inspectingItem, isModalOpen]);
 
   const showToast = useCallback((type: 'ok' | 'err' | 'info', text: string) => {
     setToastMsg({ type, text });
@@ -536,8 +504,30 @@ export function Mystery3DViewport({
     return () => window.clearTimeout(t);
   }, [pickupBanner]);
 
+  useEffect(() => {
+    if (!missionNotice) return;
+    const t = window.setTimeout(() => setMissionNotice(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [missionNotice]);
+
   const missionSteps = useMemo(
-    () => buildMissionSteps(sceneCfg, cfg, slot.status === 'Completed'),
+    () =>
+      computeMissionSteps(
+        sceneCfg,
+        {
+          openedContainerIds: cfg.openedContainerIds,
+          collectedItemIds: cfg.collectedItemIds,
+          heldItemIds: cfg.heldItemIds,
+          unlockedDoorIds: cfg.unlockedDoorIds,
+          openedDoorIds: cfg.openedDoorIds,
+          inspectedDocIds: cfg.inspectedDocIds,
+          revealedSecretIds: cfg.revealedSecretIds,
+          toggledSwitchIds: cfg.toggledSwitchIds,
+          mechanismSolved: cfg.mechanismSolved,
+          completedMissionStepIds: cfg.completedMissionStepIds,
+        },
+        slot.status === 'Completed'
+      ),
     [sceneCfg, cfg, slot.status]
   );
   const completedStepsCount = useMemo(
@@ -549,13 +539,87 @@ export function Mystery3DViewport({
     [missionSteps]
   );
   const activeMissionStep = activeMissionStepIdx >= 0 ? missionSteps[activeMissionStepIdx] : null;
+  const missionLocationName = useMemo(
+    () => cfg.gameTitle.replace(/^\d+\.\s*/, '').trim().toUpperCase(),
+    [cfg.gameTitle]
+  );
 
-  // Ambient music + Start API
+  // Detect real verified mission progress transitions (never fires on initial load/reload)
   useEffect(() => {
+    const key = `${slot.gameId}:${slot.levelNumber}:${slot.slotIndex}`;
+    const nextDoneIds = new Set(missionSteps.filter((s) => s.done).map((s) => s.id));
+    const nextActiveId = activeMissionStep?.id ?? null;
+    const prev = missionTrackRef.current;
+
+    if (!prev.initialized || prev.key !== key) {
+      missionTrackRef.current = {
+        key,
+        initialized: true,
+        doneIds: nextDoneIds,
+        activeId: nextActiveId,
+      };
+      setMissionGuideOpen(false);
+      setMissionPulseKey(0);
+      setMissionNotice(null);
+      return;
+    }
+
+    const newlyDone = missionSteps.filter((s) => s.done && !prev.doneIds.has(s.id));
+    if (newlyDone.length > 0) {
+      mystery3dAudio.playMissionStepComplete();
+      const latest = newlyDone[newlyDone.length - 1];
+      const allDoneNow = missionSteps.length > 0 && nextDoneIds.size >= missionSteps.length;
+      setMissionNotice({
+        heading: allDoneNow
+          ? 'All Mission Steps Completed'
+          : newlyDone.length > 1
+            ? `${newlyDone.length} Mission Steps Completed`
+            : 'Mission Step Completed',
+        detail: latest.title,
+        nextDetail: activeMissionStep ? `Next: ${activeMissionStep.title}` : undefined,
+        kind: 'completed',
+        ts: Date.now(),
+      });
+      if (nextActiveId && nextActiveId !== prev.activeId) {
+        setMissionPulseKey((k) => k + 1);
+      }
+    } else if (nextActiveId && nextActiveId !== prev.activeId) {
+      setMissionPulseKey((k) => k + 1);
+      if (activeMissionStep) {
+        setMissionNotice({
+          heading: 'New Objective',
+          detail: activeMissionStep.title,
+          kind: 'new',
+          ts: Date.now(),
+        });
+      }
+    }
+
+    missionTrackRef.current = {
+      key,
+      initialized: true,
+      doneIds: nextDoneIds,
+      activeId: nextActiveId,
+    };
+  }, [missionSteps, activeMissionStep, slot.gameId, slot.levelNumber, slot.slotIndex]);
+
+  // Reset loading state whenever level changes
+  useEffect(() => {
+    setSceneReady(false);
+    setLoading3D(true);
+    setLoadProgress(4);
+    setLoadStage('Initializing 3D engine...');
+  }, [slot.slotIndex, slot.gameId, slot.levelNumber]);
+
+  // Ambient music + deduplicated Start API fired automatically as soon as scene is ready
+  useEffect(() => {
+    if (!sceneReady) return;
     if (sceneCfg?.musicProfile) {
       mystery3dAudio.startAmbient(sceneCfg.musicProfile);
     }
-    if (slot.status === 'Not Started') {
+    const startKey = `${sessionKey}:${slot.slotIndex}:${slot.gameId}:${slot.levelNumber}`;
+    if (slot.status === 'Not Started' && !startedSlotKeysRef.current.has(startKey)) {
+      startedSlotKeysRef.current.add(startKey);
       apiRequest<{ started: boolean; session: CustomerMysterySession }>(
         `${mysteryBase}/${slot.slotIndex}/start`,
         {
@@ -567,12 +631,19 @@ export function Mystery3DViewport({
         .then((res) => {
           if (res?.session) onSessionUpdate(res.session);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          startedSlotKeysRef.current.delete(startKey);
+        });
     }
     return () => {
       mystery3dAudio.stopAmbient();
     };
-  }, [slot.slotIndex, slot.gameId, slot.levelNumber]);
+  }, [sceneReady, slot.slotIndex, slot.gameId, slot.levelNumber]);
+
+  // Keep Three.js renderer synchronized with native & CSS orientation toggles
+  useEffect(() => {
+    triggerResizeRef.current();
+  }, [resizeVersion, layoutMode]);
 
   const toggleMute = () => {
     const next = !muted;
@@ -664,6 +735,12 @@ export function Mystery3DViewport({
         setNearbyLoot((prev) => prev.filter((entry) => entry.id !== itemId));
         setActiveItemMenuId((cur) => (cur === itemId ? null : cur));
         triggerPickupBanner(spec);
+        const isKeyItem =
+          spec.category === 'key' ||
+          spec.itemType.includes('key') ||
+          spec.itemType === 'keycard';
+        setBagBounceKey((k) => k + 1);
+        if (isKeyItem) setKeysBounceKey((k) => k + 1);
         syncSceneItemsRef.current();
         if (options?.openInspect) {
           inspectRotRef.current = { x: 0.25, y: 0 };
@@ -692,6 +769,8 @@ export function Mystery3DViewport({
       }
       stateRef.current.inspectedDocs.add(docId);
       mystery3dAudio.playPaperInspect();
+      mystery3dAudio.playClueDiscovered();
+      vfxApiRef.current.clue(doc.x, doc.y + 0.12, doc.z);
       setActiveDoc(doc);
       setNearbyLoot((prev) => prev.filter((entry) => !(entry.kind === 'document' && entry.id === docId)));
       if (document.pointerLockElement) document.exitPointerLock?.();
@@ -825,8 +904,9 @@ export function Mystery3DViewport({
 
   const handleSubmitMechanism = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sceneCfg) return;
+    if (!sceneCfg || busyAction || mechanismFeedback?.status === 'correct') return;
     const mode = sceneCfg.mechanism.inputMode;
+    const isCodePuzzle = mode === 'code_digits' || mode === 'code_word';
     const answerValue =
       mode === 'suspect_verdict'
         ? selectedOptionId
@@ -835,7 +915,11 @@ export function Mystery3DViewport({
           : mechanismInput.trim().toUpperCase();
 
     if (!answerValue && mode !== 'switch_pattern') {
-      showToast('err', 'Enter or select your deduction before submitting.');
+      mystery3dAudio.playLockedBeep();
+      const emptyMsg = isCodePuzzle
+        ? 'WRONG CODE! TRY AGAIN.'
+        : 'Select a suspect before submitting.';
+      setMechanismFeedback({ status: 'wrong', message: emptyMsg, ts: Date.now() });
       return;
     }
 
@@ -858,18 +942,36 @@ export function Mystery3DViewport({
       });
       if (res.session) onSessionUpdate(res.session);
       if (res.passed || res.mechanismUnlocked) {
-        mystery3dAudio.playVictoryChord();
+        mystery3dAudio.playPuzzleSolved();
+        vfxApiRef.current.puzzleSolved(sceneCfg.mechanism.x, 1.1, sceneCfg.mechanism.z);
         stateRef.current.mechanismSolved = true;
         stateRef.current.exitUnlocked = true;
-        setShowMechanismModal(false);
-        showToast('ok', res.feedback || 'Mechanism unlocked! Proceed through the glowing Exit Portal.');
+        const okMsg = 'CORRECT CODE! UNLOCKED.';
+        setMechanismFeedback({ status: 'correct', message: okMsg, ts: Date.now() });
+        showToast('ok', `${okMsg} Proceed through the glowing Exit Portal.`);
+        if (mechanismCloseTimerRef.current !== null) {
+          window.clearTimeout(mechanismCloseTimerRef.current);
+        }
+        mechanismCloseTimerRef.current = window.setTimeout(() => {
+          mechanismCloseTimerRef.current = null;
+          setShowMechanismModal(false);
+          setMechanismFeedback(null);
+        }, 1400);
       } else {
         mystery3dAudio.playLockedBeep();
-        showToast('err', res.feedback || 'Incorrect mechanism solution. Inspect all clues carefully.');
+        const errMsg = isCodePuzzle
+          ? 'WRONG CODE! TRY AGAIN.'
+          : res.feedback || 'WRONG CODE! TRY AGAIN.';
+        setMechanismFeedback({ status: 'wrong', message: errMsg, ts: Date.now() });
       }
     } catch (err) {
       mystery3dAudio.playLockedBeep();
-      showToast('err', err instanceof Error ? err.message : 'Submission error.');
+      const errMsg = isCodePuzzle
+        ? 'WRONG CODE! TRY AGAIN.'
+        : err instanceof Error
+          ? err.message
+          : 'Submission error.';
+      setMechanismFeedback({ status: 'wrong', message: errMsg, ts: Date.now() });
     } finally {
       setBusyAction(false);
     }
@@ -900,6 +1002,9 @@ export function Mystery3DViewport({
     if (res?.session) onSessionUpdate(res.session);
     if (res?.passed) {
       mystery3dAudio.playVictoryChord();
+      if (sceneCfg) {
+        vfxApiRef.current.levelComplete(sceneCfg.exitPortal.x, sceneCfg.exitPortal.z);
+      }
       stateRef.current.completed = true;
       setEndingBanner(sceneCfg?.endingSummary || res.feedback);
     }
@@ -923,6 +1028,19 @@ export function Mystery3DViewport({
     const container = mountRef.current;
     if (!container || !sceneCfg) return;
 
+    let disposed = false;
+    let disposeRuntime: (() => void) | null = null;
+    const nextFrame = () =>
+      new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+
+    const buildSceneAsync = async () => {
+      setLoadProgress(8);
+      setLoadStage('Initializing 3D renderer...');
+      await nextFrame();
+      if (disposed) return;
+
     const isSoftwareGl = (() => {
       const probe = document.createElement('canvas').getContext('webgl2');
       if (!probe) return false;
@@ -945,13 +1063,29 @@ export function Mystery3DViewport({
       return;
     }
 
-    const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    const dprCap = quality === 'high' ? 1.5 : quality === 'medium' ? 1.25 : 1;
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const dprCap = quality === 'high' ? 1.75 : quality === 'medium' ? 1.35 : 1;
+    const pbrResolution: 512 | 1024 = quality === 'high' && !isSoftwareGl ? 1024 : 512;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 500);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.24;
+    // Biome-tuned cinematic color grading exposure
+    const isMoodyBiome =
+      sceneCfg.biome === 'graveyard' ||
+      sceneCfg.biome === 'catacomb' ||
+      sceneCfg.biome === 'cave' ||
+      sceneCfg.biome === 'mine' ||
+      sceneCfg.biome === 'tunnel';
+    const isBrightBiome =
+      sceneCfg.biome === 'garage' ||
+      sceneCfg.biome === 'hospital' ||
+      sceneCfg.biome === 'lab' ||
+      sceneCfg.biome === 'research_facility' ||
+      sceneCfg.biome === 'museum' ||
+      sceneCfg.biome === 'snow_mountain' ||
+      sceneCfg.biome === 'desert_town';
+    renderer.toneMappingExposure = isMoodyBiome ? 1.18 : isBrightBiome ? 1.32 : 1.26;
     renderer.shadowMap.enabled = quality !== 'low' && !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -970,11 +1104,15 @@ export function Mystery3DViewport({
 
     const scene = new THREE.Scene();
     const isOutdoor = Boolean(sceneCfg.isOutdoor);
-    scene.background = new THREE.Color(isOutdoor ? sceneCfg.skyHorizonHex || sceneCfg.theme.fogHex : sceneCfg.theme.fogHex);
+    const baseBgColor = new THREE.Color(
+      isOutdoor ? sceneCfg.skyHorizonHex || sceneCfg.theme.fogHex : sceneCfg.theme.fogHex
+    );
+    const stormBgColor = new THREE.Color('#7C96B8');
+    scene.background = baseBgColor.clone();
     scene.fog = new THREE.Fog(
       isOutdoor ? sceneCfg.skyHorizonHex || sceneCfg.theme.fogHex : sceneCfg.theme.fogHex,
-      isOutdoor ? 26 : 20,
-      isOutdoor ? 78 : 54
+      isOutdoor ? 26 : 19,
+      isOutdoor ? 82 : 56
     );
 
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -982,6 +1120,16 @@ export function Mystery3DViewport({
     const envTarget = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
     roomEnv.dispose();
+
+    setLoadProgress(26);
+    setLoadStage('Loading studio lighting & camera...');
+    await nextFrame();
+    if (disposed) {
+      envTarget.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+      return;
+    }
 
     const camera = new THREE.PerspectiveCamera(
       68,
@@ -995,28 +1143,43 @@ export function Mystery3DViewport({
     let smoothYaw = targetYawRef.current;
     let smoothPitch = 0;
 
-    // Cinematic 1.2s intro glide into player spawn
-    let introTimer = 1.2;
+    // Smooth cinematic 1.65s level intro dolly glide (starts cleanly once PLAY is clicked)
+    let introTimer = 1.65;
+    const introCardTimeout = 0;
 
-    // Three-point + architectural lighting
-    const hemi = new THREE.HemisphereLight(sceneCfg.theme.keyLightHex, sceneCfg.theme.ambientHex, 1.1);
+    // Three-point + architectural rim lighting rig for crisp depth & silhouette separation
+    const hemiBaseIntensity = isMoodyBiome ? 0.96 : 1.12;
+    const hemi = new THREE.HemisphereLight(sceneCfg.theme.keyLightHex, sceneCfg.theme.ambientHex, hemiBaseIntensity);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(sceneCfg.theme.keyLightHex, 1.45);
+    const keyBaseIntensity = isBrightBiome ? 1.65 : isMoodyBiome ? 1.38 : 1.52;
+    const keyLight = new THREE.DirectionalLight(sceneCfg.theme.keyLightHex, keyBaseIntensity);
     keyLight.position.set(7, 13, 6);
     if (renderer.shadowMap.enabled) {
       keyLight.castShadow = true;
-      const smSize = quality === 'high' ? 1024 : 512;
+      const smSize = quality === 'high' ? 2048 : 1024;
       keyLight.shadow.mapSize.set(smSize, smSize);
       keyLight.shadow.camera.near = 1;
-      keyLight.shadow.camera.far = 42;
+      keyLight.shadow.camera.far = 44;
       keyLight.shadow.camera.left = -18;
       keyLight.shadow.camera.right = 18;
       keyLight.shadow.camera.top = 18;
       keyLight.shadow.camera.bottom = -18;
-      keyLight.shadow.bias = -0.0004;
+      keyLight.shadow.bias = -0.00035;
+      keyLight.shadow.normalBias = 0.025;
+      if (quality === 'high') {
+        keyLight.shadow.radius = 2.5;
+      }
     }
     scene.add(keyLight);
+
+    // Non-shadow-casting cool/complementary Rim Light to cleanly separate silhouettes, vehicles, brass & keys
+    const rimLight = new THREE.DirectionalLight(
+      isOutdoor ? '#B8D4FF' : '#D8E6FF',
+      isMoodyBiome ? 0.42 : 0.55
+    );
+    rimLight.position.set(-8, 7, -9);
+    scene.add(rimLight);
 
     // Camera-mounted Tactical Flashlight SpotLight (active when assembled & toggled ON)
     const flashlightSpot = new THREE.SpotLight('#FFF8DC', 0, 18, Math.PI * 0.22, 0.45, 1.2);
@@ -1028,6 +1191,16 @@ export function Mystery3DViewport({
     flashlightSpot.target = flashlightTarget;
 
     const disposables: Array<{ dispose: () => void }> = [];
+
+    setLoadProgress(42);
+    setLoadStage('Loading room textures & surface finishes...');
+    await nextFrame();
+    if (disposed) {
+      envTarget.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+      return;
+    }
 
     // Ceiling material
     const ceilingMat = new THREE.MeshStandardMaterial({
@@ -1045,7 +1218,8 @@ export function Mystery3DViewport({
         sceneCfg.theme.accentHex,
         maxAnisotropy,
         r.w,
-        r.d
+        r.d,
+        pbrResolution
       );
       disposables.push(floorPbr.map, floorPbr.bumpMap, floorPbr.roughnessMap);
 
@@ -1102,7 +1276,8 @@ export function Mystery3DViewport({
             sceneCfg.theme.accentHex,
             sceneCfg.biome,
             maxAnisotropy,
-            repX
+            repX,
+            pbrResolution
           );
           wallPbrBySpan.set(repX, pbr);
           disposables.push(pbr.map, pbr.bumpMap, pbr.roughnessMap);
@@ -1140,8 +1315,42 @@ export function Mystery3DViewport({
       }
     }
 
+    setLoadProgress(64);
+    setLoadStage('Building location architecture & props...');
+    await nextFrame();
+    if (disposed) {
+      disposables.forEach((d) => d.dispose());
+      envTarget.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+      return;
+    }
+
+    // Pooled event-driven 3D VFX Engine (zero GC allocations per frame)
+    const vfx = new Mystery3DVfxEngine(quality);
+    scene.add(vfx.group);
+    vfxApiRef.current = {
+      pickup: (x, y, z, isKey, colorHex) => vfx.spawnPickupBurst(x, y, z, isKey, colorHex),
+      doorUnlock: (x, y, z, rotY) => vfx.spawnDoorUnlockBurst(x, y, z, rotY),
+      doorSwing: (x, z) => vfx.spawnDoorSwingFlash(x, z),
+      clue: (x, y, z) => vfx.spawnClueBurst(x, y, z),
+      secretReveal: (x, z) => vfx.spawnSecretRevealBurst(x, z),
+      puzzleSolved: (x, y, z) => vfx.spawnPuzzleSolvedBurst(x, y, z),
+      levelComplete: (x, z) => vfx.spawnLevelCompleteBurst(x, z),
+    };
+
     // Location-specific 3D world architecture (Flagships: Mansion, Forest, Garage + 47 unique locations)
-    const locationWorld = buildLocationWorld(sceneCfg, maxAnisotropy);
+    const locationWorld = buildLocationWorld(sceneCfg, maxAnisotropy, {
+      quality,
+      onLightning: () => {
+        window.setTimeout(() => {
+          if (!disposed) mystery3dAudio.playDistantThunder();
+        }, 480);
+      },
+      onSpark: (pos) => {
+        vfx.spawnDirectionalSparks(pos.x, pos.y, pos.z);
+      },
+    });
     scene.add(locationWorld.group);
     disposables.push(...locationWorld.disposables);
 
@@ -1380,6 +1589,11 @@ export function Mystery3DViewport({
     startPickupAnimRef.current = (itemId: string) => {
       const ir = itemRefs.get(itemId);
       if (!ir || !ir.group.visible) return;
+      const spec = cfgSceneRef.current.items.find((it) => it.id === itemId);
+      const isKey = Boolean(
+        spec && (spec.category === 'key' || spec.itemType.includes('key') || spec.itemType === 'keycard')
+      );
+      vfx.spawnPickupBurst(ir.group.position.x, ir.group.position.y, ir.group.position.z, isKey, spec?.colorHex);
       pickupAnims.set(itemId, {
         group: ir.group,
         sx: ir.group.position.x,
@@ -1469,6 +1683,18 @@ export function Mystery3DViewport({
     let builtInspectKey = '';
     let currentInspectMesh: THREE.Group | null = null;
 
+    setLoadProgress(88);
+    setLoadStage('Compiling shaders & preparing first frame...');
+    await nextFrame();
+    if (disposed) {
+      disposables.forEach((d) => d.dispose());
+      vfx.dispose();
+      envTarget.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+      return;
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -1537,9 +1763,15 @@ export function Mystery3DViewport({
         setShowHints((prev) => !prev);
       } else if (e.code === 'KeyI') {
         setShowInventoryBag((prev) => !prev);
+      } else if (e.code === 'KeyJ') {
+        setMissionGuideOpen((prev) => !prev);
       } else if (e.code === 'KeyM') {
         requestPointerLockRef.current();
       } else if (e.code === 'Escape' || e.code === 'KeyP') {
+        if (e.code === 'Escape' && missionGuideOpenRef.current) {
+          setMissionGuideOpen(false);
+          return;
+        }
         setPaused(true);
       }
     };
@@ -1577,10 +1809,13 @@ export function Mystery3DViewport({
           Math.PI * 0.42
         );
       } else if (dragLooking) {
-        const dx = e.clientX - lastMouseX;
-        const dy = e.clientY - lastMouseY;
+        const sdx = e.clientX - lastMouseX;
+        const sdy = e.clientY - lastMouseY;
         lastMouseX = e.clientX;
         lastMouseY = e.clientY;
+        const isCssRotated = layoutModeRef.current === 'css-landscape';
+        const dx = isCssRotated ? sdy : sdx;
+        const dy = isCssRotated ? -sdx : sdy;
         if (Math.abs(dx) > 120 || Math.abs(dy) > 120) return;
         draggedDistance += Math.abs(dx) + Math.abs(dy);
         targetYawRef.current -= dx * 0.0038;
@@ -1607,13 +1842,24 @@ export function Mystery3DViewport({
 
     const handleResize = () => {
       if (!container) return;
-      const w = container.clientWidth || 800;
-      const h = container.clientHeight || 500;
+      const w = Math.max(1, container.clientWidth || window.innerWidth || 800);
+      const h = Math.max(1, container.clientHeight || window.innerHeight || 500);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      renderer.setSize(w, h, false);
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+    };
+    triggerResizeRef.current = handleResize;
+    handleResize();
+    const handleOrientationResize = () => {
+      handleResize();
+      window.setTimeout(handleResize, 120);
+      window.setTimeout(handleResize, 320);
     };
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleOrientationResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
 
     const raycaster = new THREE.Raycaster();
     raycaster.far = 3.8; // Realistic physical interaction reach
@@ -1781,12 +2027,15 @@ export function Mystery3DViewport({
         const sr = secretRefs.get(id);
         if (sr) colliders[sr.colliderIdx].active = false;
         mystery3dAudio.playSecretRumble();
+        vfx.spawnSecretRevealBurst(spec.x, spec.z);
         void sendAction('reveal_secret', { secretId: id });
       } else if (kind === 'document') {
         const doc = cfgSceneRef.current.documents.find((x) => x.id === id);
         if (!doc) return;
         s.inspectedDocs.add(id);
         mystery3dAudio.playPaperInspect();
+        mystery3dAudio.playClueDiscovered();
+        vfx.spawnClueBurst(doc.x, doc.y + 0.12, doc.z);
         setActiveDoc(doc);
         if (document.pointerLockElement) document.exitPointerLock?.();
         void sendAction('inspect_doc', { docId: id });
@@ -1826,6 +2075,8 @@ export function Mystery3DViewport({
           s.revealedSecrets.add(sw.revealsSecretId);
           const sec = secretRefs.get(sw.revealsSecretId);
           if (sec) colliders[sec.colliderIdx].active = false;
+          const secSpec = cfgSceneRef.current.secretPassages.find((x) => x.id === sw.revealsSecretId);
+          if (secSpec) vfx.spawnSecretRevealBurst(secSpec.x, secSpec.z);
           mystery3dAudio.playSecretRumble();
         }
         void sendAction('toggle_switch', { switchId: id });
@@ -1835,6 +2086,7 @@ export function Mystery3DViewport({
           return;
         }
         mystery3dAudio.playSwitchClick();
+        setMechanismFeedback(null);
         setShowMechanismModal(true);
         if (document.pointerLockElement) document.exitPointerLock?.();
       } else if (kind === 'exit') {
@@ -1846,7 +2098,6 @@ export function Mystery3DViewport({
     const clock = new THREE.Clock();
     let timerId: number | null = null;
     let rafId: number | null = null;
-    let disposed = false;
 
     const afterDraw = (cb: () => void) => {
       if (disposed) return;
@@ -1984,9 +2235,14 @@ export function Mystery3DViewport({
       }
 
       if (introTimer > 0) {
-        introTimer = Math.max(0, introTimer - dt);
-        const k = introTimer / 1.2;
-        camera.position.set(playerPos.x, playerPos.y + k * 0.65, playerPos.z + k * 0.75);
+        if (moving) {
+          introTimer = 0;
+        } else {
+          introTimer = Math.max(0, introTimer - dt);
+          const raw = introTimer / 1.65;
+          const eased = raw * raw * (3 - 2 * raw);
+          camera.position.set(playerPos.x, playerPos.y + eased * 0.72, playerPos.z + eased * 1.15);
+        }
       } else {
         camera.position.set(playerPos.x, playerPos.y + bobOffset, playerPos.z);
       }
@@ -2087,10 +2343,19 @@ export function Mystery3DViewport({
         (mechBuilt.ringMesh.material as THREE.MeshStandardMaterial).emissive.set('#22C55E');
       }
       if (s.exitUnlocked) {
-        (exitBuilt.coreMesh.material as THREE.MeshStandardMaterial).color.set('#10B981');
-        (exitBuilt.coreMesh.material as THREE.MeshStandardMaterial).emissive.set('#10B981');
-        (exitBuilt.coreMesh.material as THREE.MeshStandardMaterial).opacity =
-          0.55 + Math.sin(elapsed * 3.5) * 0.15;
+        const coreMat = exitBuilt.coreMesh.material as THREE.MeshStandardMaterial;
+        coreMat.color.set('#10B981');
+        coreMat.emissive.set('#10B981');
+        coreMat.opacity = 0.56 + Math.sin(elapsed * 3.5) * 0.14;
+        exitBuilt.innerRing.rotation.z += dt * 0.9;
+        const innerMat = exitBuilt.innerRing.material as THREE.MeshStandardMaterial;
+        innerMat.emissive.set('#22C55E');
+        innerMat.emissiveIntensity = 1.0 + Math.sin(elapsed * 4.2) * 0.25;
+        const groundMat = exitBuilt.groundRing.material as THREE.MeshBasicMaterial;
+        groundMat.color.set('#34D399');
+        const gScale = 0.96 + Math.sin(elapsed * 3.1) * 0.08;
+        exitBuilt.groundRing.scale.set(gScale, gScale, 1);
+        groundMat.opacity = 0.45 + Math.sin(elapsed * 3.1) * 0.15;
 
         if (exitCheckCooldown > 0) exitCheckCooldown -= dt;
         const exDx = playerPos.x - sceneCfg.exitPortal.x;
@@ -2099,10 +2364,31 @@ export function Mystery3DViewport({
           exitCheckCooldown = 2.0;
           void handleEnterExitPortal();
         }
+      } else {
+        exitBuilt.innerRing.rotation.z += dt * 0.18;
       }
 
-      // Animate location-specific props (waterfall flow, rotating lighthouse beam, etc.)
+      // Animate location-specific props (waterfall flow, splash mist, forest wind/leaves, rain, beacons)
       locationWorld.update(elapsed, dt);
+
+      // Smooth distant lightning flash tint (only active during graveyard storms)
+      const flash = locationWorld.getStormFlash();
+      if (flash > 0.005) {
+        keyLight.intensity = keyBaseIntensity + flash * 1.45;
+        hemi.intensity = hemiBaseIntensity + flash * 0.72;
+        if (scene.background instanceof THREE.Color) {
+          scene.background.copy(baseBgColor).lerp(stormBgColor, flash * 0.55);
+        }
+      } else {
+        keyLight.intensity = keyBaseIntensity;
+        hemi.intensity = hemiBaseIntensity;
+        if (scene.background instanceof THREE.Color) {
+          scene.background.copy(baseBgColor);
+        }
+      }
+
+      // Update pooled event-driven 3D VFX
+      vfx.update(dt);
 
       // Throttled Crosshair Raycast (~16Hz) + Wall Line-of-Sight check + Cached BoxHelper outline
       if (!s.modalOpen) {
@@ -2261,6 +2547,9 @@ export function Mystery3DViewport({
       renderer.render(scene, camera);
       if (!hasFirstRender) {
         hasFirstRender = true;
+        setLoadProgress(100);
+        setLoadStage('Ready to play');
+        setSceneReady(true);
         setLoading3D(false);
       }
       scheduleNext();
@@ -2268,8 +2557,7 @@ export function Mystery3DViewport({
 
     rafId = window.requestAnimationFrame(tick);
 
-    return () => {
-      disposed = true;
+    disposeRuntime = () => {
       if (timerId !== null) window.clearTimeout(timerId);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
@@ -2277,14 +2565,19 @@ export function Mystery3DViewport({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      triggerResizeRef.current = () => {};
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleOrientationResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
       renderer.domElement.removeEventListener('mousedown', onMouseDown);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       if (document.pointerLockElement === renderer.domElement) {
         document.exitPointerLock?.();
       }
+      window.clearTimeout(introCardTimeout);
       disposables.forEach((d) => d.dispose());
+      vfx.dispose();
       envTarget.dispose();
       pmrem.dispose();
       scene.traverse((obj) => {
@@ -2297,17 +2590,25 @@ export function Mystery3DViewport({
       });
       renderer.dispose();
     };
+    };
+
+    void buildSceneAsync();
+
+    return () => {
+      disposed = true;
+      disposeRuntime?.();
+    };
   }, [slot.gameId, slot.levelNumber, quality]);
 
   if (!sceneCfg) {
     return (
-      <div className="fixed inset-0 z-50 bg-[#0D0D10] text-white flex items-center justify-center p-6">
+      <div className="fixed inset-0 z-[100] bg-[#0D0D10] text-white flex items-center justify-center p-6">
         <div className="max-w-md border border-white/20 bg-[#141418] p-6 space-y-4">
           <h2 className="font-display text-xl">3D World Configuration Unavailable</h2>
           <p className="text-xs text-white/70">Please refresh the mystery session and relaunch.</p>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleExitViewport}
             className="px-4 py-2 bg-[#8C1D2F] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
           >
             Close
@@ -2389,40 +2690,58 @@ export function Mystery3DViewport({
   const compareClueA = clueEntries.find((c) => c.id === compareSlotA) || clueEntries[0] || null;
   const compareClueB = clueEntries.find((c) => c.id === compareSlotB) || clueEntries[1] || null;
 
+  const showTouchControls = isMobile || layoutMode !== 'native';
+  const innerFrameClass =
+    layoutMode === 'css-landscape'
+      ? 'absolute top-1/2 left-1/2 w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 origin-center bg-[#0A0A0D] text-[#FAF9F7] overflow-hidden select-none'
+      : layoutMode === 'css-portrait'
+      ? 'relative w-[min(100vw,calc(100dvh*0.5625))] h-[100dvh] border-x border-[#C6A769]/30 bg-[#0A0A0D] text-[#FAF9F7] overflow-hidden select-none shadow-2xl'
+      : 'relative w-full h-full bg-[#0A0A0D] text-[#FAF9F7] overflow-hidden select-none';
+
   return (
     <div
+      ref={viewportRootRef}
       role="dialog"
       aria-modal="true"
       aria-label={`${cfg.gameTitle} 3D Mystery Viewport`}
-      className="fixed inset-0 z-50 bg-[#0A0A0D] text-[#FAF9F7] overflow-hidden select-none"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#070709] text-[#FAF9F7] overflow-hidden select-none"
     >
+      <div className={innerFrameClass}>
       {/* Isolated WebGL Mount Container */}
       <div ref={mountRef} className="w-full h-full cursor-crosshair" />
 
+      {/* Subtle cinematic optical edge vignette (non-blocking, preserves bright sharp center) */}
+      <div className="zenze-vignette pointer-events-none absolute inset-0 z-[5]" />
+
       {/* Trap Damage Flash */}
       {trapFlash && (
-        <div className="pointer-events-none fixed inset-0 z-10 bg-red-600/35 border-4 border-red-500" />
+        <div className="pointer-events-none absolute inset-0 z-10 bg-red-600/35 border-4 border-red-500" />
       )}
 
-      {/* Loading Screen */}
-      {loading3D && (
-        <div className="fixed inset-0 z-40 bg-[#0A0A0D] flex flex-col items-center justify-center gap-4 p-6 text-center">
-          <Loader2 className="w-8 h-8 text-[#D8BA73] animate-spin" />
-          <div className="space-y-1.5">
-            <div className="text-[11px] uppercase tracking-[0.2em] text-[#D8BA73] font-semibold">
-              Entering 3D Mystery Environment
+      {/* Compact Real-Progress Loading Overlay (auto-dismisses immediately when ready) */}
+      {loading3D && !webglError && (
+        <div className="absolute inset-0 z-40 bg-[#0A0A0D]/95 flex flex-col items-center justify-center p-5 text-center">
+          <div className="w-full max-w-xs border border-[#C6A769]/40 bg-[#121216]/95 px-5 py-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+              <span className="text-white/85 flex items-center gap-2 font-semibold uppercase tracking-[0.14em]">
+                <Loader2 className="w-3.5 h-3.5 text-[#D8BA73] animate-spin shrink-0" />
+                <span>LEVEL {slot.slotIndex}</span>
+              </span>
+              <span className="text-[#D8BA73] font-bold">{loadProgress}%</span>
             </div>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold">{sceneCfg.worldTitle}</h2>
-            <p className="text-xs text-white/70 max-w-md mx-auto">
-              Loading rooms, lock mechanisms, physical evidence objects, and investigation journal...
-            </p>
+            <div className="w-full h-1.5 bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#D8BA73] transition-[width] duration-200 ease-out"
+                style={{ width: `${Math.max(4, Math.min(100, loadProgress))}%` }}
+              />
+            </div>
           </div>
         </div>
       )}
 
       {/* WebGL Error Overlay */}
       {webglError && (
-        <div className="fixed inset-0 z-40 bg-[#0A0A0D]/95 flex items-center justify-center p-6">
+        <div className="absolute inset-0 z-40 bg-[#0A0A0D]/95 flex items-center justify-center p-6">
           <div className="max-w-md border border-[#8C1D2F] bg-[#161419] p-6 space-y-4">
             <div className="flex items-center gap-2 text-[#E06D7E] font-semibold">
               <ShieldAlert className="w-5 h-5" />
@@ -2439,7 +2758,7 @@ export function Mystery3DViewport({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleExitViewport}
                 className="px-4 py-2 border border-white/25 text-xs font-semibold cursor-pointer"
               >
                 Exit
@@ -2449,27 +2768,40 @@ export function Mystery3DViewport({
         </div>
       )}
 
-      {/* TOP HUD BAR: Compact Location Header (Left) + Action Bar with Bag, Keys, Hints, Sound, Pause, Exit (Right) */}
-      <div className="pointer-events-none fixed top-0 inset-x-0 z-20 p-2 sm:p-4 flex flex-wrap items-start justify-between gap-1.5 sm:gap-2">
-        <div className="pointer-events-auto bg-[#101014]/94 border border-white/15 px-2.5 sm:px-3 py-1.5 sm:py-2 flex flex-col gap-0.5 max-w-full sm:max-w-xs">
+      {/* TOP HUD BAR: Compact Landscape-Ready Header (Left) + Action Bar (Right) */}
+      <div
+        className="pointer-events-none absolute top-0 inset-x-0 z-20 flex flex-wrap items-start justify-between gap-1.5"
+        style={
+          layoutMode === 'native'
+            ? {
+                paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
+                paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+                paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+              }
+            : { paddingTop: '0.5rem', paddingLeft: '0.5rem', paddingRight: '0.5rem' }
+        }
+      >
+        <div className="pointer-events-auto bg-[#101014]/94 border border-white/15 px-2.5 py-1 flex flex-col gap-0.5 max-w-[min(48%,280px)]">
           <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular uppercase tracking-[0.14em] text-[#D8BA73] truncate">
             <span className="truncate">{cfg.gameTitle}</span>
             <span>·</span>
             <span>Lvl {cfg.levelNumber}/50</span>
           </div>
-          <div className="flex items-center gap-2.5 text-[10px] text-white/75 font-mono-tabular">
+          <div className="flex items-center gap-2 text-[10px] text-white/75 font-mono-tabular whitespace-nowrap">
             <span>Slot {slot.slotIndex}/5</span>
             <span>Clues {inspectedDocsList.length}/{sceneCfg.documents.length}</span>
             <span>Case {sessionProgress.completedCount}/{sessionProgress.totalRequired}</span>
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center justify-end gap-1 sm:gap-1.5">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
           <button
             type="button"
             onClick={() => requestPointerLockRef.current()}
             title="Lock Mouse Aim [M]"
-            className={`hidden lg:flex px-2.5 py-2 border text-[11px] font-semibold items-center gap-1.5 cursor-pointer ${
+            className={`${
+              showTouchControls ? 'hidden' : 'hidden lg:flex'
+            } px-2.5 py-2 border text-[11px] font-semibold items-center gap-1.5 cursor-pointer ${
               pointerLocked
                 ? 'bg-[#D8BA73] text-black border-[#D8BA73]'
                 : 'bg-[#101014]/94 border-white/20 text-white hover:border-[#D8BA73]'
@@ -2483,7 +2815,7 @@ export function Mystery3DViewport({
             <button
               type="button"
               onClick={() => void toggleFlashlightAction()}
-              className={`px-2 sm:px-3 py-1.5 sm:py-2 border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+              className={`px-2 py-1.5 border text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
                 cfg.flashlightOn
                   ? 'bg-[#D8BA73] text-black border-[#D8BA73]'
                   : 'bg-[#101014]/94 border-white/20 text-white hover:border-[#D8BA73]'
@@ -2501,11 +2833,14 @@ export function Mystery3DViewport({
               setShowInventoryBag((p) => !p);
             }}
             aria-label="Open Inventory Bag and Journal"
-            className="px-2 sm:px-3 py-1.5 sm:py-2 bg-[#101014]/94 border border-[#D8BA73]/60 hover:bg-[#D8BA73] hover:text-black text-[11px] font-semibold flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+            className="px-2 py-1.5 bg-[#101014]/94 border border-[#D8BA73]/60 hover:bg-[#D8BA73] hover:text-black text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <Briefcase className="w-3.5 h-3.5 text-[#D8BA73]" />
+            <Briefcase
+              key={`bag_${bagBounceKey}`}
+              className={`w-3.5 h-3.5 text-[#D8BA73] ${bagBounceKey > 0 ? 'zenze-bag-bounce' : ''}`}
+            />
             <span>Bag</span>
-            <span className="px-1 sm:px-1.5 py-0.5 bg-[#8C1D2F] text-white text-[10px] font-mono-tabular">
+            <span className="px-1 py-0.5 bg-[#8C1D2F] text-white text-[10px] font-mono-tabular">
               {heldItemsList.length}
             </span>
           </button>
@@ -2517,11 +2852,14 @@ export function Mystery3DViewport({
               setShowInventoryBag(true);
             }}
             aria-label={`Keys collected: ${heldKeysList.length}`}
-            className="px-2 sm:px-3 py-1.5 sm:py-2 bg-[#101014]/94 border border-[#F2D27C]/70 hover:bg-[#F2D27C] hover:text-black text-[11px] font-semibold flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+            className="px-2 py-1.5 bg-[#101014]/94 border border-[#F2D27C]/70 hover:bg-[#F2D27C] hover:text-black text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#F2D27C]" />
+            <KeyRound
+              key={`keys_${keysBounceKey}`}
+              className={`w-3.5 h-3.5 text-[#F2D27C] ${keysBounceKey > 0 ? 'zenze-bag-bounce' : ''}`}
+            />
             <span>Keys</span>
-            <span className="px-1 sm:px-1.5 py-0.5 bg-[#F2D27C]/25 text-[#FDE68A] text-[10px] font-mono-tabular">
+            <span className="px-1 py-0.5 bg-[#F2D27C]/25 text-[#FDE68A] text-[10px] font-mono-tabular">
               {heldKeysList.length}
             </span>
           </button>
@@ -2529,7 +2867,7 @@ export function Mystery3DViewport({
           <button
             type="button"
             onClick={() => setShowHints(true)}
-            className="px-2 sm:px-3 py-1.5 sm:py-2 bg-[#101014]/94 border border-white/20 hover:border-[#D8BA73] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-2 py-1.5 bg-[#101014]/94 border border-white/20 hover:border-[#D8BA73] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
           >
             <Lightbulb className="w-3.5 h-3.5 text-[#FCD34D]" />
             <span className="hidden sm:inline">Hints ({3 - hintsRevealed.length}/3)</span>
@@ -2537,9 +2875,24 @@ export function Mystery3DViewport({
 
           <button
             type="button"
+            onClick={() => void toggleOrientation()}
+            aria-label={`Rotate game to ${effectiveOrientation === 'landscape' ? 'portrait' : 'landscape'}`}
+            title={`Switch to ${effectiveOrientation === 'landscape' ? 'Portrait' : 'Landscape'}`}
+            className={`px-2 py-1.5 border text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.06em] flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              layoutMode !== 'native'
+                ? 'bg-[#D8BA73] text-[#0B0B0D] border-[#D8BA73]'
+                : 'bg-[#101014]/94 border-[#D8BA73]/80 text-[#F2D27C] hover:bg-[#D8BA73] hover:text-[#0B0B0D]'
+            }`}
+          >
+            <RotateCw className="w-3.5 h-3.5 shrink-0" />
+            <span>ROTATE GAME</span>
+          </button>
+
+          <button
+            type="button"
             onClick={toggleMute}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            className="p-1.5 sm:p-2 bg-[#101014]/94 border border-white/20 hover:border-white cursor-pointer"
+            className="p-1.5 bg-[#101014]/94 border border-white/20 hover:border-white cursor-pointer"
           >
             {muted ? <VolumeX className="w-4 h-4 text-white/60" /> : <Volume2 className="w-4 h-4 text-[#D8BA73]" />}
           </button>
@@ -2548,70 +2901,80 @@ export function Mystery3DViewport({
             type="button"
             onClick={() => setPaused(true)}
             aria-label="Pause and settings"
-            className="p-1.5 sm:p-2 bg-[#101014]/94 border border-white/20 hover:border-white cursor-pointer"
+            className="p-1.5 bg-[#101014]/94 border border-white/20 hover:border-white cursor-pointer"
           >
             <Pause className="w-4 h-4" />
           </button>
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestExitLevel}
             aria-label="Exit 3D adventure"
-            className="p-1.5 sm:p-2 bg-[#8C1D2F]/95 border border-[#E06D7E]/40 hover:bg-[#8C1D2F] cursor-pointer"
+            className="p-1.5 bg-[#8C1D2F]/95 border border-[#E06D7E]/40 hover:bg-[#8C1D2F] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* PERMANENT COLLAPSIBLE LEFT-SIDE STEP-BY-STEP MISSION GUIDE */}
-      {!stateRef.current.modalOpen && (
-        <div className="pointer-events-none fixed left-2 sm:left-4 top-[104px] sm:top-[82px] z-20 flex flex-col items-start max-h-[calc(100vh-195px)] sm:max-h-[calc(100vh-170px)]">
-          {!missionGuideOpen ? (
-            <button
-              type="button"
-              onClick={() => setMissionGuideOpen(true)}
-              aria-label="Expand Mission Guide"
-              className="pointer-events-auto px-3 py-2 bg-[#101014]/94 border border-[#F2D27C]/70 hover:bg-[#1E1C24] text-[11px] font-semibold text-[#FDE68A] flex items-center gap-2 shadow-xl cursor-pointer"
+      {/* FLOATING LEFT-SIDE MISSION JOURNAL ICON & NON-BLOCKING SLIDE-OUT PANEL */}
+      {!isModalOpen && (
+        <div className="pointer-events-none absolute left-2 sm:left-4 top-[92px] sm:top-[78px] z-20 flex flex-col items-start gap-2.5 max-h-[calc(100%-108px)]">
+          <MissionJournalIcon
+            open={missionGuideOpen}
+            completedCount={completedStepsCount}
+            totalCount={missionSteps.length}
+            pulseKey={missionPulseKey}
+            onClick={() => setMissionGuideOpen((prev) => !prev)}
+          />
+
+          {missionGuideOpen && (
+            <aside
+              id="zenze-mission-panel"
+              aria-label="Mission Journal"
+              className="zenze-mission-drawer-in pointer-events-auto w-[min(284px,calc(100%-16px))] sm:w-[300px] bg-[#0F0E13]/96 border border-[#D8BA73]/55 shadow-[0_18px_40px_rgba(0,0,0,0.65)] flex flex-col max-h-[calc(100%-64px)]"
             >
-              <ListChecks className="w-4 h-4 text-[#F2D27C]" />
-              <span>Mission ({completedStepsCount}/{missionSteps.length})</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <div className="pointer-events-auto w-[268px] sm:w-[290px] bg-[#101014]/95 border border-[#D8BA73]/60 shadow-2xl flex flex-col max-h-[calc(100vh-185px)]">
-              <div className="px-3 py-2.5 border-b border-white/15 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-mono-tabular uppercase tracking-[0.16em] text-[#D8BA73] truncate">
-                    Mission: {cfg.gameTitle.replace(/^\d+\.\s*/, '')}
+              <div className="px-3 py-2.5 border-b border-white/12 flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-[0.16em] text-[#F2D27C] font-bold truncate">
+                    MISSION: {missionLocationName}
                   </div>
-                  <div className="text-[11px] text-white/80 font-mono-tabular">
-                    {completedStepsCount}/{missionSteps.length} Steps Completed
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono-tabular text-white/75">
+                    <span>
+                      {completedStepsCount}/{missionSteps.length} Steps Completed
+                    </span>
+                    <span className={completedStepsCount === missionSteps.length && missionSteps.length > 0 ? 'text-emerald-300 font-semibold' : 'text-[#FDE68A]'}>
+                      {missionSteps.length > 0
+                        ? `${Math.round((completedStepsCount / missionSteps.length) * 100)}%`
+                        : '0%'}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1 w-full bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full transition-transform duration-500 ease-out origin-left ${
+                        completedStepsCount === missionSteps.length && missionSteps.length > 0
+                          ? 'bg-emerald-400'
+                          : 'bg-[#F2D27C]'
+                      }`}
+                      style={{
+                        transform: `scaleX(${
+                          missionSteps.length > 0
+                            ? Math.min(1, Math.max(0, completedStepsCount / missionSteps.length))
+                            : 0
+                        })`,
+                      }}
+                    />
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMissionGuideOpen(false)}
-                  aria-label="Collapse Mission Guide"
-                  className="p-1.5 border border-white/20 hover:border-[#D8BA73] text-white/80 hover:text-white cursor-pointer shrink-0"
+                  aria-label="Close Mission Panel"
+                  className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center border border-white/15 hover:border-[#F2D27C] text-white/75 hover:text-white cursor-pointer shrink-0 transition-colors"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-
-              {activeMissionStep && (
-                <div className="px-3 py-2.5 bg-[#231F16] border-b border-[#F2D27C]/40">
-                  <div className="text-[9px] font-mono-tabular uppercase tracking-[0.16em] text-[#FDE047] font-bold">
-                    Current Objective
-                  </div>
-                  <div className="text-xs font-bold text-white mt-0.5 leading-snug">
-                    {activeMissionStep.title}
-                  </div>
-                  <div className="text-[11px] text-white/85 mt-0.5 leading-snug">
-                    {activeMissionStep.detail}
-                  </div>
-                </div>
-              )}
 
               <div className="overflow-y-auto px-2.5 py-2 space-y-1.5">
                 {missionSteps.map((step, idx) => {
@@ -2619,49 +2982,52 @@ export function Mystery3DViewport({
                   return (
                     <div
                       key={step.id}
-                      className={`px-2.5 py-2 border text-left transition-colors ${
+                      aria-current={isActive ? 'step' : undefined}
+                      className={`px-2.5 py-2 border text-left transition-colors duration-200 ${
                         step.done
-                          ? 'border-emerald-500/40 bg-emerald-950/35'
+                          ? 'border-emerald-500/35 bg-emerald-950/35'
                           : isActive
-                            ? 'border-[#F2D27C] bg-[#2B2518]'
-                            : 'border-white/10 bg-[#141419]/80'
+                            ? 'border-[#F2D27C]/85 bg-[#241E13]/95'
+                            : 'border-white/8 bg-[#141319]/70'
                       }`}
                     >
                       <div className="flex items-start gap-2">
                         {step.done ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                          <CheckCircle2
+                            aria-label="Completed"
+                            className="zenze-tick-pop w-4 h-4 text-emerald-400 shrink-0 mt-0.5"
+                          />
+                        ) : isActive ? (
+                          <span
+                            aria-label="Current mission"
+                            className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center"
+                          >
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#F2D27C] ring-2 ring-[#F2D27C]/35" />
+                          </span>
                         ) : (
                           <span
-                            className={`w-3.5 h-3.5 mt-0.5 shrink-0 flex items-center justify-center text-[9px] font-mono-tabular font-bold border ${
-                              isActive
-                                ? 'border-[#F2D27C] text-[#F2D27C]'
-                                : 'border-white/30 text-white/55'
-                            }`}
+                            aria-label="Upcoming mission"
+                            className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center"
                           >
-                            {idx + 1}
+                            <span className="w-2.5 h-2.5 rounded-full border border-white/35" />
                           </span>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className={`text-[11px] font-semibold leading-tight ${
-                                step.done
-                                  ? 'text-emerald-200 line-through decoration-emerald-400/70'
-                                  : isActive
-                                    ? 'text-[#FDE68A]'
-                                    : 'text-white/80'
-                              }`}
-                            >
-                              {step.title}
-                            </span>
-                            {isActive && (
-                              <span className="text-[9px] font-mono-tabular uppercase px-1 py-0.5 bg-[#F2D27C] text-black font-bold shrink-0">
-                                Active
-                              </span>
-                            )}
+                          <div
+                            className={`text-[11px] leading-snug ${
+                              step.done
+                                ? 'font-medium text-emerald-200/90'
+                                : isActive
+                                  ? 'font-bold text-[#FDE68A]'
+                                  : 'font-normal text-white/55'
+                            }`}
+                          >
+                            <span className="font-mono-tabular">Step {step.stepNumber}</span>
+                            {' – '}
+                            {step.title}
                           </div>
-                          {!step.done && (
-                            <p className="text-[10px] text-white/65 leading-snug mt-0.5">
+                          {isActive && !step.done && (
+                            <p className="text-[10px] text-white/80 leading-snug mt-1">
                               {step.detail}
                             </p>
                           )}
@@ -2671,14 +3037,19 @@ export function Mystery3DViewport({
                   );
                 })}
               </div>
-            </div>
+
+              <div className="px-3 py-1.5 border-t border-white/10 text-[9px] font-mono-tabular text-white/50 flex items-center justify-between">
+                <span>Press J or tap icon to hide</span>
+                <span>Game stays live</span>
+              </div>
+            </aside>
           )}
         </div>
       )}
 
       {/* Center Crosshair + Clear 3-Line Object Detection Card */}
-      {!stateRef.current.modalOpen && (
-        <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+      {!isModalOpen && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
           <div className="relative flex flex-col items-center">
             <div
               className={`rounded-full border-2 transition-all duration-150 ${
@@ -2780,10 +3151,10 @@ export function Mystery3DViewport({
       )}
 
       {/* FREE FIRE-STYLE PROXIMITY LOOT PICKUP CARDS (Desktop: Lower-Right Flank | Mobile: Above Touch Controls) */}
-      {!stateRef.current.modalOpen && nearbyLoot.length > 0 && (
+      {!isModalOpen && nearbyLoot.length > 0 && (
         <div
           aria-label="Nearby Collectible Loot"
-          className="pointer-events-none fixed z-30 bottom-[132px] inset-x-2.5 sm:inset-x-auto sm:right-4 sm:bottom-20 flex flex-row sm:flex-col gap-2 overflow-x-auto sm:overflow-visible max-w-full sm:w-[304px] pb-1 sm:pb-0"
+          className="pointer-events-none absolute z-30 bottom-[132px] inset-x-2.5 sm:inset-x-auto sm:right-4 sm:bottom-20 flex flex-row sm:flex-col gap-2 overflow-x-auto sm:overflow-visible max-w-full sm:w-[304px] pb-1 sm:pb-0"
         >
           {nearbyLoot.map((entry, idx) => {
             const isNearest = idx === 0;
@@ -2865,7 +3236,7 @@ export function Mystery3DViewport({
       {pickupBanner && (
         <div
           key={pickupBanner.ts}
-          className="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-40 px-4 py-3 bg-[#121614]/97 border border-emerald-400 shadow-2xl flex items-center gap-3 transition-all duration-200"
+          className="pointer-events-none absolute bottom-24 left-1/2 -translate-x-1/2 z-40 px-4 py-3 bg-[#121614]/97 border border-emerald-400 shadow-2xl flex items-center gap-3 transition-all duration-200"
         >
           {pickupBanner.kind === 'key' ? (
             <KeyRound className="w-5 h-5 text-[#FDE047] shrink-0" />
@@ -2886,26 +3257,66 @@ export function Mystery3DViewport({
         </div>
       )}
 
-      {/* Status Toast */}
-      {toastMsg && (
-        <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-40 max-w-md px-4 py-2.5 bg-[#121217]/96 border border-white/25 text-xs font-medium text-center shadow-xl">
-          <span
-            className={
-              toastMsg.type === 'ok'
-                ? 'text-[#6EE7B7]'
-                : toastMsg.type === 'err'
-                  ? 'text-[#FCA5A5]'
-                  : 'text-[#FDE68A]'
-            }
-          >
-            {toastMsg.text}
-          </span>
+      {/* Mission Step Notification + Status Toast (stacked cleanly to prevent overlap) */}
+      {(missionNotice || toastMsg) && (
+        <div className="pointer-events-none absolute top-[68px] sm:top-16 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 max-w-[min(420px,calc(100%-24px))] w-full px-2">
+          {missionNotice && (
+            <div
+              key={missionNotice.ts}
+              role="status"
+              aria-live="polite"
+              className={`zenze-mission-toast-in px-3.5 py-2.5 bg-[#111216]/97 border shadow-2xl flex items-start gap-2.5 ${
+                missionNotice.kind === 'completed'
+                  ? 'border-emerald-400/80 zenze-mission-sweep'
+                  : 'border-[#F2D27C]/80'
+              }`}
+            >
+              {missionNotice.kind === 'completed' ? (
+                <CheckCircle2 className="zenze-tick-pop w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F2D27C] ring-2 ring-[#F2D27C]/35 shrink-0 mt-1" />
+              )}
+              <div className="min-w-0">
+                <div
+                  className={`text-[10px] font-mono-tabular uppercase tracking-[0.15em] font-bold ${
+                    missionNotice.kind === 'completed' ? 'text-emerald-300' : 'text-[#F2D27C]'
+                  }`}
+                >
+                  {missionNotice.heading}
+                </div>
+                <div className="text-xs font-semibold text-white leading-snug">
+                  {missionNotice.detail}
+                </div>
+                {missionNotice.nextDetail && (
+                  <div className="text-[10px] text-white/70 leading-snug mt-0.5">
+                    {missionNotice.nextDetail}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {toastMsg && (
+            <div className="max-w-md px-4 py-2 bg-[#121217]/96 border border-white/25 text-xs font-medium text-center shadow-xl">
+              <span
+                className={
+                  toastMsg.type === 'ok'
+                    ? 'text-[#6EE7B7]'
+                    : toastMsg.type === 'err'
+                      ? 'text-[#FCA5A5]'
+                      : 'text-[#FDE68A]'
+                }
+              >
+                {toastMsg.text}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
       {/* ==================== REALISTIC DOOR INTERACTION MENU ==================== */}
       {activeDoorSpec && (
-        <div className="fixed inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#16151A] border border-[#D8BA73] p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 text-[#D8BA73]">
@@ -2953,6 +3364,7 @@ export function Mystery3DViewport({
                     const res = await sendAction('open_door', { doorId: activeDoorSpec.id });
                     if (res?.ok) {
                       mystery3dAudio.playDoorCreak();
+                      vfxApiRef.current.doorSwing(activeDoorSpec.x, activeDoorSpec.z);
                       setActiveDoorMenuId(null);
                     } else {
                       mystery3dAudio.playLockedBeep();
@@ -2970,6 +3382,7 @@ export function Mystery3DViewport({
                     const res = await sendAction('close_door', { doorId: activeDoorSpec.id });
                     if (res?.ok) {
                       mystery3dAudio.playDoorCreak();
+                      vfxApiRef.current.doorSwing(activeDoorSpec.x, activeDoorSpec.z);
                       setActiveDoorMenuId(null);
                     }
                   }}
@@ -3019,7 +3432,13 @@ export function Mystery3DViewport({
                                 itemId: k.id,
                               });
                               if (res?.ok) {
-                                mystery3dAudio.playSwitchClick();
+                                mystery3dAudio.playDoorUnlock();
+                                vfxApiRef.current.doorUnlock(
+                                  activeDoorSpec.x,
+                                  0,
+                                  activeDoorSpec.z,
+                                  activeDoorSpec.rotY
+                                );
                                 setDoorInspectNote(res.feedback);
                               }
                             }}
@@ -3060,7 +3479,7 @@ export function Mystery3DViewport({
 
       {/* ==================== WORLD OBJECT QUICK ACTION MENU ==================== */}
       {activeItemSpec && (
-        <div className="fixed inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#16151A] border border-[#D8BA73] p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 text-[#D8BA73]">
@@ -3112,7 +3531,7 @@ export function Mystery3DViewport({
 
       {/* ==================== LOCKED CONTAINER ACTION MENU ==================== */}
       {activeContainerSpec && (
-        <div className="fixed inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#16151A] border border-[#D8BA73] p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 text-[#D8BA73]">
@@ -3172,8 +3591,8 @@ export function Mystery3DViewport({
 
       {/* ==================== TABBED INVENTORY BAG & NOTES JOURNAL ==================== */}
       {showInventoryBag && (
-        <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-5">
-          <div className="w-full max-w-4xl max-h-[88dvh] bg-[#141318] border border-[#D8BA73] flex flex-col overflow-hidden shadow-2xl">
+        <div className="absolute inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-5">
+          <div className="w-full max-w-4xl max-h-[88%] bg-[#141318] border border-[#D8BA73] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 sm:px-5 py-3 border-b border-white/15 flex items-center justify-between gap-3 bg-[#101014]">
               <div className="flex items-center gap-2.5">
                 <Briefcase className="w-4 h-4 text-[#D8BA73]" />
@@ -3627,7 +4046,7 @@ export function Mystery3DViewport({
 
       {/* LIVE 3D OBJECT INSPECTOR HUD */}
       {inspectingItem && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-6">
+        <div className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between p-4 sm:p-6">
           <div className="pointer-events-auto self-center mt-14 px-4 py-2 bg-[#101014]/94 border border-[#D8BA73] text-center">
             <div className="text-[10px] uppercase tracking-[0.18em] text-[#D8BA73] font-semibold">
               3D Evidence Inspection · Drag Anywhere to Rotate
@@ -3673,13 +4092,13 @@ export function Mystery3DViewport({
       )}
 
       {/* Mobile Dual Touch Controls & Collapsible Desktop Controls Dock */}
-      {!stateRef.current.modalOpen && (
+      {!stateRef.current.modalOpen && !loading3D && (
         <>
-          {/* Mobile / Tablet Touch Controls */}
-          <div className="lg:hidden fixed inset-0 z-10 pointer-events-none">
+          {/* Mobile / Tablet Touch Controls (optimized for two-thumb landscape play & rotated frames) */}
+          <div className={`${showTouchControls ? '' : 'lg:hidden'} absolute inset-0 z-10 pointer-events-none`}>
             <div
               aria-label="Touch camera look area"
-              className="pointer-events-auto absolute top-24 right-0 bottom-0 w-1/2 touch-none"
+              className="pointer-events-auto absolute top-14 right-0 bottom-0 w-1/2 touch-none"
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
                 lookTouchRef.current = { id: e.pointerId, lastX: e.clientX, lastY: e.clientY };
@@ -3687,10 +4106,13 @@ export function Mystery3DViewport({
               onPointerMove={(e) => {
                 const lk = lookTouchRef.current;
                 if (!lk || lk.id !== e.pointerId) return;
-                const dx = e.clientX - lk.lastX;
-                const dy = e.clientY - lk.lastY;
+                const sdx = e.clientX - lk.lastX;
+                const sdy = e.clientY - lk.lastY;
                 lk.lastX = e.clientX;
                 lk.lastY = e.clientY;
+                const isCssRotated = layoutModeRef.current === 'css-landscape';
+                const dx = isCssRotated ? sdy : sdx;
+                const dy = isCssRotated ? -sdx : sdy;
                 targetYawRef.current -= dx * 0.0062;
                 targetPitchRef.current = THREE.MathUtils.clamp(
                   targetPitchRef.current - dy * 0.0052,
@@ -3701,12 +4123,27 @@ export function Mystery3DViewport({
               onPointerUp={() => {
                 lookTouchRef.current = null;
               }}
+              onPointerCancel={() => {
+                lookTouchRef.current = null;
+              }}
             />
 
-            <div className="absolute inset-x-0 bottom-0 p-4 flex items-end justify-between">
+            <div
+              className="absolute inset-x-0 bottom-0 flex items-end justify-between"
+              style={
+                layoutMode === 'native'
+                  ? {
+                      paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+                      paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+                      paddingRight: 'max(1rem, env(safe-area-inset-right))',
+                    }
+                  : { paddingBottom: '0.75rem', paddingLeft: '1rem', paddingRight: '1rem' }
+              }
+            >
+              {/* Left Thumb Movement Joystick */}
               <div
                 aria-label="Virtual movement thumbstick"
-                className="pointer-events-auto relative w-28 h-28 rounded-full bg-[#101014]/75 border-2 border-white/25 flex items-center justify-center touch-none"
+                className="pointer-events-auto relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#101014]/70 border-2 border-white/25 flex items-center justify-center touch-none"
                 onPointerDown={(e) => {
                   e.currentTarget.setPointerCapture(e.pointerId);
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -3719,9 +4156,12 @@ export function Mystery3DViewport({
                 onPointerMove={(e) => {
                   const st = joystickStartRef.current;
                   if (!st || st.id !== e.pointerId) return;
-                  const maxR = 40;
-                  const dx = e.clientX - st.cx;
-                  const dy = e.clientY - st.cy;
+                  const maxR = 36;
+                  const sdx = e.clientX - st.cx;
+                  const sdy = e.clientY - st.cy;
+                  const isCssRotated = layoutModeRef.current === 'css-landscape';
+                  const dx = isCssRotated ? sdy : sdx;
+                  const dy = isCssRotated ? -sdx : sdy;
                   const dist = Math.hypot(dx, dy);
                   const clampedX = dist > maxR ? (dx / dist) * maxR : dx;
                   const clampedY = dist > maxR ? (dy / dist) * maxR : dy;
@@ -3742,46 +4182,63 @@ export function Mystery3DViewport({
                 }}
               >
                 <div
-                  className="w-11 h-11 rounded-full bg-[#D8BA73] border-2 border-white shadow"
+                  className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#D8BA73] border-2 border-white shadow"
                   style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
                 />
               </div>
 
+              {/* Right Thumb Action Cluster */}
               <div className="flex flex-col items-end gap-2">
-                {cfg.flashlightPowered && heldSet.has('tool_flashlight_powered') && (
+                <div className="flex items-center gap-2">
+                  {cfg.flashlightPowered && heldSet.has('tool_flashlight_powered') && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleFlashlightAction()}
+                      aria-label="Toggle flashlight"
+                      className={`pointer-events-auto h-10 px-3 text-[10px] font-bold uppercase border flex items-center gap-1.5 cursor-pointer ${
+                        cfg.flashlightOn
+                          ? 'bg-[#D8BA73] text-black border-[#D8BA73]'
+                          : 'bg-[#101014]/85 text-white border-white/25'
+                      }`}
+                    >
+                      <Flashlight className="w-3.5 h-3.5" />
+                      <span>{cfg.flashlightOn ? 'ON' : 'OFF'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => void toggleFlashlightAction()}
-                    className={`pointer-events-auto px-3 py-2 text-[11px] font-bold uppercase border flex items-center gap-1.5 cursor-pointer ${
-                      cfg.flashlightOn
-                        ? 'bg-[#D8BA73] text-black border-[#D8BA73]'
-                        : 'bg-[#101014]/85 text-white border-white/25'
-                    }`}
+                    onClick={() => {
+                      setBagTab('objects');
+                      setShowInventoryBag(true);
+                    }}
+                    aria-label="Quick open bag"
+                    className="pointer-events-auto h-10 px-3 bg-[#101014]/85 border border-[#D8BA73]/55 text-[10px] font-bold uppercase text-white flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Flashlight className="w-3.5 h-3.5" />
-                    <span>{cfg.flashlightOn ? 'Light ON' : 'Light OFF'}</span>
+                    <Briefcase className="w-3.5 h-3.5 text-[#D8BA73]" />
+                    <span>Bag</span>
                   </button>
-                )}
+                </div>
 
                 <button
                   type="button"
                   disabled={!hoveredTarget || busyAction}
                   onClick={() => interactTriggerRef.current()}
-                  className={`pointer-events-auto min-w-[116px] h-14 px-4 font-semibold text-xs uppercase tracking-wider border flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`pointer-events-auto min-w-[118px] h-12 sm:h-14 px-4 font-semibold text-xs uppercase tracking-wider border flex items-center justify-center gap-1.5 cursor-pointer ${
                     hoveredTarget
                       ? 'bg-[#8C1D2F] border-[#D8BA73] text-white shadow-lg'
-                      : 'bg-[#101014]/75 border-white/20 text-white/50'
+                      : 'bg-[#101014]/75 border-white/20 text-white/60'
                   }`}
                 >
                   <Hand className="w-4 h-4" />
-                  <span>{hoveredTarget ? 'Interact' : 'Drag Right Side'}</span>
+                  <span>{hoveredTarget ? 'Interact' : 'Look'}</span>
                 </button>
               </div>
             </div>
           </div>
 
           {/* Desktop Collapsible Controls Dock */}
-          <div className="hidden lg:flex fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex-col items-center">
+          <div className={`${showTouchControls ? 'hidden' : 'hidden lg:flex'} absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex-col items-center`}>
             {showControlsDock ? (
               <div className="flex items-center gap-4 px-4 py-1.5 bg-[#101014]/94 border border-white/15 text-[11px] text-white/80">
                 <span><strong className="text-[#D8BA73]">WASD</strong> Move</span>
@@ -3817,8 +4274,8 @@ export function Mystery3DViewport({
 
       {/* ==================== ZOOMABLE DOCUMENT / BLUEPRINT / PHOTO INSPECTOR MODAL ==================== */}
       {activeDoc && (
-        <div className="fixed inset-0 z-40 bg-black/88 flex items-center justify-center p-3 sm:p-5">
-          <div className="w-full max-w-2xl bg-[#16151A] border border-[#F2D27C] p-5 sm:p-6 space-y-4 max-h-[92vh] flex flex-col">
+        <div className="absolute inset-0 z-40 bg-black/88 flex items-center justify-center p-3 sm:p-5">
+          <div className="w-full max-w-2xl bg-[#16151A] border border-[#F2D27C] p-5 sm:p-6 space-y-4 max-h-[92%] flex flex-col">
             <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3 shrink-0">
               <div className="flex items-center gap-2 text-[#F2D27C]">
                 <FileText className="w-4 h-4" />
@@ -3928,7 +4385,7 @@ export function Mystery3DViewport({
 
       {/* ==================== 3D NPC INTERROGATION MODAL ==================== */}
       {activeNpc && (
-        <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/82 flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-[#16151A] border border-[#D8BA73] p-6 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 text-[#D8BA73]">
@@ -3971,164 +4428,256 @@ export function Mystery3DViewport({
       )}
 
       {/* ==================== TACTILE 3D MECHANISM CONSOLE MODAL ==================== */}
-      {showMechanismModal && (
-        <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={handleSubmitMechanism}
-            className="w-full max-w-lg bg-[#16151A] border border-[#D8BA73] p-6 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
-              <div className="flex items-center gap-2 text-[#D8BA73]">
-                <Lock className="w-4 h-4" />
-                <span className="text-[11px] uppercase tracking-[0.16em] font-semibold">
-                  {sceneCfg.mechanism.label}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMechanismModal(false)}
-                className="p-1 border border-white/20 hover:border-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-white/85 leading-relaxed">{sceneCfg.mechanism.prompt}</p>
-
-            {sceneCfg.mechanism.inputMode === 'suspect_verdict' && sceneCfg.mechanism.options ? (
-              <div className="space-y-2">
-                <div className="text-[10px] uppercase tracking-wider text-white/60">
-                  Indict the Suspect Based on Physical Receipts & Testimony
-                </div>
-                {sceneCfg.mechanism.options.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      mystery3dAudio.playDialClick();
-                      setSelectedOptionId(opt.id);
-                    }}
-                    className={`w-full text-left px-3.5 py-2.5 border text-xs transition-colors cursor-pointer ${
-                      selectedOptionId === opt.id
-                        ? 'border-[#D8BA73] bg-[#D8BA73]/18 text-white font-semibold'
-                        : 'border-white/20 bg-[#101014] text-white/80 hover:border-white/50'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            ) : sceneCfg.mechanism.inputMode === 'switch_pattern' ? (
-              <div className="p-3.5 bg-[#101014] border border-white/15 space-y-2.5 text-xs text-white/85">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#D8BA73]">Conduit Relay Calibration</span>
-                  <span className="font-mono-tabular text-[11px] text-white/70">
-                    {(cfg.toggledSwitchIds || []).filter((id) => id.startsWith('sw_node_')).length} engaged
+      {showMechanismModal && (() => {
+        const isWrong = mechanismFeedback?.status === 'wrong';
+        const isCorrect = mechanismFeedback?.status === 'correct';
+        return (
+          <div className="absolute inset-0 z-40 bg-black/82 flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSubmitMechanism}
+              className={`w-full max-w-lg bg-[#16151A] border-2 p-6 space-y-4 transition-colors duration-200 ${
+                isCorrect
+                  ? 'border-emerald-400 shadow-[0_0_28px_rgba(16,185,129,0.28)]'
+                  : isWrong
+                    ? 'border-red-500/85 shadow-[0_0_24px_rgba(239,68,68,0.24)]'
+                    : 'border-[#D8BA73]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
+                <div
+                  className={`flex items-center gap-2 transition-colors ${
+                    isCorrect ? 'text-emerald-400' : isWrong ? 'text-red-400' : 'text-[#D8BA73]'
+                  }`}
+                >
+                  {isCorrect ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                  <span className="text-[11px] uppercase tracking-[0.16em] font-semibold">
+                    {sceneCfg.mechanism.label}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {sceneCfg.switches
-                    .filter((sw) => sw.id.startsWith('sw_node_'))
-                    .map((sw) => {
-                      const engaged = (cfg.toggledSwitchIds || []).includes(sw.id);
-                      return (
-                        <div
-                          key={sw.id}
-                          className={`px-2.5 py-2 border flex items-center justify-between ${
-                            engaged
-                              ? 'border-[#22C55E]/70 bg-[#22C55E]/15 text-[#86EFAC]'
-                              : 'border-white/15 bg-[#18181F] text-white/65'
-                          }`}
-                        >
-                          <span className="font-medium truncate">{sw.label}</span>
-                          <span className="font-mono-tabular text-[10px] font-bold">
-                            {engaged ? 'ON' : 'OFF'}
-                          </span>
-                        </div>
-                      );
-                    })}
-                </div>
-                <p className="text-white/70 text-[11px]">
-                  Flip the exact 3 circuit levers/valves matching the schematics and keep the shorted relay OFF before pressing Unlock Sanctum.
-                </p>
+                <button
+                  type="button"
+                  onClick={closeMechanismModal}
+                  aria-label="Close puzzle lock"
+                  className="p-1 border border-white/20 hover:border-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ) : sceneCfg.mechanism.inputMode === 'code_digits' ? (
-              <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#D8BA73] font-semibold">
-                  Turn Brass Vault Tumblers ({dialCount} Dials) or Type Code
-                </div>
-                <div className="flex items-center justify-center gap-2 sm:gap-3 py-2 bg-[#101014] border border-white/15">
-                  {dialDigits.map((digit, i) => (
-                    <div key={i} className="flex flex-col items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setDialDigit(i, 1)}
-                        className="w-10 h-7 bg-[#1F1D24] hover:bg-[#D8BA73] hover:text-black border border-white/20 text-xs font-bold cursor-pointer"
-                      >
-                        ▲
-                      </button>
-                      <div className="w-10 h-12 bg-[#09090B] border-2 border-[#D8BA73]/70 flex items-center justify-center font-mono-tabular text-xl font-bold text-[#FCD34D]">
-                        {digit}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDialDigit(i, -1)}
-                        className="w-10 h-7 bg-[#1F1D24] hover:bg-[#D8BA73] hover:text-black border border-white/20 text-xs font-bold cursor-pointer"
-                      >
-                        ▼
-                      </button>
-                    </div>
+
+              <p className="text-xs text-white/85 leading-relaxed">{sceneCfg.mechanism.prompt}</p>
+
+              {sceneCfg.mechanism.inputMode === 'suspect_verdict' && sceneCfg.mechanism.options ? (
+                <div className="space-y-2">
+                  <div className="text-[10px] uppercase tracking-wider text-white/60">
+                    Indict the Suspect Based on Physical Receipts & Testimony
+                  </div>
+                  {sceneCfg.mechanism.options.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isCorrect}
+                      onClick={() => {
+                        mystery3dAudio.playDialClick();
+                        setSelectedOptionId(opt.id);
+                        setMechanismFeedback((prev) => (prev?.status === 'wrong' ? null : prev));
+                      }}
+                      className={`w-full text-left px-3.5 py-2.5 border text-xs transition-colors cursor-pointer disabled:opacity-70 ${
+                        selectedOptionId === opt.id
+                          ? 'border-[#D8BA73] bg-[#D8BA73]/18 text-white font-semibold'
+                          : 'border-white/20 bg-[#101014] text-white/80 hover:border-white/50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
                   ))}
                 </div>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={mechanismInput}
-                  onChange={(e) => setMechanismInput(e.target.value.replace(/\D/g, '').slice(0, dialCount))}
-                  placeholder={`Direct digits (${dialCount}) e.g. ${'0'.repeat(dialCount)}`}
-                  className="w-full px-3.5 py-2 bg-[#0D0D10] border border-white/20 text-white font-mono-tabular text-sm tracking-[0.22em] text-center focus:outline-none focus:border-[#D8BA73]"
-                />
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <label className="block text-[11px] uppercase tracking-wider text-[#D8BA73] font-semibold">
-                  Enter Decoded Cryptex Passphrase
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={mechanismInput}
-                  onChange={(e) => setMechanismInput(e.target.value.toUpperCase())}
-                  placeholder="e.g. CIPHER"
-                  className="w-full px-3.5 py-2.5 bg-[#0D0D10] border border-white/25 text-white font-mono-tabular text-base tracking-[0.2em] uppercase focus:outline-none focus:border-[#D8BA73]"
-                />
-              </div>
-            )}
+              ) : sceneCfg.mechanism.inputMode === 'switch_pattern' ? (
+                <div className="p-3.5 bg-[#101014] border border-white/15 space-y-2.5 text-xs text-white/85">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[#D8BA73]">Conduit Relay Calibration</span>
+                    <span className="font-mono-tabular text-[11px] text-white/70">
+                      {(cfg.toggledSwitchIds || []).filter((id) => id.startsWith('sw_node_')).length} engaged
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {sceneCfg.switches
+                      .filter((sw) => sw.id.startsWith('sw_node_'))
+                      .map((sw) => {
+                        const engaged = (cfg.toggledSwitchIds || []).includes(sw.id);
+                        return (
+                          <div
+                            key={sw.id}
+                            className={`px-2.5 py-2 border flex items-center justify-between ${
+                              engaged
+                                ? 'border-[#22C55E]/70 bg-[#22C55E]/15 text-[#86EFAC]'
+                                : 'border-white/15 bg-[#18181F] text-white/65'
+                            }`}
+                          >
+                            <span className="font-medium truncate">{sw.label}</span>
+                            <span className="font-mono-tabular text-[10px] font-bold">
+                              {engaged ? 'ON' : 'OFF'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                  <p className="text-white/70 text-[11px]">
+                    Flip the exact 3 circuit levers/valves matching the schematics and keep the shorted relay OFF before pressing Unlock Sanctum.
+                  </p>
+                </div>
+              ) : sceneCfg.mechanism.inputMode === 'code_digits' ? (
+                <div
+                  key={isWrong ? `shake_${mechanismFeedback?.ts}` : 'dials'}
+                  className={`space-y-3 ${isWrong ? 'zenze-code-shake' : ''}`}
+                >
+                  <div className="text-[11px] uppercase tracking-wider text-[#D8BA73] font-semibold">
+                    Turn Brass Vault Tumblers ({dialCount} Dials) or Type Code
+                  </div>
+                  <div
+                    className={`flex items-center justify-center gap-2 sm:gap-3 py-2 bg-[#101014] border transition-colors ${
+                      isCorrect
+                        ? 'border-emerald-400/75'
+                        : isWrong
+                          ? 'border-red-500/75'
+                          : 'border-white/15'
+                    }`}
+                  >
+                    {dialDigits.map((digit, i) => (
+                      <div key={i} className="flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isCorrect}
+                          onClick={() => setDialDigit(i, 1)}
+                          className="w-10 h-7 bg-[#1F1D24] hover:bg-[#D8BA73] hover:text-black border border-white/20 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          ▲
+                        </button>
+                        <div
+                          className={`w-10 h-12 bg-[#09090B] border-2 flex items-center justify-center font-mono-tabular text-xl font-bold transition-colors ${
+                            isCorrect
+                              ? 'border-emerald-400 text-emerald-300'
+                              : isWrong
+                                ? 'border-red-500 text-red-300'
+                                : 'border-[#D8BA73]/70 text-[#FCD34D]'
+                          }`}
+                        >
+                          {digit}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isCorrect}
+                          onClick={() => setDialDigit(i, -1)}
+                          className="w-10 h-7 bg-[#1F1D24] hover:bg-[#D8BA73] hover:text-black border border-white/20 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    disabled={isCorrect}
+                    value={mechanismInput}
+                    onChange={(e) => {
+                      setMechanismInput(e.target.value.replace(/\D/g, '').slice(0, dialCount));
+                      setMechanismFeedback((prev) => (prev?.status === 'wrong' ? null : prev));
+                    }}
+                    placeholder={`Direct digits (${dialCount}) e.g. ${'0'.repeat(dialCount)}`}
+                    className={`w-full px-3.5 py-2 bg-[#0D0D10] border text-white font-mono-tabular text-sm tracking-[0.22em] text-center focus:outline-none disabled:opacity-60 transition-colors ${
+                      isCorrect
+                        ? 'border-emerald-400'
+                        : isWrong
+                          ? 'border-red-500 focus:border-red-400'
+                          : 'border-white/20 focus:border-[#D8BA73]'
+                    }`}
+                  />
+                </div>
+              ) : (
+                <div
+                  key={isWrong ? `shake_${mechanismFeedback?.ts}` : 'word'}
+                  className={`space-y-2.5 ${isWrong ? 'zenze-code-shake' : ''}`}
+                >
+                  <label className="block text-[11px] uppercase tracking-wider text-[#D8BA73] font-semibold">
+                    Enter Decoded Cryptex Passphrase
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    disabled={isCorrect}
+                    value={mechanismInput}
+                    onChange={(e) => {
+                      setMechanismInput(e.target.value.toUpperCase());
+                      setMechanismFeedback((prev) => (prev?.status === 'wrong' ? null : prev));
+                    }}
+                    placeholder="e.g. CIPHER"
+                    className={`w-full px-3.5 py-2.5 bg-[#0D0D10] border text-white font-mono-tabular text-base tracking-[0.2em] uppercase focus:outline-none disabled:opacity-60 transition-colors ${
+                      isCorrect
+                        ? 'border-emerald-400'
+                        : isWrong
+                          ? 'border-red-500 focus:border-red-400'
+                          : 'border-white/25 focus:border-[#D8BA73]'
+                    }`}
+                  />
+                </div>
+              )}
 
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMechanismModal(false);
-                  setShowHints(true);
-                }}
-                className="text-xs text-[#FCD34D] hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                <Lightbulb className="w-3.5 h-3.5" />
-                <span>Free Hint ({3 - hintsRevealed.length} left)</span>
-              </button>
+              {/* Inline Red Warning / Green Success Validation Indicator */}
+              {mechanismFeedback && (
+                <div
+                  key={mechanismFeedback.ts}
+                  role={isCorrect ? 'status' : 'alert'}
+                  aria-live="assertive"
+                  className={`px-3.5 py-2.5 border flex items-center gap-2.5 text-xs font-bold tracking-[0.1em] ${
+                    isCorrect
+                      ? 'bg-emerald-950/75 border-emerald-400 text-emerald-200 zenze-mission-sweep'
+                      : 'bg-red-950/75 border-red-500/85 text-red-200'
+                  }`}
+                >
+                  {isCorrect ? (
+                    <CheckCircle2 className="zenze-tick-pop w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
+                  )}
+                  <span>{mechanismFeedback.message}</span>
+                </div>
+              )}
 
-              <button
-                type="submit"
-                disabled={busyAction}
-                className="px-5 py-2.5 bg-[#8C1D2F] hover:bg-[#a62238] text-white text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
-              >
-                {busyAction ? 'Verifying...' : 'Unlock Sanctum'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMechanismModal();
+                    setShowHints(true);
+                  }}
+                  className="text-xs text-[#FCD34D] hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <Lightbulb className="w-3.5 h-3.5" />
+                  <span>Free Hint ({3 - hintsRevealed.length} left)</span>
+                </button>
+
+                {isCorrect ? (
+                  <button
+                    type="button"
+                    onClick={closeMechanismModal}
+                    className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  >
+                    Continue
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className="px-5 py-2.5 bg-[#8C1D2F] hover:bg-[#a62238] text-white text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                  >
+                    {busyAction ? 'Verifying...' : 'Unlock Sanctum'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* ==================== CRYSTAL-CLEAR HINT & CLUE COMPARISON CENTER ==================== */}
       {showHints && (() => {
@@ -4153,8 +4702,8 @@ export function Mystery3DViewport({
         const selA = compareItems.find((x) => x.key === hintCmpA) || compareItems[0];
         const selB = compareItems.find((x) => x.key === hintCmpB) || compareItems[1] || compareItems[0];
         return (
-          <div className="fixed inset-0 z-40 bg-black/86 flex items-center justify-center p-3 sm:p-5">
-            <div className="w-full max-w-2xl bg-[#16151A] border border-[#F2D27C] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="absolute inset-0 z-40 bg-black/86 flex items-center justify-center p-3 sm:p-5">
+            <div className="w-full max-w-2xl bg-[#16151A] border border-[#F2D27C] p-5 sm:p-6 space-y-4 max-h-[90%] overflow-y-auto">
               <div className="flex items-start justify-between gap-2 border-b border-white/15 pb-3">
                 <div>
                   <div className="flex items-center gap-2 text-[#FDE047]">
@@ -4299,7 +4848,7 @@ export function Mystery3DViewport({
 
       {/* ==================== PAUSE & QUALITY SETTINGS MODAL ==================== */}
       {paused && (
-        <div className="fixed inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#16151A] border border-white/25 p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-white/15 pb-3">
               <div className="flex items-center gap-2">
@@ -4348,7 +4897,10 @@ export function Mystery3DViewport({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  setPaused(false);
+                  requestExitLevel();
+                }}
                 className="px-4 py-2 border border-[#8C1D2F] text-[#FCA5A5] text-xs font-semibold cursor-pointer"
               >
                 Save & Exit World
@@ -4366,9 +4918,52 @@ export function Mystery3DViewport({
         </div>
       )}
 
+      {/* ==================== EXIT LEVEL CONFIRMATION MODAL ==================== */}
+      {showExitConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="zenze-exit-confirm-title"
+          className="absolute inset-0 z-50 bg-black/82 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#16151A] border border-[#D8BA73]/70 p-6 space-y-4 shadow-2xl">
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-[#D8BA73]">
+                {cfg.gameTitle} · Level {cfg.levelNumber}/50
+              </div>
+              <h2 id="zenze-exit-confirm-title" className="font-display text-2xl font-semibold text-white">
+                Leave Active Mystery Level?
+              </h2>
+            </div>
+            <p className="text-xs sm:text-sm text-white/80 leading-relaxed">
+              Your completed missions, collected items &amp; keys, discovered clues, hints, and journal entries are automatically saved. You can resume this chapter anytime from the level screen.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowExitConfirm(false)}
+                className="px-4 py-2.5 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
+              >
+                Stay &amp; Continue
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExitConfirm(false);
+                  handleExitViewport();
+                }}
+                className="px-4 py-2.5 border border-[#8C1D2F] bg-[#8C1D2F]/20 hover:bg-[#8C1D2F] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
+              >
+                Save &amp; Exit to Levels
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ==================== CHAPTER VICTORY / EPILOGUE OVERLAY ==================== */}
       {endingBanner && (
-        <div className="fixed inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-[#16151A] border-2 border-[#D8BA73] p-6 sm:p-7 space-y-4">
             <div className="flex items-center gap-2 text-[#6EE7B7] text-xs font-bold uppercase tracking-[0.16em]">
               <CheckCircle2 className="w-5 h-5" />
@@ -4415,7 +5010,7 @@ export function Mystery3DViewport({
               ) : (
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleExitViewport}
                   className="px-5 py-2 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
                   Return to Dress Page
@@ -4425,6 +5020,7 @@ export function Mystery3DViewport({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { GitCompareArrows, Heart, ShoppingBag, Star } from 'lucide-react';
+import { Heart, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
-import { DeliveryGuaranteeBadge } from './DeliveryGuaranteeBadge';
 import { DirectReadyMadeOrderModal } from './DirectReadyMadeOrderModal';
 import { SmartImage } from './SmartImage';
 
@@ -14,7 +13,7 @@ export function ProductCard({
   product: Product;
   showDescription?: boolean;
 }) {
-  const { navigate, wishlistIds, toggleWishlist, compareIds, toggleCompare } = useStore();
+  const { navigate, wishlistIds, toggleWishlist } = useStore();
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const isVariantAvailable = (v: Product['variants'][number] | undefined) =>
     Boolean(
@@ -85,7 +84,6 @@ export function ProductCard({
   }, [product.id, selectedVariantIdx, availableSizes.join('|')]);
 
   const isWishlisted = wishlistIds.includes(product.id);
-  const isCompared = compareIds.includes(product.id);
   const reviewCount = product.reviewSummary?.reviewCount || 0;
   const averageRating = product.reviewSummary?.averageRating || 0;
 
@@ -161,37 +159,61 @@ export function ProductCard({
             </div>
           )}
 
-          {/* Interactive colour swatches (shown only when colours are configured) */}
+          {/* Interactive colour swatches (shown only when extra colours or named colours are configured) */}
           {(product.variants.length > 1 || product.variants.some((v) => v.colorName.trim() !== '')) && (
-            <div className="flex items-center flex-wrap gap-2.5 pt-0.5">
+            <div className="flex items-center flex-wrap gap-2 pt-0.5">
               {product.variants.map((variant, idx) => {
                 const avail = isVariantAvailable(variant);
-                const label = variant.colorName.trim() || `Style ${idx + 1}`;
-                return (
-                <button
-                  key={variant.id}
-                  type="button"
-                  disabled={!avail}
-                  onClick={() => {
-                    if (avail) setSelectedVariantIdx(idx);
-                  }}
-                  title={avail ? label : `${label} (Out of Stock)`}
-                  aria-label={avail ? `Select ${label}` : `${label} Out of Stock`}
-                  className={`relative w-4 h-4 rounded-full transition-transform border before:content-[''] before:absolute before:-inset-1 ${
-                    !avail
-                      ? 'opacity-35 cursor-not-allowed border-[#DC2626]/60'
+                const namedColor = variant.colorName.trim();
+                const label = namedColor || `Colour option ${idx + 1}`;
+                const thumb = variant.images?.[0] || product.primaryImages?.[0] || '';
+                return namedColor ? (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    disabled={!avail}
+                    onClick={() => {
+                      if (avail) setSelectedVariantIdx(idx);
+                    }}
+                    title={avail ? label : `${label} (Out of Stock)`}
+                    aria-label={avail ? `Select ${label}` : `${label} Out of Stock`}
+                    className={`relative w-4 h-4 rounded-full transition-transform border before:content-[''] before:absolute before:-inset-1 ${
+                      !avail
+                        ? 'opacity-35 cursor-not-allowed border-[#DC2626]/60'
                         : idx === selectedVariantIdx
                           ? 'scale-110 ring-2 ring-[#141413] dark:ring-[#F5F3EE] ring-offset-2 ring-offset-[#FAF9F7] dark:ring-offset-[#0E0E10] border-black/25 dark:border-white/25 cursor-pointer'
                           : 'border-black/25 dark:border-white/25 hover:scale-110 cursor-pointer'
-                  }`}
-                  style={{ backgroundColor: variant.colorHex }}
-                />
+                    }`}
+                    style={{ backgroundColor: variant.colorHex }}
+                  />
+                ) : (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    disabled={!avail}
+                    onClick={() => {
+                      if (avail) setSelectedVariantIdx(idx);
+                    }}
+                    title={avail ? label : `${label} (Out of Stock)`}
+                    aria-label={avail ? label : `${label} Out of Stock`}
+                    className={`relative w-6 h-7 rounded overflow-hidden transition-transform border ${
+                      !avail
+                        ? 'opacity-35 cursor-not-allowed border-[#DC2626]/60'
+                        : idx === selectedVariantIdx
+                          ? 'ring-2 ring-[#141413] dark:ring-[#F5F3EE] border-transparent cursor-pointer'
+                          : 'border-[#E8E4DC] dark:border-[#27272C] hover:opacity-90 cursor-pointer'
+                    }`}
+                  >
+                    <SmartImage src={thumb} alt={label} className="w-full h-full object-cover" />
+                  </button>
                 );
               })}
-              <span className="text-xs text-[#6B6862] dark:text-[#A39F97] ml-0.5 truncate max-w-full">
-                {activeVariant?.colorName?.trim() || `Style ${selectedVariantIdx + 1}`}
-                {!activeVariantAvailable && ' · Out of Stock'}
-              </span>
+              {(activeVariant?.colorName?.trim() || !activeVariantAvailable) && (
+                <span className="text-xs text-[#6B6862] dark:text-[#A39F97] ml-0.5 truncate max-w-full">
+                  {activeVariant?.colorName?.trim()}
+                  {!activeVariantAvailable && (activeVariant?.colorName?.trim() ? ' · Out of Stock' : 'Out of Stock')}
+                </span>
+              )}
             </div>
           )}
 
@@ -281,10 +303,6 @@ export function ProductCard({
               </span>
             </div>
           )}
-          <DeliveryGuaranteeBadge
-            eligible={product.fourDayGuaranteeEnabled !== false}
-            variant="compact"
-          />
 
           <div className="flex items-center gap-2">
             {product.productType === 'ready_to_ship' && (
@@ -304,20 +322,6 @@ export function ProductCard({
               className="flex-1 min-h-[40px] py-2 px-3 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] transition-colors cursor-pointer"
             >
               View Product
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleCompare(product.id)}
-              aria-label={isCompared ? `Remove ${product.name} from compare` : `Add ${product.name} to compare`}
-              title={isCompared ? 'In Compare list' : 'Compare Dress'}
-              className={`min-h-[40px] px-2.5 py-2 rounded-md border text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
-                isCompared
-                  ? 'border-[#8C1D2F] bg-[#8C1D2F]/10 text-[#8C1D2F] dark:border-[#C43E52] dark:bg-[#C43E52]/15 dark:text-[#E06D7E]'
-                  : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#57544F] dark:text-[#A39F97] hover:border-[#141413] dark:hover:border-[#F5F3EE]'
-              }`}
-            >
-              <GitCompareArrows className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{isCompared ? 'Added' : 'Compare'}</span>
             </button>
           </div>
         </div>

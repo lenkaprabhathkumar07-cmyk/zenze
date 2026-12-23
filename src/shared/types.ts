@@ -96,7 +96,10 @@ export interface ProductCustomCharge {
   chargeScope: 'customer_visible' | 'internal_cost';
 }
 
+export type PriceDisplayMode = 'selling_price' | 'bill_breakdown';
+
 export interface CustomerPriceBreakdown {
+  priceDisplayMode?: PriceDisplayMode;
   baseDressPrice: number;
   unitDeliveryCharge?: number;
   fabricPrice: number;
@@ -228,6 +231,8 @@ export interface Product {
   styleTags?: string[];
   estimatedStitchingDays?: number;
   fabricName: string;
+  dressModel?: string;
+  priceDisplayMode?: PriceDisplayMode;
   fabricComposition: string;
   fabricQuality: string;
   dressMaterial: string;
@@ -626,10 +631,19 @@ export const POLICY_RETURN_STATUSES = [
   'Rejected',
 ] as const;
 
+export const RETURN_ADMIN_STATUS_OPTIONS = [
+  { value: 'Return Requested', label: 'Pending Review' },
+  { value: 'Under Review', label: 'Under Review' },
+  { value: 'Approved', label: 'Approved' },
+  { value: 'Rejected', label: 'Rejected' },
+  { value: 'Refund Completed', label: 'Return Completed' },
+] as const;
+
 export const CUSTOMER_RETURN_POLICY_PARAGRAPHS = [
-  'Once your order is placed, direct cancellation is not available through your account. For cancellation or return assistance, please contact ZENZE Customer Care.',
-  'Eligible returns are handled through our Customer Care team. After approval and receipt of the returned product, the refund will be processed according to our return policy.',
-  'A ₹50 handling deduction may apply only to eligible voluntary returns, where legally permitted. No such deduction will apply where a full refund is legally required.',
+  'If you want to return a dress, please contact our Customer Care team and explain the reason for your return, or submit a return request directly from your My Orders section.',
+  'ZENZE does not provide product exchanges.',
+  'Once an order is placed, it cannot be cancelled.',
+  'The original ZENZE packaging box is important for returns. Customers must keep the original packaging box and return the dress with its original packaging.',
 ] as const;
 
 export type ReturnRequestType = 'return' | 'exchange';
@@ -648,6 +662,7 @@ export interface ReturnEligibilityInfo {
   canSubmitStandardReturn: boolean;
   canSubmitStandardExchange: boolean;
   canSubmitStatutoryComplaint: boolean;
+  allowReRequest?: boolean;
   blockedReason: string | null;
 }
 
@@ -839,6 +854,8 @@ export interface ReturnRequestDetail {
   escalationNote?: string;
   escalatedBy?: string;
   escalatedAt?: string | null;
+  hasOriginalPackaging?: boolean;
+  allowReRequest?: boolean;
   createdAt: string;
   updatedAt: string;
   customer?: {
@@ -1389,6 +1406,12 @@ export interface CustomDesignRequestRecord {
 
 export type TailorDesignApprovalStatus = 'pending' | 'approved' | 'rejected';
 
+export interface TailorDesignColorOption {
+  name: string;
+  hex?: string;
+  imageUrl?: string;
+}
+
 export interface TailorDesignRecord {
   id: number;
   designCode: string;
@@ -1411,6 +1434,21 @@ export interface TailorDesignRecord {
   customizationAvailable: boolean;
   otherDetails: string;
   images: string[];
+  /** Design-wise independent details & tailor instructions (only shown when entered by admin) */
+  availableColors: TailorDesignColorOption[];
+  customColorsAccepted: boolean;
+  doubleStitchingLocations: string;
+  stitchingType: string;
+  specialStitchingInstructions: string;
+  extraCareAreas: string;
+  fabricQualityDescription: string;
+  dupattaAvailability: string;
+  liningAvailability: string;
+  sleevesDetails: string;
+  neckDesignDetails: string;
+  dressSpecificInfo: string;
+  tailorNotes: string;
+  designLimitations: string;
   approvalStatus: TailorDesignApprovalStatus;
   approvalNotes: string;
   isActive: boolean;
@@ -1463,6 +1501,11 @@ export interface TailorDesignBookingRecord {
   selectedSize?: string;
   colorPreference: string;
   fabricPreference: string;
+  colorReferenceImages: string[];
+  customColorRequested: boolean;
+  customColorDescription: string;
+  designTailorNotesSnapshot: string;
+  designStitchingNotesSnapshot: string;
   measurements: Record<string, string>;
   specialInstructions: string;
   deliveryAddress: StitchRequestDeliveryAddress;
@@ -1922,6 +1965,7 @@ export interface ReviewEligibilityPurchase {
 export interface SupportCenterSettings {
   supportEnabled: boolean;
   supportPhone: string;
+  supportEmail?: string;
   supportHours: string;
   supportNote: string;
   isCallable: boolean;
@@ -2449,6 +2493,7 @@ export interface MysteryLevelPublicConfig {
   toggledSwitchIds?: string[];
   disarmedTrapIds?: string[];
   mechanismSolved?: boolean;
+  completedMissionStepIds?: string[];
   trapHits?: number;
   journalEntries?: MysteryJournalEntry[];
   // Common hints & attempt state
@@ -2470,6 +2515,8 @@ export interface CustomerMysterySlotItem {
   levelNumber: number; // 1..50
   difficultyTier: MysteryDifficultyTier;
   status: MysteryLevelStatus;
+  isUnlocked?: boolean;
+  lockReason?: string | null;
   hintsUsed: number;
   hintsTotal: 3;
   attemptsUsed: number;
@@ -2577,3 +2624,18 @@ export interface MysteryAnalyticsSummary {
   games: AdminMysteryGameRecord[];
 }
 
+export interface PublicLandingAdvertisement {
+  id: number;
+  imageUrl: string;
+  displayOrder: number;
+}
+
+export interface LandingAdvertisementRecord {
+  id: number;
+  imageUrl: string;
+  title: string;
+  isActive: boolean;
+  displayOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}

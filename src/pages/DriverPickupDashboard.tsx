@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Camera,
   CheckCircle2,
   Clock,
@@ -79,8 +80,10 @@ function getParcelBadgeClass(status: ParcelStatus): string {
 
 type DriverTab = 'deliveries' | 'pickups' | 'history' | 'earnings';
 
+const VALID_DRIVER_TABS: DriverTab[] = ['deliveries', 'pickups', 'history', 'earnings'];
+
 export function DriverPickupDashboard() {
-  const { driverUser, driverToken, setDriverAuth, theme, toggleTheme, showToast } = useStore();
+  const { driverUser, driverToken, setDriverAuth, theme, toggleTheme, route, navigate, goBack, showToast } = useStore();
 
   // Standalone login state
   const [identifier, setIdentifier] = useState('');
@@ -88,8 +91,18 @@ export function DriverPickupDashboard() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Dashboard state
-  const [activeTab, setActiveTab] = useState<DriverTab>('deliveries');
+  // Dashboard state synced with /driver/<tab> for Browser Back/Forward support
+  const driverPathPart = (route || '/driver').split('?')[0].replace(/\/+$/, '');
+  const driverSubSlug = driverPathPart.startsWith('/driver/') ? driverPathPart.slice('/driver/'.length) : '';
+  const activeTab: DriverTab = VALID_DRIVER_TABS.includes(driverSubSlug as DriverTab)
+    ? (driverSubSlug as DriverTab)
+    : 'deliveries';
+  const setActiveTab = useCallback(
+    (nextTab: DriverTab) => {
+      navigate(nextTab === 'deliveries' ? '/driver' : `/driver/${nextTab}`);
+    },
+    [navigate]
+  );
   const [dashboard, setDashboard] = useState<DriverPickupDashboardData | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -412,6 +425,17 @@ export function DriverPickupDashboard() {
       {/* Standalone Driver Topbar */}
       <header className="sticky top-0 z-30 h-16 px-3 sm:px-6 border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF]/95 dark:bg-[#141418]/95 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          {activeTab !== 'deliveries' && (
+            <button
+              type="button"
+              onClick={() => goBack('/driver')}
+              aria-label="Back to previous driver tab"
+              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1B1B20] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#141413] hover:text-white dark:hover:bg-[#F5F3EE] dark:hover:text-[#141413] text-xs font-medium shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Back</span>
+            </button>
+          )}
           <div className="w-9 h-9 rounded-xl bg-[#8C1D2F] text-white flex items-center justify-center shrink-0">
             <Truck className="w-4 h-4" />
           </div>
