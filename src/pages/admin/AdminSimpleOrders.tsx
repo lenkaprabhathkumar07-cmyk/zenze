@@ -102,6 +102,7 @@ interface SimpleOrderRecord {
   payment_status: 'pending' | 'advance_paid' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
   paymentMethod?: string;
   order_status: string;
+  delivered_at?: string | null;
   orderPricingType: string;
   created_at: string;
   order_confirmed_at?: string | null;
@@ -1398,6 +1399,24 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                       </button>
                     )}
 
+                    {ord.order_status !== 'Delivered' && (
+                      <button
+                        type="button"
+                        disabled={savingId === ord.id}
+                        onClick={() => {
+                          setDraftStatusById((prev) => ({ ...prev, [ord.id]: 'Delivered' }));
+                          handleManualUpdate(
+                            ord.id,
+                            'Delivered',
+                            draftPaymentById[ord.id] ?? ord.payment_status
+                          );
+                        }}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingId === ord.id ? 'Updating...' : 'Mark as Delivered'}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={savingId === ord.id}
@@ -1413,6 +1432,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                       {savingId === ord.id ? 'Updating...' : 'Update Status'}
                     </button>
                   </div>
+                  {ord.order_status === 'Delivered' && ord.delivered_at && (
+                    <div className="text-[11px] font-medium text-[#15803D] dark:text-[#86EFAC]">
+                      Delivered on {formatDate(ord.delivered_at)} · Customer can now rate &amp; review and has 3 days from delivery to request a return.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

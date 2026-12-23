@@ -428,7 +428,6 @@ export interface CustomerPreferences {
   preferredPaymentMethod: PreferredPaymentMethod;
   notifyOrderUpdates: boolean;
   notifyPromotions: boolean;
-  referralCode: string;
 }
 
 export interface CustomerRewardsSummary {
@@ -439,20 +438,6 @@ export interface CustomerRewardsSummary {
   firstOrderEligible: boolean;
   memberTier: 'Member' | 'Style Insider' | 'Patron';
   unlockedCouponsCount: number;
-  referralCode: string;
-  rewardBalance?: number;
-  totalEarnedRewards?: number;
-  pendingReferralRewards?: number;
-  referralLink?: string;
-  referralStats?: {
-    totalInvited: number;
-    registeredCount: number;
-    rewardedCount: number;
-    blockedCount: number;
-  };
-  eligibilityConfig?: ReferralProgramConfig;
-  referralHistory?: CustomerReferralRecord[];
-  rewardTransactions?: RewardTransactionRecord[];
 }
 
 export interface CustomerUsedCoupon {
@@ -639,10 +624,19 @@ export const RETURN_ADMIN_STATUS_OPTIONS = [
   { value: 'Refund Completed', label: 'Return Completed' },
 ] as const;
 
+export const RETURN_POLICY_3_DAY_TEXT =
+  'Customers can request a return within 3 calendar days from the actual date of delivery. Return requests submitted after the deadline will not be accepted.';
+
+export const RETURN_WINDOW_EXPIRED_MESSAGE =
+  'Return period has expired. Returns are accepted only within 3 calendar days of delivery.';
+
+export const DELIVERY_REVIEW_PROMPT_MESSAGE =
+  'Your order has been delivered! We hope you love your dress. Please share your experience.';
+
 export const CUSTOMER_RETURN_POLICY_PARAGRAPHS = [
-  'If you want to return a dress, please contact our Customer Care team and explain the reason for your return, or submit a return request directly from your My Orders section.',
-  'ZENZE does not provide product exchanges.',
-  'Once an order is placed, it cannot be cancelled.',
+  RETURN_POLICY_3_DAY_TEXT,
+  'The 3 calendar day return period starts from the actual date of delivery recorded in our system and ends at 11:59 PM on the 3rd calendar day (configured store timezone). It applies only to Delivered orders submitted from My Orders.',
+  'ZENZE does not provide product exchanges, and once an order is placed it cannot be cancelled.',
   'The original ZENZE packaging box is important for returns. Customers must keep the original packaging box and return the dress with its original packaging.',
 ] as const;
 
@@ -653,6 +647,8 @@ export interface ReturnEligibilityInfo {
   isDelivered: boolean;
   deliveredAt: string | null;
   returnDeadlineAt: string | null;
+  returnDeadlineFormatted?: string | null;
+  returnDeadlineTimezone?: string;
   withinStandardWindow: boolean;
   remainingMs: number;
   hasActiveRequest: boolean;
@@ -1539,8 +1535,7 @@ export type CoreChallengeType =
   | 'number_intelligence'
   | 'colour_precision'
   | 'social_share'
-  | 'style_opinion'
-  | 'referral_challenge';
+  | 'style_opinion';
 
 export type ChallengeDifficulty = 'medium';
 
@@ -1548,7 +1543,6 @@ export type TaskGameType =
   | CoreChallengeType
   | 'instagram_follow'
   | 'instagram_story'
-  | 'referral'
   | 'product_review'
   | 'screenshot_proof'
   | 'custom_task'
@@ -1616,8 +1610,6 @@ export interface TaskGameConfig {
   scenarioPrompt?: string;
   pairingOptions?: StylePairingOption[];
   followUpQuestion?: string;
-  // Referral Challenge
-  requiredQualifiedReferrals?: number;
   expiresAt?: string | null;
 }
 
@@ -1695,13 +1687,6 @@ export interface CustomerChallengePublicConfig {
   scenarioPrompt?: string;
   pairingOptions?: StylePairingOption[];
   followUpQuestion?: string;
-  // Exclusive Referral
-  referralCode?: string;
-  referralUrl?: string;
-  requiredQualifiedCount?: number;
-  qualifiedCount?: number;
-  visitCount?: number;
-  ruleDescription?: string;
 }
 
 export interface CustomerProductTaskItem {
@@ -1978,50 +1963,6 @@ export interface SupportCenterSettings {
   dialablePhone: string;
   updatedAt?: string;
   updatedBy?: string;
-}
-
-export interface ReferralProgramConfig {
-  isEnabled: boolean;
-  referrerRewardAmount: number;
-  refereeRewardAmount: number;
-  minOrderAmount: number;
-  requireDeliveredOrder: boolean;
-  requirePaidOrder: boolean;
-  maxRewardsPerReferrer: number;
-  programDescription: string;
-  updatedAt?: string;
-  updatedBy?: string;
-}
-
-export interface CustomerReferralRecord {
-  id: number;
-  referrerUserId: number;
-  referrerName?: string;
-  referrerEmail?: string;
-  referredUserId: number;
-  referredName: string;
-  referredEmail?: string;
-  referralCodeUsed: string;
-  status: 'registered' | 'pending_order' | 'rewarded' | 'blocked' | 'reversed';
-  blockReason: string;
-  qualifyingOrderId: number | null;
-  qualifyingOrderNumber: string;
-  qualifyingOrderAmount: number;
-  referrerRewardAmount: number;
-  refereeRewardAmount: number;
-  rewardedAt: string | null;
-  createdAt: string;
-}
-
-export interface RewardTransactionRecord {
-  id: number;
-  userId: number;
-  referralId: number | null;
-  orderId: number | null;
-  transactionType: 'referral_referrer_bonus' | 'referral_referee_bonus' | 'order_redemption' | 'admin_adjustment' | 'reversal';
-  amount: number;
-  description: string;
-  createdAt: string;
 }
 
 export interface ChallengeHubChallengeItem {

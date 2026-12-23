@@ -25,6 +25,7 @@ import { StitchMyDressPage } from './pages/StitchMyDressPage';
 import { StyleSelectionPage } from './pages/StyleSelectionPage';
 import { WomensFashionLandingPage } from './pages/WomensFashionLandingPage';
 import { WomensInstantPage } from './pages/WomensInstantPage';
+import { ZenzeVideosPage } from './pages/ZenzeVideosPage';
 
 function ToastBanner({ toast }: { toast: string | null }) {
   if (!toast) return null;
@@ -277,6 +278,8 @@ function RouterView() {
     content = <AboutPage />;
   } else if (path === '/contact' || path === '/support') {
     content = <ContactPage />;
+  } else if (path === '/videos') {
+    content = <ZenzeVideosPage />;
   } else if (path === '/shop') {
     content = <ShopPage mode="shop" />;
   } else if (path === '/explore' || path === '/categories') {

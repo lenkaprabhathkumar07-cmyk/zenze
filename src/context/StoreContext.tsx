@@ -809,38 +809,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearNavTimers]);
 
-  useEffect(() => {
-    try {
-      const searchParams = new URLSearchParams(window.location.search || '');
-      const rawRef = (searchParams.get('ref') || '').trim().toUpperCase();
-      if (!rawRef) return;
-      window.sessionStorage.setItem('zenze_pending_ref', rawRef);
-      if (rawRef.startsWith('ZENZE-')) {
-        let visitorKey =
-          window.localStorage.getItem('zenze_task_session_id') ||
-          window.sessionStorage.getItem('zenze_task_session_id') ||
-          '';
-        if (!visitorKey) {
-          visitorKey = `zk_vis_${Math.random().toString(36).slice(2, 12)}`;
-          window.localStorage.setItem('zenze_task_session_id', visitorKey);
-        } else {
-          window.localStorage.setItem('zenze_task_session_id', visitorKey);
-        }
-        apiRequest('/api/referrals/track-visit', {
-          method: 'POST',
-          token: customerToken || undefined,
-          body: {
-            referralCode: rawRef,
-            visitorKey,
-            qualifyEngagement: Boolean(customerToken),
-          },
-        }).catch(() => {});
-      }
-    } catch {
-      // ignore referral tracking errors
-    }
-  }, [route, customerToken]);
-
   const refreshStorefront = useCallback(async () => {
     try {
       setLoadingStore(true);

@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, Check } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { SmartImage } from '../components/SmartImage';
+import { ZenzeVideosSection } from '../components/ZenzeVideosSection';
 import { useStore } from '../context/StoreContext';
 
 export function StyleSelectionPage() {
@@ -238,8 +239,8 @@ export function StyleSelectionPage() {
         </div>
       </div>
 
-      {/* Subtle Collection Browse Link */}
-      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto w-full pt-3 sm:pt-6 md:pt-8 text-center">
+      {/* Subtle Collection & Video Browse Links */}
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto w-full pt-3 sm:pt-6 md:pt-8 flex flex-wrap items-center justify-center gap-4 text-center">
         <button
           type="button"
           onClick={() => navigate('/shop')}
@@ -247,6 +248,18 @@ export function StyleSelectionPage() {
         >
           Explore All Collections
         </button>
+        <button
+          type="button"
+          onClick={() => navigate('/videos')}
+          className="min-h-[38px] sm:min-h-[40px] px-3 text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline underline-offset-4 cursor-pointer"
+        >
+          ZENZE Videos
+        </button>
+      </div>
+
+      {/* Storefront ZENZE Videos Preview (only shows when published videos exist) */}
+      <div className="w-full">
+        <ZenzeVideosSection compact hideWhenEmpty />
       </div>
     </motion.section>
   );

@@ -38,12 +38,12 @@ interface CustomerReturnModalProps {
 }
 
 const RETURN_REASONS: Array<{ code: ReturnReasonCode; label: string }> = [
-  { code: 'wrong_product', label: 'Wrong product received' },
-  { code: 'damaged_product', label: 'Damaged product received' },
-  { code: 'size_fit', label: 'Size or fitting issue' },
-  { code: 'not_as_described', label: 'Colour or design different from expectations' },
-  { code: 'quality_issue', label: 'Quality issue' },
-  { code: 'other', label: 'Other reason' },
+  { code: 'wrong_product', label: 'Wrong product received.' },
+  { code: 'damaged_product', label: 'Damaged product.' },
+  { code: 'size_fit', label: 'Size or fitting issue.' },
+  { code: 'not_as_described', label: 'Colour or design difference.' },
+  { code: 'quality_issue', label: 'Quality issue.' },
+  { code: 'other', label: 'Other.' },
 ];
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -118,17 +118,6 @@ export function CustomerReturnModal({
     e.preventDefault();
     setError(null);
 
-    if (explanation.trim().length < 10) {
-      setError('Please explain the return reason (at least 10 characters).');
-      return;
-    }
-    if (!hasOriginalPackaging) {
-      setError(
-        'Please confirm that you have the original ZENZE packaging box and will return the dress with its original packaging.'
-      );
-      return;
-    }
-
     setSubmitting(true);
     try {
       const res = await apiRequest<{ request: ReturnRequestDetail }>('/api/returns', {
@@ -141,7 +130,7 @@ export function CustomerReturnModal({
           reasonCode,
           customerExplanation: explanation.trim(),
           imageUrls: uploadedUrls,
-          hasOriginalPackaging: true,
+          hasOriginalPackaging,
         },
       });
       setCreatedRequest(res.request);
@@ -215,7 +204,9 @@ export function CustomerReturnModal({
                 </div>
                 <div className="flex justify-between gap-3">
                   <span className="text-[#6B6862] dark:text-[#A39F97]">Original Packaging Box</span>
-                  <span className="font-medium text-[#15803D] dark:text-[#86EFAC]">Confirmed</span>
+                  <span className="font-medium text-[#15803D] dark:text-[#86EFAC]">
+                    {createdRequest.hasOriginalPackaging ? 'Confirmed' : 'Pending confirmation'}
+                  </span>
                 </div>
                 <div className="flex justify-between gap-3">
                   <span className="text-[#6B6862] dark:text-[#A39F97]">Submitted On</span>
@@ -265,12 +256,17 @@ export function CustomerReturnModal({
                       Delivered {formatDate(eligibility.deliveredAt)}
                     </div>
                   )}
+                  {eligibility.returnDeadlineAt && (
+                    <div className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E5C98B]">
+                      Return Deadline: {eligibility.returnDeadlineFormatted || formatDate(eligibility.returnDeadlineAt)}
+                    </div>
+                  )}
                 </div>
               </div>
 
               {/* Policy Reminder */}
               <div className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] text-[11px] text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
-                ZENZE does not provide product exchanges and orders cannot be cancelled once placed. Every return request is reviewed by our Admin team before any approval or refund decision.
+                Customers can request a return within 3 calendar days from the actual date of delivery (until 11:59 PM on the 3rd calendar day{eligibility.returnDeadlineTimezone ? `, ${eligibility.returnDeadlineTimezone}` : ''}). Return requests submitted after the deadline will not be accepted. Every request is reviewed by our Admin team before any approval or refund decision.
               </div>
 
               {/* Return Reason */}
@@ -302,20 +298,19 @@ export function CustomerReturnModal({
                     htmlFor="return-explanation"
                     className="font-semibold text-[#141413] dark:text-[#F5F3EE]"
                   >
-                    Explain Your Return Reason *
+                    Description (Optional)
                   </label>
                   <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                    {explanation.trim().length} / 10+ chars
+                    {explanation.trim().length} / 2000
                   </span>
                 </div>
                 <textarea
                   id="return-explanation"
                   rows={3}
-                  required
-                  minLength={10}
+                  maxLength={2000}
                   value={explanation}
                   onChange={(e) => setExplanation(e.target.value)}
-                  placeholder="Please describe the issue with your dress clearly so our team can review your request..."
+                  placeholder="Optionally describe the issue with your dress so our team can review your request..."
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]"
                 />
               </div>
@@ -371,7 +366,7 @@ export function CustomerReturnModal({
                 )}
               </div>
 
-              {/* Original Packaging Box Confirmation */}
+              {/* Original Packaging Box Reminder */}
               <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-[#D97706]/35 bg-[#FEF3C7]/45 dark:bg-[#451A03]/25 cursor-pointer">
                 <input
                   type="checkbox"
@@ -382,10 +377,10 @@ export function CustomerReturnModal({
                 <span className="text-xs leading-relaxed text-[#78350F] dark:text-[#FDE68A]">
                   <span className="inline-flex items-center gap-1 font-semibold">
                     <PackageCheck className="w-3.5 h-3.5" />
-                    Original ZENZE Packaging Box Confirmation *
+                    Original ZENZE Packaging Box (Optional Confirmation)
                   </span>
                   <span className="block mt-0.5">
-                    I confirm that I have kept the original ZENZE packaging box and will return the dress with its original packaging.
+                    Please keep the original ZENZE packaging box and return the dress with its original packaging when possible.
                   </span>
                 </span>
               </label>
@@ -406,10 +401,14 @@ export function CustomerReturnModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || uploadingImages}
+                  disabled={submitting || uploadingImages || !eligibility.withinStandardWindow}
                   className="px-5 py-2.5 text-xs font-semibold bg-[#8C1D2F] hover:bg-[#731625] text-white rounded-lg cursor-pointer disabled:opacity-50"
                 >
-                  {submitting ? 'Submitting...' : 'Submit Return Request'}
+                  {!eligibility.withinStandardWindow
+                    ? 'Return Window Expired'
+                    : submitting
+                      ? 'Submitting...'
+                      : 'Submit Return Request'}
                 </button>
               </div>
             </form>

@@ -4,7 +4,7 @@ import { db } from './db.ts';
 import { ALL_PERMISSION_KEYS, resolveEffectivePermissionsForStaff } from './rbac.ts';
 import type { PermissionKey, StaffJobRole, UserProfile, UserRole } from '../shared/types.ts';
 
-function getSessionSecret(): string {
+export function getSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
     return process.env.SESSION_SECRET;
   }
@@ -48,19 +48,211 @@ interface TokenPayload {
   uid: number;
   email: string;
   role: UserRole;
+  jti?: string;
   exp: number;
 }
 
-export function signAuthToken(user: { id: number; email: string; role: UserRole }): string {
+export interface SessionMeta {
+  ipHash?: string;
+  userAgent?: string;
+}
+
+export function getAdminSessionTtlMs(): number {
+  const rawHours = Number(process.env.ADMIN_SESSION_TTL_HOURS || 12);
+  const hours = Number.isFinite(rawHours) ? Math.max(1, Math.min(72, Math.round(rawHours))) : 12;
+  return hours * 60 * 60 * 1000;
+}
+
+export function isStrongAdminPassword(password: string): { valid: boolean; error?: string } {
+  const raw = String(password || '');
+  if (raw.length < 12) {
+    return { valid: false, error: 'Admin password must be at least 12 characters long.' };
+  }
+  if (!/[a-z]/.test(raw) || !/[A-Z]/.test(raw) || !/\d/.test(raw) || !/[^A-Za-z0-9]/.test(raw)) {
+    return {
+      valid: false,
+      error: 'Admin password must include uppercase, lowercase, a number, and a special character.',
+    };
+  }
+  return { valid: true };
+}
+
+export function signAuthToken(
+  user: { id: number; email: string; role: UserRole },
+  meta?: SessionMeta
+): string {
+  const ttlMs = user.role === 'admin' ? getAdminSessionTtlMs() : 1000 * 60 * 60 * 24 * 7;
+  const exp = Date.now() + ttlMs;
+  const jti = crypto.randomBytes(18).toString('base64url');
   const payload: TokenPayload = {
     uid: user.id,
     email: user.email,
     role: user.role,
-    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    jti,
+    exp,
   };
+  try {
+    db.prepare(
+      `INSERT INTO user_sessions (jti, user_id, role, ip_hash, user_agent, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      jti,
+      user.id,
+      user.role,
+      String(meta?.ipHash || '').slice(0, 32),
+      String(meta?.userAgent || '').replace(/[\r\n\t]/g, ' ').slice(0, 180),
+      new Date(exp).toISOString()
+    );
+  } catch {
+    // if table isn't ready during early migration, still avoid crashing
+  }
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
+}
+
+export function revokeSessionByJti(jti: string, reason = 'logout'): boolean {
+  if (!jti) return false;
+  try {
+    const res = db
+      .prepare(
+        `UPDATE user_sessions
+         SET revoked_at = datetime('now'), revoked_reason = ?
+         WHERE jti = ? AND revoked_at IS NULL`
+      )
+      .run(String(reason || 'revoked').slice(0, 80), jti);
+    return Number(res.changes || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function revokeSessionFromToken(token: string, reason = 'logout'): boolean {
+  const payload = verifyAuthToken(token);
+  if (!payload?.jti) return false;
+  return revokeSessionByJti(payload.jti, reason);
+}
+
+export function revokeAllAdminSessions(
+  exceptJti?: string | null,
+  reason = 'admin_revoke_all'
+): number {
+  try {
+    if (exceptJti) {
+      const res = db
+        .prepare(
+          `UPDATE user_sessions
+           SET revoked_at = datetime('now'), revoked_reason = ?
+           WHERE role = 'admin' AND revoked_at IS NULL AND jti != ?`
+        )
+        .run(String(reason).slice(0, 80), exceptJti);
+      return Number(res.changes || 0);
+    }
+    const res = db
+      .prepare(
+        `UPDATE user_sessions
+         SET revoked_at = datetime('now'), revoked_reason = ?
+         WHERE role = 'admin' AND revoked_at IS NULL`
+      )
+      .run(String(reason).slice(0, 80));
+    return Number(res.changes || 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function listActiveAdminSessions(currentJti?: string | null): Array<{
+  jti: string;
+  userId: number;
+  ipHash: string;
+  userAgent: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}> {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT jti, user_id, ip_hash, user_agent, created_at, last_seen_at, expires_at
+         FROM user_sessions
+         WHERE role = 'admin' AND revoked_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC
+         LIMIT 50`
+      )
+      .all(new Date().toISOString()) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const jti = String(r.jti || '');
+      return {
+        jti,
+        userId: Number(r.user_id),
+        ipHash: String(r.ip_hash || ''),
+        userAgent: String(r.user_agent || ''),
+        createdAt: String(r.created_at || ''),
+        lastSeenAt: String(r.last_seen_at || ''),
+        expiresAt: String(r.expires_at || ''),
+        isCurrent: Boolean(currentJti && jti === currentJti),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function signMfaChallengeToken(adminId: number, email: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: adminId,
+      email,
+      purpose: 'admin_mfa_challenge',
+      exp: Date.now() + 1000 * 60 * 5,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyMfaChallengeToken(token: string): { uid: number; email: string } | null {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: number;
+      email?: string;
+      purpose?: string;
+      exp?: number;
+    };
+    if (
+      parsed.purpose !== 'admin_mfa_challenge' ||
+      typeof parsed.uid !== 'number' ||
+      !Number.isInteger(parsed.uid) ||
+      parsed.uid <= 0 ||
+      !parsed.email ||
+      !parsed.exp ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    return { uid: parsed.uid, email: parsed.email };
+  } catch {
+    return null;
+  }
+}
+
+export function extractBearerJti(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  const payload = verifyAuthToken(token);
+  return payload?.jti || null;
 }
 
 export function verifyAuthToken(token: string): TokenPayload | null {
@@ -84,6 +276,18 @@ export function verifyAuthToken(token: string): TokenPayload | null {
       parsed.exp < Date.now()
     ) {
       return null;
+    }
+    if (parsed.jti) {
+      try {
+        const sess = db
+          .prepare(`SELECT revoked_at, expires_at FROM user_sessions WHERE jti = ? LIMIT 1`)
+          .get(parsed.jti) as { revoked_at: string | null; expires_at: string } | undefined;
+        if (!sess || sess.revoked_at || Date.parse(sess.expires_at) < Date.now()) {
+          return null;
+        }
+      } catch {
+        // ignore if user_sessions not initialized yet
+      }
     }
     return parsed;
   } catch {
@@ -434,7 +638,7 @@ function isHttpsRequest(req: Request): boolean {
 }
 
 export function setAdminSessionCookie(req: Request, res: Response, token: string): void {
-  const maxAgeSec = 60 * 60 * 24 * 7;
+  const maxAgeSec = Math.floor(getAdminSessionTtlMs() / 1000);
   const parts = [
     `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'HttpOnly',

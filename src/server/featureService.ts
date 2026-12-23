@@ -13,16 +13,13 @@ import {
 import { resolveDepartmentGender, type DepartmentGender } from '../shared/gender.ts';
 import {
   MANUAL_ORDER_STATUSES,
-  type CustomerReferralRecord,
   type ManualOrderStatus,
   type OrderStatusHistoryItem,
   type Product,
   type ProductReviewRecord,
   type ProductReviewSummary,
   type ProductType,
-  type ReferralProgramConfig,
   type ReviewEligibilityPurchase,
-  type RewardTransactionRecord,
   type SupportCenterSettings,
 } from '../shared/types.ts';
 
@@ -205,7 +202,31 @@ export function setManualOrderStatus(params: {
         params.updatedBy
       );
 
-      evaluateOrderReferralReward(params.orderId);
+      if (cleanStatus === 'Delivered' && existing.order_status !== 'Delivered') {
+        const existingPrompt = db
+          .prepare(
+            `SELECT id FROM notifications WHERE order_id = ? AND template_name = 'zenze_delivery_review_prompt' LIMIT 1`
+          )
+          .get(params.orderId);
+        if (!existingPrompt) {
+          const ordMeta = db
+            .prepare(`SELECT user_id, customer_phone FROM orders WHERE id = ?`)
+            .get(params.orderId) as { user_id: number; customer_phone: string } | undefined;
+          if (ordMeta) {
+            db.prepare(
+              `INSERT INTO notifications (
+                order_id, user_id, channel, recipient_phone, template_name,
+                message_body, measurement_link, api_status, error_detail, sent_at
+              ) VALUES (?, ?, 'system', ?, 'zenze_delivery_review_prompt', ?, '', 'sent', '', datetime('now'))`
+            ).run(
+              params.orderId,
+              Number(ordMeta.user_id),
+              String(ordMeta.customer_phone || ''),
+              'Your order has been delivered! We hope you love your dress. Please share your experience.'
+            );
+          }
+        }
+      }
     });
   } catch (err) {
     if (err instanceof InsufficientStockError) {
@@ -903,456 +924,7 @@ export function getPersonalizedRecommendations(params: {
   };
 }
 
-// ==================== 4. ZENZE REWARDS & REFERRAL PROGRAM ====================
-
-export function getReferralProgramConfig(): ReferralProgramConfig {
-  const row = db
-    .prepare(`SELECT value_json, updated_at FROM admin_settings WHERE key = 'referral_program_config'`)
-    .get() as { value_json: string; updated_at?: string } | undefined;
-
-  const fallback: ReferralProgramConfig = {
-    isEnabled: true,
-    referrerRewardAmount: 250,
-    refereeRewardAmount: 100,
-    minOrderAmount: 999,
-    requireDeliveredOrder: true,
-    requirePaidOrder: true,
-    maxRewardsPerReferrer: 20,
-    programDescription:
-      'Invite friends with your unique referral link. Rewards credit only after their qualifying order is verified.',
-    updatedAt: row?.updated_at || undefined,
-    updatedBy: 'system',
-  };
-
-  if (!row) return fallback;
-  try {
-    const parsed = JSON.parse(row.value_json) as Partial<ReferralProgramConfig>;
-    return {
-      isEnabled: parsed.isEnabled !== undefined ? Boolean(parsed.isEnabled) : fallback.isEnabled,
-      referrerRewardAmount: Math.max(0, Number(parsed.referrerRewardAmount ?? fallback.referrerRewardAmount) || 0),
-      refereeRewardAmount: Math.max(0, Number(parsed.refereeRewardAmount ?? fallback.refereeRewardAmount) || 0),
-      minOrderAmount: Math.max(0, Number(parsed.minOrderAmount ?? fallback.minOrderAmount) || 0),
-      requireDeliveredOrder:
-        parsed.requireDeliveredOrder !== undefined ? Boolean(parsed.requireDeliveredOrder) : true,
-      requirePaidOrder: parsed.requirePaidOrder !== undefined ? Boolean(parsed.requirePaidOrder) : true,
-      maxRewardsPerReferrer: Math.max(1, Math.floor(Number(parsed.maxRewardsPerReferrer ?? 20) || 20)),
-      programDescription: String(parsed.programDescription || fallback.programDescription),
-      updatedAt: parsed.updatedAt || row.updated_at || undefined,
-      updatedBy: String(parsed.updatedBy || 'admin'),
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveReferralProgramConfig(
-  input: Record<string, unknown>,
-  actorEmail: string
-): { config?: ReferralProgramConfig; error?: string; statusCode?: number } {
-  const current = getReferralProgramConfig();
-  const referrerRewardAmount = Number(input.referrerRewardAmount ?? current.referrerRewardAmount);
-  const refereeRewardAmount = Number(input.refereeRewardAmount ?? current.refereeRewardAmount);
-  const minOrderAmount = Number(input.minOrderAmount ?? current.minOrderAmount);
-  const maxRewardsPerReferrer = Math.floor(Number(input.maxRewardsPerReferrer ?? current.maxRewardsPerReferrer));
-
-  if (
-    !Number.isFinite(referrerRewardAmount) ||
-    referrerRewardAmount < 0 ||
-    !Number.isFinite(refereeRewardAmount) ||
-    refereeRewardAmount < 0 ||
-    !Number.isFinite(minOrderAmount) ||
-    minOrderAmount < 0 ||
-    !Number.isFinite(maxRewardsPerReferrer) ||
-    maxRewardsPerReferrer < 1
-  ) {
-    return { error: 'Reward amounts, minimum order value, and cap must be valid non-negative numbers.', statusCode: 400 };
-  }
-
-  const next: ReferralProgramConfig = {
-    isEnabled: input.isEnabled !== undefined ? Boolean(input.isEnabled) : current.isEnabled,
-    referrerRewardAmount: Math.round(referrerRewardAmount),
-    refereeRewardAmount: Math.round(refereeRewardAmount),
-    minOrderAmount: Math.round(minOrderAmount),
-    requireDeliveredOrder:
-      input.requireDeliveredOrder !== undefined ? Boolean(input.requireDeliveredOrder) : current.requireDeliveredOrder,
-    requirePaidOrder:
-      input.requirePaidOrder !== undefined ? Boolean(input.requirePaidOrder) : current.requirePaidOrder,
-    maxRewardsPerReferrer,
-    programDescription: String(input.programDescription ?? current.programDescription).trim().slice(0, 400),
-    updatedAt: new Date().toISOString(),
-    updatedBy: actorEmail,
-  };
-
-  db.prepare(
-    `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
-     VALUES ('referral_program_config', ?, datetime('now'))`
-  ).run(JSON.stringify(next));
-
-  return { config: next };
-}
-
-function normalizePhoneDigits(phone: string): string {
-  const digits = String(phone || '').replace(/\D/g, '');
-  return digits.length >= 10 ? digits.slice(-10) : digits;
-}
-
-export function registerCustomerReferral(params: {
-  referralCode: string;
-  newUserId: number;
-  newUserEmail: string;
-  newUserPhone: string;
-  ipHash: string;
-  uaHash: string;
-}): { applied: boolean; blocked?: boolean; reason?: string } {
-  const cleanCode = String(params.referralCode || '').trim().toUpperCase();
-  if (!cleanCode) return { applied: false };
-
-  const cfg = getReferralProgramConfig();
-  if (!cfg.isEnabled) return { applied: false, reason: 'Referral program is currently paused.' };
-
-  const referrerCustomer = db
-    .prepare(
-      `SELECT c.user_id, u.email, u.phone
-       FROM customers c
-       JOIN users u ON u.id = c.user_id
-       WHERE UPPER(c.referral_code) = ? AND u.is_active = 1
-       LIMIT 1`
-    )
-    .get(cleanCode) as { user_id: number; email: string; phone: string } | undefined;
-
-  if (!referrerCustomer) {
-    return { applied: false, reason: 'Referral code not found.' };
-  }
-
-  const referrerUserId = Number(referrerCustomer.user_id);
-
-  // Prevent self-referrals & duplicate account abuse
-  if (referrerUserId === params.newUserId || referrerCustomer.email.toLowerCase() === params.newUserEmail.toLowerCase()) {
-    db.prepare(
-      `INSERT OR IGNORE INTO customer_referrals (
-        referrer_user_id, referred_user_id, referral_code_used, status, block_reason, signup_ip_hash, signup_ua_hash
-      ) VALUES (?, ?, ?, 'blocked', 'Self-referral is not eligible for rewards.', ?, ?)`
-    ).run(referrerUserId, params.newUserId, cleanCode, params.ipHash, params.uaHash);
-    return { applied: false, blocked: true, reason: 'Self-referral is not permitted.' };
-  }
-
-  const referrerPhone = normalizePhoneDigits(referrerCustomer.phone);
-  const refereePhone = normalizePhoneDigits(params.newUserPhone);
-  if (referrerPhone.length >= 6 && refereePhone.length >= 6 && referrerPhone === refereePhone) {
-    db.prepare(
-      `INSERT OR IGNORE INTO customer_referrals (
-        referrer_user_id, referred_user_id, referral_code_used, status, block_reason, signup_ip_hash, signup_ua_hash
-      ) VALUES (?, ?, ?, 'blocked', 'Matching phone number with referrer account.', ?, ?)`
-    ).run(referrerUserId, params.newUserId, cleanCode, params.ipHash, params.uaHash);
-    return { applied: false, blocked: true, reason: 'Duplicate account phone detected.' };
-  }
-
-  // Same device/IP duplicate referrals for the same referrer within 24h
-  if (params.ipHash && params.uaHash) {
-    const recentSameDevice = db
-      .prepare(
-        `SELECT id FROM customer_referrals
-         WHERE referrer_user_id = ?
-           AND signup_ip_hash = ?
-           AND signup_ua_hash = ?
-           AND created_at >= datetime('now', '-24 hours')
-         LIMIT 1`
-      )
-      .get(referrerUserId, params.ipHash, params.uaHash);
-
-    if (recentSameDevice) {
-      db.prepare(
-        `INSERT OR IGNORE INTO customer_referrals (
-          referrer_user_id, referred_user_id, referral_code_used, status, block_reason, signup_ip_hash, signup_ua_hash
-        ) VALUES (?, ?, ?, 'blocked', 'Repeated signup from same device/network for the same referrer.', ?, ?)`
-      ).run(referrerUserId, params.newUserId, cleanCode, params.ipHash, params.uaHash);
-      return { applied: false, blocked: true, reason: 'Duplicate device referral blocked.' };
-    }
-  }
-
-  db.prepare(
-    `INSERT OR IGNORE INTO customer_referrals (
-      referrer_user_id, referred_user_id, referral_code_used, status, signup_ip_hash, signup_ua_hash
-    ) VALUES (?, ?, ?, 'registered', ?, ?)`
-  ).run(referrerUserId, params.newUserId, cleanCode, params.ipHash, params.uaHash);
-
-  return { applied: true };
-}
-
-export function evaluateOrderReferralReward(orderId: number): void {
-  const order = db
-    .prepare(
-      `SELECT id, order_number, user_id, total_amount, payment_status, order_status
-       FROM orders WHERE id = ?`
-    )
-    .get(orderId) as
-    | {
-        id: number;
-        order_number: string;
-        user_id: number;
-        total_amount: number;
-        payment_status: string;
-        order_status: string;
-      }
-    | undefined;
-
-  if (!order) return;
-
-  const referral = db
-    .prepare(`SELECT * FROM customer_referrals WHERE referred_user_id = ? LIMIT 1`)
-    .get(Number(order.user_id)) as Record<string, unknown> | undefined;
-
-  if (!referral) return;
-  const referralId = Number(referral.id);
-  const currentStatus = String(referral.status || '');
-  const referrerUserId = Number(referral.referrer_user_id);
-  const referredUserId = Number(referral.referred_user_id);
-
-  // Reverse previously granted rewards if this qualifying order is cancelled or refunded
-  if (order.order_status === 'Cancelled' || order.payment_status === 'refunded') {
-    if (currentStatus === 'rewarded' && Number(referral.qualifying_order_id) === orderId) {
-      const refReward = Number(referral.referrer_reward_amount || 0);
-      const userReward = Number(referral.referee_reward_amount || 0);
-      if (refReward > 0) {
-        db.prepare(
-          `INSERT INTO reward_transactions (user_id, referral_id, order_id, transaction_type, amount, description)
-           VALUES (?, ?, ?, 'reversal', ?, ?)`
-        ).run(
-          referrerUserId,
-          referralId,
-          orderId,
-          -refReward,
-          `Referral bonus reversed because Order ${order.order_number} was ${order.order_status}.`
-        );
-      }
-      if (userReward > 0) {
-        db.prepare(
-          `INSERT INTO reward_transactions (user_id, referral_id, order_id, transaction_type, amount, description)
-           VALUES (?, ?, ?, 'reversal', ?, ?)`
-        ).run(
-          referredUserId,
-          referralId,
-          orderId,
-          -userReward,
-          `Welcome referral bonus reversed because Order ${order.order_number} was ${order.order_status}.`
-        );
-      }
-      db.prepare(
-        `UPDATE customer_referrals
-         SET status = 'reversed', block_reason = ?, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(`Order ${order.order_number} cancelled/refunded`, referralId);
-    }
-    return;
-  }
-
-  if (currentStatus === 'blocked' || currentStatus === 'rewarded' || currentStatus === 'reversed') {
-    return;
-  }
-
-  const cfg = getReferralProgramConfig();
-  if (!cfg.isEnabled) return;
-
-  const meetsAmount = Number(order.total_amount) >= cfg.minOrderAmount;
-  const meetsDelivered = !cfg.requireDeliveredOrder || order.order_status === 'Delivered';
-  const meetsPaid = !cfg.requirePaidOrder || order.payment_status === 'paid';
-
-  if (!meetsAmount || !meetsDelivered || !meetsPaid) {
-    // Track qualifying progress accurately without awarding any premature reward
-    db.prepare(
-      `UPDATE customer_referrals
-       SET status = 'pending_order',
-           qualifying_order_id = ?,
-           qualifying_order_number = ?,
-           qualifying_order_amount = ?,
-           updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(orderId, order.order_number, Number(order.total_amount), referralId);
-    return;
-  }
-
-  const rewardedCountRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM customer_referrals WHERE referrer_user_id = ? AND status = 'rewarded'`
-    )
-    .get(referrerUserId) as { cnt: number };
-  if (Number(rewardedCountRow.cnt) >= cfg.maxRewardsPerReferrer) {
-    db.prepare(
-      `UPDATE customer_referrals
-       SET status = 'blocked', block_reason = 'Referrer maximum reward cap reached.', updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(referralId);
-    return;
-  }
-
-  const referrerBonus = cfg.referrerRewardAmount;
-  const refereeBonus = cfg.refereeRewardAmount;
-
-  db.prepare(
-    `UPDATE customer_referrals
-     SET status = 'rewarded',
-         qualifying_order_id = ?,
-         qualifying_order_number = ?,
-         qualifying_order_amount = ?,
-         referrer_reward_amount = ?,
-         referee_reward_amount = ?,
-         rewarded_at = datetime('now'),
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(orderId, order.order_number, Number(order.total_amount), referrerBonus, refereeBonus, referralId);
-
-  if (referrerBonus > 0) {
-    db.prepare(
-      `INSERT INTO reward_transactions (user_id, referral_id, order_id, transaction_type, amount, description)
-       VALUES (?, ?, ?, 'referral_referrer_bonus', ?, ?)`
-    ).run(
-      referrerUserId,
-      referralId,
-      orderId,
-      referrerBonus,
-      `Referral bonus earned for verified friend order ${order.order_number}`
-    );
-  }
-  if (refereeBonus > 0) {
-    db.prepare(
-      `INSERT INTO reward_transactions (user_id, referral_id, order_id, transaction_type, amount, description)
-       VALUES (?, ?, ?, 'referral_referee_bonus', ?, ?)`
-    ).run(
-      referredUserId,
-      referralId,
-      orderId,
-      refereeBonus,
-      `Welcome referral bonus credited on verified order ${order.order_number}`
-    );
-  }
-}
-
-function mapCustomerReferralRow(r: Record<string, unknown>, includeEmails = false): CustomerReferralRecord {
-  return {
-    id: Number(r.id),
-    referrerUserId: Number(r.referrer_user_id),
-    referrerName: r.referrer_name ? String(r.referrer_name) : undefined,
-    referrerEmail: includeEmails && r.referrer_email ? String(r.referrer_email) : undefined,
-    referredUserId: Number(r.referred_user_id),
-    referredName: String(r.referred_name || 'Customer'),
-    referredEmail: includeEmails && r.referred_email ? String(r.referred_email) : undefined,
-    referralCodeUsed: String(r.referral_code_used || ''),
-    status: (String(r.status || 'registered') as CustomerReferralRecord['status']),
-    blockReason: String(r.block_reason || ''),
-    qualifyingOrderId: r.qualifying_order_id ? Number(r.qualifying_order_id) : null,
-    qualifyingOrderNumber: String(r.qualifying_order_number || ''),
-    qualifyingOrderAmount: Number(r.qualifying_order_amount || 0),
-    referrerRewardAmount: Number(r.referrer_reward_amount || 0),
-    refereeRewardAmount: Number(r.referee_reward_amount || 0),
-    rewardedAt: r.rewarded_at ? String(r.rewarded_at) : null,
-    createdAt: String(r.created_at || ''),
-  };
-}
-
-export function getCustomerReferralOverview(
-  userId: number,
-  referralCode: string,
-  baseUrl: string
-): {
-  referralCode: string;
-  referralLink: string;
-  rewardBalance: number;
-  totalEarnedRewards: number;
-  pendingReferralRewards: number;
-  referralStats: {
-    totalInvited: number;
-    registeredCount: number;
-    rewardedCount: number;
-    blockedCount: number;
-  };
-  eligibilityConfig: ReferralProgramConfig;
-  referralHistory: CustomerReferralRecord[];
-  rewardTransactions: RewardTransactionRecord[];
-} {
-  const eligibilityConfig = getReferralProgramConfig();
-  const referralLink = baseUrl ? `${baseUrl.replace(/\/$/, '')}/?ref=${encodeURIComponent(referralCode)}` : `/?ref=${encodeURIComponent(referralCode)}`;
-
-  const refRows = db
-    .prepare(
-      `SELECT cr.*, u.name AS referred_name
-       FROM customer_referrals cr
-       JOIN users u ON u.id = cr.referred_user_id
-       WHERE cr.referrer_user_id = ?
-       ORDER BY cr.id DESC`
-    )
-    .all(userId) as Array<Record<string, unknown>>;
-
-  const referralHistory = refRows.map((r) => mapCustomerReferralRow(r, false));
-
-  const txRows = db
-    .prepare(
-      `SELECT id, user_id, referral_id, order_id, transaction_type, amount, description, created_at
-       FROM reward_transactions
-       WHERE user_id = ?
-       ORDER BY id DESC`
-    )
-    .all(userId) as Array<Record<string, unknown>>;
-
-  const rewardTransactions: RewardTransactionRecord[] = txRows.map((t) => ({
-    id: Number(t.id),
-    userId: Number(t.user_id),
-    referralId: t.referral_id ? Number(t.referral_id) : null,
-    orderId: t.order_id ? Number(t.order_id) : null,
-    transactionType: String(t.transaction_type) as RewardTransactionRecord['transactionType'],
-    amount: Number(t.amount || 0),
-    description: String(t.description || ''),
-    createdAt: String(t.created_at || ''),
-  }));
-
-  const rewardBalance = Math.max(
-    0,
-    Number(rewardTransactions.reduce((sum, tx) => sum + tx.amount, 0).toFixed(2))
-  );
-  const totalEarnedRewards = Number(
-    rewardTransactions
-      .filter((tx) => tx.amount > 0)
-      .reduce((sum, tx) => sum + tx.amount, 0)
-      .toFixed(2)
-  );
-
-  const pendingCount = referralHistory.filter(
-    (r) => r.status === 'registered' || r.status === 'pending_order'
-  ).length;
-
-  return {
-    referralCode,
-    referralLink,
-    rewardBalance,
-    totalEarnedRewards,
-    pendingReferralRewards: pendingCount * eligibilityConfig.referrerRewardAmount,
-    referralStats: {
-      totalInvited: referralHistory.length,
-      registeredCount: referralHistory.filter((r) => r.status !== 'blocked').length,
-      rewardedCount: referralHistory.filter((r) => r.status === 'rewarded').length,
-      blockedCount: referralHistory.filter((r) => r.status === 'blocked').length,
-    },
-    eligibilityConfig,
-    referralHistory,
-    rewardTransactions,
-  };
-}
-
-export function listAdminReferrals(): CustomerReferralRecord[] {
-  const rows = db
-    .prepare(
-      `SELECT cr.*,
-              ur.name AS referrer_name, ur.email AS referrer_email,
-              ud.name AS referred_name, ud.email AS referred_email
-       FROM customer_referrals cr
-       JOIN users ur ON ur.id = cr.referrer_user_id
-       JOIN users ud ON ud.id = cr.referred_user_id
-       ORDER BY cr.id DESC`
-    )
-    .all() as Array<Record<string, unknown>>;
-  return rows.map((r) => mapCustomerReferralRow(r, true));
-}
-
-// ==================== 5. SUPPORT CENTER SETTINGS (ADMIN CONTROLLED PHONE) ====================
+// ==================== 4. SUPPORT CENTER SETTINGS (ADMIN CONTROLLED PHONE) ====================
 
 export function validateSupportPhone(rawPhone: string): {
   valid: boolean;

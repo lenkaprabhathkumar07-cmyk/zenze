@@ -48,6 +48,13 @@ const ENV_REGISTRY: EnvVarDefinition[] = [
     note: 'Canonical HTTPS origin used for CORS and links.',
   },
   {
+    name: 'APP_TIMEZONE',
+    category: 'Core',
+    requiredInProd: false,
+    isSecret: false,
+    note: 'IANA timezone for 3-calendar-day return deadlines (default: Asia/Kolkata).',
+  },
+  {
     name: 'ALLOWED_ORIGINS',
     category: 'Security',
     requiredInProd: false,
@@ -84,6 +91,28 @@ const ENV_REGISTRY: EnvVarDefinition[] = [
     isSecret: true,
     minLength: 24,
     note: 'Enables AES-256-GCM encryption for SQLite backups at rest.',
+  },
+  {
+    name: 'MFA_ENCRYPTION_KEY',
+    category: 'Security',
+    requiredInProd: false,
+    isSecret: true,
+    minLength: 24,
+    note: 'Optional dedicated key for encrypting Admin TOTP MFA secrets (defaults to SESSION_SECRET).',
+  },
+  {
+    name: 'ADMIN_SESSION_TTL_HOURS',
+    category: 'Security',
+    requiredInProd: false,
+    isSecret: false,
+    note: 'Admin session expiry window in hours (default: 12 hours, range 1–72).',
+  },
+  {
+    name: 'VIDEO_UPLOAD_MAX_MB',
+    category: 'Core',
+    requiredInProd: false,
+    isSecret: false,
+    note: 'Maximum video upload size in MB for Admin Video Management (default: 50, range 5–200).',
   },
   {
     name: 'BACKUP_INTERVAL_HOURS',

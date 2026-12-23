@@ -13,8 +13,6 @@ export interface AccountTranslations {
   bottomMyAccount: string;
   menuMyOrders: string;
   menuMyOrdersSub: string;
-  menuMyRewards: string;
-  menuMyRewardsSub: string;
   menuMyCoupons: string;
   menuMyCouponsSub: string;
   menuSavedAddresses: string;
@@ -56,8 +54,6 @@ export const ACCOUNT_I18N: Record<LanguageCode, AccountTranslations> = {
     bottomMyAccount: 'My Account',
     menuMyOrders: 'My Orders',
     menuMyOrdersSub: 'View, track, cancel and return orders',
-    menuMyRewards: 'My Rewards',
-    menuMyRewardsSub: 'Earned savings, tier & referral code',
     menuMyCoupons: 'My Coupons',
     menuMyCouponsSub: 'Available valid coupons & used order codes',
     menuSavedAddresses: 'Saved Addresses',
@@ -91,8 +87,6 @@ export const ACCOUNT_I18N: Record<LanguageCode, AccountTranslations> = {
     bottomMyAccount: 'నా ఖాతా',
     menuMyOrders: 'నా ఆర్డర్లు',
     menuMyOrdersSub: 'ఆర్డర్లను చూడండి, ట్రాక్ చేయండి మరియు రద్దు చేయండి',
-    menuMyRewards: 'నా రివార్డులు',
-    menuMyRewardsSub: 'అసలు పొదుపు, సభ్యత్వ స్థితి & రిఫరల్ కోడ్',
     menuMyCoupons: 'నా కూపన్లు',
     menuMyCouponsSub: 'లభ్యమైన కూపన్లు & ఉపయోగించిన కూపన్లు',
     menuSavedAddresses: 'సేవ్ చేసిన చిరునామాలు',
@@ -126,8 +120,6 @@ export const ACCOUNT_I18N: Record<LanguageCode, AccountTranslations> = {
     bottomMyAccount: 'मेरा खाता',
     menuMyOrders: 'मेरे ऑर्डर',
     menuMyOrdersSub: 'ऑर्डर देखें, ट्रैक करें, रद्द करें और रिटर्न करें',
-    menuMyRewards: 'मेरे रिवॉर्ड्स',
-    menuMyRewardsSub: 'वास्तविक बचत, मेंबर टियर और रेफ़रल कोड',
     menuMyCoupons: 'मेरे कूपन',
     menuMyCouponsSub: 'उपलब्ध कूपन और उपयोग किए गए कोड',
     menuSavedAddresses: 'सहेजे गए पते',

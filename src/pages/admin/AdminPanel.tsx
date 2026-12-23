@@ -6,8 +6,8 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  Film,
   Gamepad2,
-  Gift,
   Headphones,
   Images,
   KeyRound,
@@ -40,7 +40,6 @@ import { AdminAdvertisements } from './AdminAdvertisements';
 import { AdminInventoryPanel } from './AdminInventoryPanel';
 import { AdminPickupTutorialVideo } from './AdminPickupTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
-import { AdminReferralsRewards } from './AdminReferralsRewards';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
 import { AdminStaffManagement } from './AdminStaffManagement';
@@ -48,6 +47,7 @@ import { AdminStitchRequests } from './AdminStitchRequests';
 import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminSystemHealth } from './AdminSystemHealth';
 import { AdminTasksGames } from './AdminTasksGames';
+import { AdminVideoManagement } from './AdminVideoManagement';
 
 type AdminNavId =
   | 'products'
@@ -64,7 +64,7 @@ type AdminNavId =
   | 'tasks_games'
   | 'orders'
   | 'reviews'
-  | 'referrals_rewards'
+  | 'video_management'
   | 'pickup_video'
   | 'advertisements'
   | 'support_settings'
@@ -84,8 +84,8 @@ const NAV_ITEMS: Array<{
   { id: 'stitch_requests', label: 'Stitching Order Requests', icon: Scissors },
   { id: 'orders', label: 'Orders', icon: Package },
   { id: 'reviews', label: 'Dress Feedback / Reviews', icon: Star },
-  { id: 'referrals_rewards', label: 'Referrals & Rewards', icon: Gift },
   { id: 'advertisements', label: 'Advertisement Management', icon: Images },
+  { id: 'video_management', label: 'Video Management', icon: Film },
   { id: 'pickup_video', label: 'Pickup Location Video', icon: Video },
   { id: 'support_settings', label: 'Customer Care Settings', icon: Headphones },
   { id: 'staff_tailors', label: 'Tailors & Staff', icon: Users },
@@ -118,8 +118,8 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'tasks_games',
   'orders',
   'reviews',
-  'referrals_rewards',
   'advertisements',
+  'video_management',
   'pickup_video',
   'support_settings',
   'system_health',
@@ -181,6 +181,9 @@ export function AdminPanel() {
   const [ownerName, setOwnerName] = useState('ZENZE Owner');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaEmail, setMfaEmail] = useState('');
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -299,13 +302,30 @@ export function AdminPanel() {
     try {
       const endpoint = setupState?.requiresSetup ? '/api/auth/admin/claim' : '/api/auth/admin/login';
       const body = setupState?.requiresSetup ? { email, password, name: ownerName } : { email, password };
-      const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
+      const res = await apiRequest<{
+        token?: string;
+        user?: UserProfile;
+        mfaRequired?: boolean;
+        mfaChallengeToken?: string;
+        email?: string;
+      }>(endpoint, {
         method: 'POST',
         body,
       });
-      setAdminAuth(res.user, res.token);
-      setPassword('');
-      setSetupState({ requiresSetup: false, hasEnvAdmin: Boolean(setupState?.hasEnvAdmin) });
+      if (res.mfaRequired && res.mfaChallengeToken) {
+        setMfaChallengeToken(res.mfaChallengeToken);
+        setMfaEmail(res.email || email);
+        setMfaCode('');
+        setPassword('');
+        return;
+      }
+      if (res.token && res.user) {
+        setAdminAuth(res.user, res.token);
+        setPassword('');
+        setMfaChallengeToken(null);
+        setMfaCode('');
+        setSetupState({ requiresSetup: false, hasEnvAdmin: Boolean(setupState?.hasEnvAdmin) });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -313,23 +333,55 @@ export function AdminPanel() {
     }
   };
 
+  const handleAdminMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallengeToken) return;
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/admin/mfa/verify', {
+        method: 'POST',
+        body: { mfaChallengeToken, code: mfaCode.trim() },
+      });
+      setAdminAuth(res.user, res.token);
+      setMfaChallengeToken(null);
+      setMfaCode('');
+      setMfaEmail('');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleAdminLogout = async () => {
     try {
-      await apiRequest('/api/auth/admin/logout', { method: 'POST' });
+      await apiRequest('/api/auth/admin/logout', { method: 'POST', token: adminToken });
     } catch {
       // clear local state even if request fails
     }
     setOverview(null);
     setAdminProducts([]);
     setAdminAuth(null, null);
+    setMfaChallengeToken(null);
+    setMfaCode('');
     setAuthError(null);
   };
 
   const handleAdminPasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwNotice(null);
-    if (newPw.length < 8) {
-      setPwNotice({ type: 'err', text: 'New password must be at least 8 characters.' });
+    const strongPw =
+      newPw.length >= 12 &&
+      /[a-z]/.test(newPw) &&
+      /[A-Z]/.test(newPw) &&
+      /[0-9]/.test(newPw) &&
+      /[^A-Za-z0-9]/.test(newPw);
+    if (!strongPw) {
+      setPwNotice({
+        type: 'err',
+        text: 'Use at least 12 characters with uppercase, lowercase, number, and symbol.',
+      });
       return;
     }
     if (newPw !== confirmPw) {
@@ -396,54 +448,98 @@ export function AdminPanel() {
             </div>
           )}
 
-          <form onSubmit={handleAdminAuthSubmit} className="space-y-4">
-            {setupState?.requiresSetup && (
+          {mfaChallengeToken ? (
+            <form onSubmit={handleAdminMfaSubmit} className="space-y-4">
+              <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                Enter the 6-digit code from your authenticator app or a single-use recovery code for{' '}
+                <strong className="text-[#141413] dark:text-[#F5F3EE]">{mfaEmail}</strong>.
+              </div>
               <div>
-                <label className="block text-xs font-medium mb-1">Owner Display Name</label>
+                <label className="block text-xs font-medium mb-1">Authenticator or Recovery Code</label>
                 <input
                   type="text"
                   required
-                  value={ownerName}
-                  onChange={(e) => setOwnerName(e.target.value)}
+                  autoFocus
+                  autoComplete="one-time-code"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder="123456 or XXXX-XXXX"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular tracking-wider rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {authLoading ? 'Verifying...' : 'Verify & Enter Admin Panel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMfaChallengeToken(null);
+                  setMfaCode('');
+                  setAuthError(null);
+                }}
+                className="w-full py-2 text-xs text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+              >
+                Back to Password Sign In
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleAdminAuthSubmit} className="space-y-4">
+              {setupState?.requiresSetup && (
+                <div>
+                  <label className="block text-xs font-medium mb-1">Owner Display Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium mb-1">Admin Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="owner@zenze.fashion"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
-            )}
-            <div>
-              <label className="block text-xs font-medium mb-1">Admin Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@zenze.fashion"
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Admin Password</label>
-              <input
-                type="password"
-                required
-                minLength={setupState?.requiresSetup ? 8 : 1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={setupState?.requiresSetup ? 'Minimum 8 characters' : 'Enter password'}
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              {authLoading
-                ? 'Authenticating...'
-                : setupState?.requiresSetup
-                  ? 'Initialize Admin Account'
-                  : 'Enter Admin Panel'}
-            </button>
-          </form>
+              <div>
+                <label className="block text-xs font-medium mb-1">Admin Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={setupState?.requiresSetup ? 12 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    setupState?.requiresSetup
+                      ? 'Min 12 chars (upper, lower, number, symbol)'
+                      : 'Enter password'
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {authLoading
+                  ? 'Authenticating...'
+                  : setupState?.requiresSetup
+                    ? 'Initialize Admin Account'
+                    : 'Enter Admin Panel'}
+              </button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -1138,12 +1234,12 @@ export function AdminPanel() {
               <AdminReviewsModeration token={adminToken} onRefresh={refreshAll} />
             )}
 
-            {activeNav === 'referrals_rewards' && (
-              <AdminReferralsRewards token={adminToken} />
-            )}
-
             {activeNav === 'advertisements' && (
               <AdminAdvertisements token={adminToken} />
+            )}
+
+            {activeNav === 'video_management' && (
+              <AdminVideoManagement token={adminToken} />
             )}
 
             {activeNav === 'pickup_video' && (
@@ -1418,11 +1514,13 @@ export function AdminPanel() {
                 />
               </div>
               <div>
-                <label className="block font-medium mb-1">New Password (min 8 chars)</label>
+                <label className="block font-medium mb-1">
+                  New Password (min 12 chars, A-Z, a-z, 0-9, symbol)
+                </label>
                 <input
                   type="password"
                   required
-                  minLength={8}
+                  minLength={12}
                   value={newPw}
                   onChange={(e) => setNewPw(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
@@ -1433,7 +1531,7 @@ export function AdminPanel() {
                 <input
                   type="password"
                   required
-                  minLength={8}
+                  minLength={12}
                   value={confirmPw}
                   onChange={(e) => setConfirmPw(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Award,
   Bell,
   Camera,
   Check,
@@ -11,7 +10,6 @@ import {
   Edit3,
   ExternalLink,
   FileText,
-  Gift,
   Globe,
   Headphones,
   Lock,
@@ -27,7 +25,6 @@ import {
   Ruler,
   Send,
   Settings,
-  Share2,
   ShieldCheck,
   Shirt,
   Sparkles,
@@ -108,9 +105,31 @@ interface CustomerOrder {
   delivery_charge?: number;
   original_delivery_charge?: number;
   deliveryGuarantee?: DeliveryGuaranteeSummary | null;
+  deliveryAddress?: (Partial<Address> & {
+    fullDeliveryAddress?: string;
+    houseFlatNumber?: string;
+    streetArea?: string;
+    landmark?: string;
+  }) | null;
   statusHistory?: OrderStatusHistoryItem[];
   items: CustomerOrderItem[];
-  measurements: Array<{ status: string }>;
+  measurements: Array<{
+    id?: number;
+    order_item_id?: number;
+    status: string;
+    size_mode?: string;
+    standard_size?: string;
+    chest?: string;
+    waist?: string;
+    hips?: string;
+    shoulder?: string;
+    sleeve_length?: string;
+    dress_length?: string;
+    neck_depth?: string;
+    armhole?: string;
+    other_measurements?: string;
+    custom_notes?: string;
+  }>;
   payments?: Array<{ method?: string; status?: string }>;
   notifications: Array<{ measurement_link: string; manualWhatsAppUrl: string; api_status: string }>;
   returnEligibilityByItemId?: Record<number, ReturnEligibilityInfo>;
@@ -126,7 +145,7 @@ interface CustomerOrder {
 }
 
 function formatRemainingWindow(remainingMs: number): string {
-  if (remainingMs <= 0) return 'Return Window Closed';
+  if (remainingMs <= 0) return 'Return period expired';
   const totalMinutes = Math.floor(remainingMs / 60000);
   const days = Math.floor(totalMinutes / (60 * 24));
   const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
@@ -223,7 +242,6 @@ const EXCHANGE_STEP_MAP: Record<string, string> = {
 type AccountSection =
   | 'menu'
   | 'pre_requests'
-  | 'rewards'
   | 'addresses'
   | 'language'
   | 'care'
@@ -268,7 +286,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     const tab = new URLSearchParams(queryPart).get('tab') || '';
     const valid: AccountSection[] = [
       'pre_requests',
-      'rewards',
       'addresses',
       'language',
       'care',
@@ -301,6 +318,13 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [activeReviewItemId, setActiveReviewItemId] = useState<number | null>(null);
   const [prefillStarByItemId, setPrefillStarByItemId] = useState<Record<number, number>>({});
   const [reviewLightboxUrl, setReviewLightboxUrl] = useState<string | null>(null);
+  const [orderDetailTarget, setOrderDetailTarget] = useState<{
+    order: CustomerOrder;
+    item: CustomerOrderItem;
+  } | null>(null);
+  const [orderDetailLoading, setOrderDetailLoading] = useState(false);
+  const [orderDetailError, setOrderDetailError] = useState<string | null>(null);
+  const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
@@ -445,15 +469,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       showToast(err instanceof Error ? err.message : 'Unable to update profile.');
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleCopyText = async (value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      showToast(`${label} copied: ${value}`);
-    } catch {
-      showToast(`${label}: ${value}`);
     }
   };
 
@@ -648,6 +663,38 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     navigate('/login', { replace: true });
   };
 
+  const openOrderDetails = async (order: CustomerOrder, item: CustomerOrderItem) => {
+    setOrderDetailTarget({ order, item });
+    setOrderDetailError(null);
+    setCopiedOrderNumber(false);
+    if (!customerToken) return;
+    setOrderDetailLoading(true);
+    try {
+      const res = await apiRequest<{ order: CustomerOrder }>(`/api/orders/by-id/${order.id}`, {
+        token: customerToken,
+      });
+      if (res?.order) {
+        const refreshedItem = res.order.items?.find((i) => i.id === item.id) || item;
+        setOrderDetailTarget({ order: res.order, item: refreshedItem });
+      }
+    } catch (err) {
+      setOrderDetailError(err instanceof Error ? err.message : 'Unable to load latest order details.');
+    } finally {
+      setOrderDetailLoading(false);
+    }
+  };
+
+  const handleCopyOrderNumber = async (orderNumber: string) => {
+    try {
+      await navigator.clipboard.writeText(orderNumber);
+      setCopiedOrderNumber(true);
+      showToast(`Order Number #${orderNumber} copied.`);
+      window.setTimeout(() => setCopiedOrderNumber(false), 2000);
+    } catch {
+      showToast(`Order Number: #${orderNumber}`);
+    }
+  };
+
   if (!customerUser || !customerToken) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 sm:py-20 text-center space-y-5">
@@ -748,14 +795,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         title: 'Get My Dress',
         subtitle: 'Track Girls & Boys sourcing requests, 24-hour updates & availability',
         onClick: () => setAccountSection('pre_requests'),
-      },
-      {
-        id: 'rewards',
-        icon: Award,
-        title: t.menuMyRewards,
-        subtitle: t.menuMyRewardsSub,
-        badgeText: rewards ? rewards.memberTier : undefined,
-        onClick: () => setAccountSection('rewards'),
       },
       {
         id: 'addresses',
@@ -1069,211 +1108,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
             ) : (
               <>
                 {activeSection === 'pre_requests' && <CustomerPreRequestsTab />}
-                {/* MY REWARDS SUB-VIEW (Genuine Backend Data Only) */}
-                {activeSection === 'rewards' && rewards && (
-                  <div className="space-y-5">
-                    <div>
-                      <h2 className="font-display text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        {t.menuMyRewards}
-                      </h2>
-                      <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                        Verified rewards, savings, and referral privileges earned from your real ZENZE orders.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-3">
-                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Reward Balance</div>
-                        <div className="font-mono-tabular text-xl font-bold text-[#8C1D2F] dark:text-[#E06D7E] mt-1">
-                          {formatINR(rewards.rewardBalance ?? 0)}
-                        </div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Verified Orders</div>
-                        <div className="font-mono-tabular text-xl font-bold text-[#141413] dark:text-[#F5F3EE] mt-1">
-                          {rewards.completedOrdersCount}
-                        </div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                        <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Current Tier</div>
-                        <div className="text-base font-semibold text-[#141413] dark:text-[#F5F3EE] mt-1 flex items-center gap-1.5">
-                          <Sparkles className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
-                          <span>{rewards.memberTier}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] flex items-center gap-1.5">
-                            <Gift className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
-                            <span>Invite Friends &amp; Earn ZENZE Rewards</span>
-                          </div>
-                          <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                            {rewards.eligibilityConfig?.programDescription ||
-                              'Share your unique referral link. Rewards unlock after your friend completes a qualifying verified order.'}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyText(rewards.referralCode, 'Referral code')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono-tabular font-semibold bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-lg cursor-pointer"
-                        >
-                          <span>{rewards.referralCode}</span>
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {rewards.referralLink && (
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C]">
-                          <input
-                            type="text"
-                            readOnly
-                            value={rewards.referralLink}
-                            className="flex-1 text-xs font-mono-tabular bg-transparent text-[#141413] dark:text-[#F5F3EE] focus:outline-none truncate"
-                          />
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleCopyText(rewards.referralLink || '', 'Referral link')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#8C1D2F] text-white hover:bg-[#701625] cursor-pointer"
-                            >
-                              <Share2 className="w-3.5 h-3.5" />
-                              <span>Copy Referral Link</span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {rewards.eligibilityConfig && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
-                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
-                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Your Bonus</span>
-                            <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                              {formatINR(rewards.eligibilityConfig.referrerRewardAmount)} per qualifying friend
-                            </strong>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
-                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Friend Bonus</span>
-                            <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                              {formatINR(rewards.eligibilityConfig.refereeRewardAmount)} on 1st qualifying order
-                            </strong>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC]/70 dark:border-[#27272C]">
-                            <span className="block text-[#6B6862] dark:text-[#A39F97]">Eligibility Rule</span>
-                            <strong className="text-[#141413] dark:text-[#F5F3EE]">
-                              Min {formatINR(rewards.eligibilityConfig.minOrderAmount)}
-                              {rewards.eligibilityConfig.requirePaidOrder ? ' · Paid' : ''}
-                              {rewards.eligibilityConfig.requireDeliveredOrder ? ' · Delivered' : ''}
-                            </strong>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                          Referral History
-                        </div>
-                        {rewards.referralStats && (
-                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
-                            Invited: {rewards.referralStats.totalInvited} · Rewarded: {rewards.referralStats.rewardedCount}
-                          </div>
-                        )}
-                      </div>
-
-                      {!rewards.referralHistory || rewards.referralHistory.length === 0 ? (
-                        <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                          No referred friends yet. Share your link above — rewards credit automatically only once your friend&apos;s order meets all eligibility rules.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {rewards.referralHistory.map((ref) => (
-                            <div
-                              key={ref.id}
-                              className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-2 text-xs"
-                            >
-                              <div>
-                                <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                                  {ref.referredName}
-                                </div>
-                                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                                  Joined {formatDate(ref.createdAt)}
-                                  {ref.qualifyingOrderNumber ? ` · Order ${ref.qualifyingOrderNumber}` : ''}
-                                  {ref.blockReason ? ` · ${ref.blockReason}` : ''}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                                    ref.status === 'rewarded'
-                                      ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
-                                      : ref.status === 'blocked' || ref.status === 'reversed'
-                                        ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
-                                        : 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/60 dark:text-[#FCD34D]'
-                                  }`}
-                                >
-                                  {ref.status.replace('_', ' ')}
-                                </span>
-                                {ref.status === 'rewarded' && (
-                                  <span className="font-mono-tabular font-semibold text-[#15803D] dark:text-[#86EFAC]">
-                                    +{formatINR(ref.referrerRewardAmount)}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {rewards.rewardTransactions && rewards.rewardTransactions.length > 0 && (
-                      <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
-                        <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                          Reward Wallet Ledger
-                        </div>
-                        <div className="space-y-2">
-                          {rewards.rewardTransactions.map((tx) => (
-                            <div
-                              key={tx.id}
-                              className="flex flex-wrap items-center justify-between gap-2 text-xs py-1.5 border-b border-[#E8E4DC]/60 dark:border-[#27272C]/60 last:border-none"
-                            >
-                              <div>
-                                <div className="text-[#141413] dark:text-[#F5F3EE]">{tx.description}</div>
-                                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                                  {formatDate(tx.createdAt)}
-                                </div>
-                              </div>
-                              <span
-                                className={`font-mono-tabular font-semibold ${
-                                  tx.amount >= 0 ? 'text-[#15803D] dark:text-[#86EFAC]' : 'text-[#DC2626]'
-                                }`}
-                              >
-                                {tx.amount >= 0 ? `+${formatINR(tx.amount)}` : `−${formatINR(Math.abs(tx.amount))}`}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] space-y-2">
-                      <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        Eligible Member Benefits
-                      </div>
-                      <ul className="space-y-2 text-xs text-[#57544F] dark:text-[#B5B0A8]">
-                        <li className="flex flex-wrap items-center justify-between gap-2">
-                          <span>Patron Unlock Threshold</span>
-                          <span className="font-mono-tabular">
-                            {Math.min(rewards.completedOrdersCount, 3)} / 3 verified orders
-                          </span>
-                        </li>
-                      </ul>
-                    </div>
-                  </div>
-                )}
 
                 {/* SAVED ADDRESSES SUB-VIEW */}
                 {activeSection === 'addresses' && overview && (
@@ -2110,7 +1944,17 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                     return (
                       <div
                         key={item.id}
-                        className="p-3 rounded-lg border border-[#E8E4DC]/80 dark:border-[#27272C]/80 bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/50 space-y-2.5"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => void openOrderDetails(order, item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void openOrderDetails(order, item);
+                          }
+                        }}
+                        aria-label={`View order details for ${item.product_name}, Order Number ${order.order_number}`}
+                        className="p-3 rounded-lg border border-[#E8E4DC]/80 dark:border-[#27272C]/80 bg-[#FAF9F7]/60 dark:bg-[#0E0E10]/50 space-y-2.5 cursor-pointer hover:border-[#8C1D2F]/60 hover:bg-[#FAF9F7] dark:hover:bg-[#16161C] transition-colors focus:outline-none focus:ring-2 focus:ring-[#8C1D2F]/40"
                       >
                         <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-3 sm:gap-4">
                           <div className="w-20 h-24 min-[380px]:w-16 min-[380px]:h-20 rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
@@ -2166,7 +2010,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                 </span>
                                 {elig.returnDeadlineAt && (
                                   <span className="text-[#6B6862] dark:text-[#A39F97]">
-                                    3-Day Deadline: {formatDate(elig.returnDeadlineAt)}
+                                    Return Deadline: {elig.returnDeadlineFormatted || formatDate(elig.returnDeadlineAt)}
                                   </span>
                                 )}
                               </div>
@@ -2179,34 +2023,52 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
 
                             {order.order_status === 'Delivered' &&
                               elig &&
-                              elig.canSubmitStandardReturn && (
+                              !elig.hasActiveRequest &&
+                              (elig.withinStandardWindow && elig.canSubmitStandardReturn ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setReturnModalTarget({
                                       orderNumber: order.order_number,
                                       orderCreatedAt: order.created_at,
                                       item,
                                       eligibility: elig,
-                                    })
-                                  }
+                                    });
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#8C1D2F] hover:bg-[#701625] text-white transition-colors cursor-pointer"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>Return Dress</span>
+                                  <span>Return</span>
                                 </button>
-                              )}
+                              ) : (
+                                <div className="flex flex-col items-end gap-1 max-w-[240px] text-right">
+                                  <button
+                                    type="button"
+                                    disabled
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#E5E7EB] dark:bg-[#27272C] text-[#6B7280] dark:text-[#9CA3AF] cursor-not-allowed"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Return</span>
+                                  </button>
+                                  <span className="text-[11px] leading-snug text-[#991B1B] dark:text-[#FCA5A5]">
+                                    Return period has expired. Returns are accepted only within 3 days of delivery.
+                                  </span>
+                                </div>
+                              ))}
 
                             {order.order_status === 'Delivered' && elig?.hasActiveRequest && itemReturnReq && (
                               <div className="flex flex-col items-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setExpandedReturnIds((prev) => ({
                                       ...prev,
                                       [itemReturnReq.id]: !prev[itemReturnReq.id],
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#8C1D2F]/40 text-[#8C1D2F] dark:text-[#E06D7E] hover:bg-[#8C1D2F]/10 cursor-pointer"
                                 >
                                   <RotateCcw className="w-3 h-3" />
@@ -2216,22 +2078,28 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                 </button>
                               </div>
                             )}
+                            <span className="text-[11px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline">
+                              View Order Details →
+                            </span>
                           </div>
                         </div>
 
-                        {/* Rate & Review This Dress — strictly for Delivered Ready-Made dresses */}
+                        {/* Rate & Review — strictly for Delivered orders */}
                         {order.order_status === 'Delivered' &&
-                          item.product_type === 'ready_to_ship' &&
                           Boolean(item.product_id) &&
                           customerToken && (
-                            <div className="pt-3 mt-1 border-t border-[#E8E4DC]/80 dark:border-[#27272C]/80">
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              className="pt-3 mt-1 border-t border-[#E8E4DC]/80 dark:border-[#27272C]/80 cursor-default"
+                            >
                               {activeReviewItemId === item.id ? (
                                 <div className="space-y-3">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex items-center gap-1.5 min-w-0 text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
                                       <Star className="w-3.5 h-3.5 shrink-0 text-[#D97706] fill-current" />
                                       <span className="break-words">
-                                        {item.review ? 'Edit Your Dress Review' : 'Rate & Review This Dress'}
+                                        {item.review ? 'Edit Your Review' : 'Rate & Review'}
                                       </span>
                                     </div>
                                     <button
@@ -2259,8 +2127,8 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                       });
                                       showToast(
                                         item.review
-                                          ? 'Your dress feedback has been updated.'
-                                          : 'Thank you! Your dress feedback has been submitted.'
+                                          ? 'Review Updated!'
+                                          : 'Review Submitted! Thank you for sharing your experience.'
                                       );
                                       await loadOrders();
                                     }}
@@ -2338,8 +2206,11 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                   <div className="space-y-1.5">
                                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
                                       <Star className="w-3.5 h-3.5 text-[#D97706] fill-current" />
-                                      <span>Rate &amp; Review This Dress</span>
+                                      <span>Rate &amp; Review</span>
                                     </div>
+                                    <p className="text-xs text-[#57544F] dark:text-[#B5B0A8]">
+                                      Your order has been delivered! We hope you love your dress. Please share your experience.
+                                    </p>
                                     <AnimatedStarRating
                                       value={prefillStarByItemId[item.id] || 0}
                                       onChange={(star) => {
@@ -2356,10 +2227,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                                     type="button"
                                     onClick={() => setActiveReviewItemId(item.id)}
                                     disabled={!item.product_slug}
-                                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 shrink-0"
                                   >
                                     <Star className="w-3.5 h-3.5" />
-                                    <span>Write Your Review</span>
+                                    <span>Rate &amp; Review</span>
                                   </button>
                                 </div>
                               )}
@@ -2829,6 +2700,258 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
           })}
         </div>
       )}
+
+      {orderDetailTarget && (() => {
+        const activeOrder = orderDetailTarget.order;
+        const activeItem = orderDetailTarget.item;
+        const matchedMeasurement = activeOrder.measurements?.find(
+          (m) => m.order_item_id === activeItem.id
+        );
+        const addr = activeOrder.deliveryAddress || null;
+        const deliveryChargeValue = Number(activeOrder.delivery_charge || 0);
+        const productSubtotal = Number(activeItem.unit_price || 0) * Number(activeItem.quantity || 1);
+        const measurementEntries = matchedMeasurement
+          ? [
+              ['Chest', matchedMeasurement.chest],
+              ['Waist', matchedMeasurement.waist],
+              ['Hips', matchedMeasurement.hips],
+              ['Shoulder', matchedMeasurement.shoulder],
+              ['Sleeve Length', matchedMeasurement.sleeve_length],
+              ['Dress Length', matchedMeasurement.dress_length],
+              ['Neck Depth', matchedMeasurement.neck_depth],
+              ['Armhole', matchedMeasurement.armhole],
+              ['Other', matchedMeasurement.other_measurements],
+            ].filter((entry): entry is [string, string] => Boolean(entry[1] && String(entry[1]).trim()))
+          : [];
+        const streetLines = addr?.fullDeliveryAddress
+          ? [addr.fullDeliveryAddress]
+          : [
+              [addr?.line1, addr?.line2].filter(Boolean).join(', '),
+              addr?.landmark ? `Landmark: ${addr.landmark}` : '',
+              [addr?.city, addr?.state, addr?.postalCode].filter(Boolean).join(', '),
+              addr?.country && addr.country !== 'India' ? addr.country : '',
+            ].filter(Boolean);
+        const formattedAddress = addr
+          ? [
+              addr.fullName || '',
+              addr.phone ? `Phone: ${addr.phone}` : '',
+              ...streetLines,
+            ].filter(Boolean)
+          : [];
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-details-modal-title"
+            className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+            onClick={() => setOrderDetailTarget(null)}
+          >
+            <div
+              className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 sm:p-6 space-y-5 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header with Prominent Order Number */}
+              <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                <div className="space-y-2 min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
+                    Order Details
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2
+                      id="order-details-modal-title"
+                      className="font-display text-2xl sm:text-[1.7rem] font-semibold text-[#141413] dark:text-[#F5F3EE] font-mono-tabular break-all"
+                    >
+                      Order Number: #{activeOrder.order_number}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOrderNumber(activeOrder.order_number)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-xs font-medium hover:border-[#8C1D2F] cursor-pointer"
+                    >
+                      {copiedOrderNumber ? (
+                        <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedOrderNumber ? 'Copied' : 'Copy Order Number'}</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="px-2 py-0.5 rounded bg-[#8C1D2F]/10 text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
+                      {activeOrder.order_status}
+                    </span>
+                    <span className="text-[#6B6862] dark:text-[#A39F97]">
+                      Ordered: {formatDate(activeOrder.created_at)}
+                    </span>
+                    {activeOrder.delivered_at && (
+                      <span className="text-[#166534] dark:text-[#86EFAC] font-medium">
+                        · Delivered: {formatDate(activeOrder.delivered_at)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOrderDetailTarget(null)}
+                  aria-label="Close order details"
+                  className="p-1.5 rounded-md hover:bg-[#EFECE6] dark:hover:bg-[#222228] cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {orderDetailLoading && (
+                <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">Refreshing latest order details…</p>
+              )}
+              {orderDetailError && (
+                <div className="p-2.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-xs text-[#991B1B] dark:text-[#FCA5A5]">
+                  {orderDetailError}
+                </div>
+              )}
+
+              {/* Dress Summary */}
+              <div className="flex flex-col sm:flex-row gap-4 p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                <div className="w-24 h-32 rounded-md overflow-hidden shrink-0 bg-[#EFECE6] dark:bg-[#1E1E24]">
+                  <SmartImage
+                    src={activeItem.color_image_url}
+                    alt={activeItem.product_name}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="space-y-1.5 min-w-0 flex-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                      {activeItem.product_name}
+                    </h3>
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#EFECE6] dark:bg-[#222228] text-[#57544F] dark:text-[#C5C0B8]">
+                      {activeItem.product_type === 'custom_stitching' ? 'Custom Stitching' : 'Ready-to-Ship'}
+                    </span>
+                  </div>
+                  {activeItem.color_name && (
+                    <p className="inline-flex items-center gap-1.5 text-[#57544F] dark:text-[#B5B0A8]">
+                      {activeItem.color_hex && (
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                          style={{ backgroundColor: activeItem.color_hex }}
+                        />
+                      )}
+                      <span>
+                        Selected Colour:{' '}
+                        <strong className="text-[#141413] dark:text-[#F5F3EE]">{activeItem.color_name}</strong>
+                      </span>
+                    </p>
+                  )}
+                  <p className="text-[#57544F] dark:text-[#B5B0A8]">
+                    Size:{' '}
+                    <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                      {activeItem.size_code || matchedMeasurement?.standard_size || 'Standard'}
+                    </strong>
+                  </p>
+                  <p className="text-[#57544F] dark:text-[#B5B0A8]">
+                    Quantity:{' '}
+                    <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                      {activeItem.quantity}
+                    </strong>
+                  </p>
+                  <p className="text-[#57544F] dark:text-[#B5B0A8]">
+                    Product Price:{' '}
+                    <strong className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                      {formatINR(activeItem.unit_price)}
+                    </strong>
+                    {activeItem.quantity > 1 && (
+                      <span className="ml-1 font-mono-tabular">
+                        (Subtotal: {formatINR(productSubtotal)})
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Measurements (when applicable) */}
+              {matchedMeasurement && (measurementEntries.length > 0 || matchedMeasurement.custom_notes) && (
+                <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] space-y-2 text-xs">
+                  <p className="font-semibold text-[#141413] dark:text-[#F5F3EE] flex items-center gap-1.5">
+                    <Ruler className="w-3.5 h-3.5 text-[#8C1D2F]" />
+                    <span>Measurements ({matchedMeasurement.status})</span>
+                  </p>
+                  {measurementEntries.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {measurementEntries.map(([label, value]) => (
+                        <div key={label} className="p-2 rounded bg-[#FAF9F7] dark:bg-[#0E0E10]">
+                          <span className="text-[#6B6862] dark:text-[#A39F97] block">{label}</span>
+                          <span className="font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                            {value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {matchedMeasurement.custom_notes && (
+                    <p className="text-[#57544F] dark:text-[#B5B0A8]">
+                      Notes: {matchedMeasurement.custom_notes}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Price Breakdown */}
+              <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] space-y-2 text-xs">
+                <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">Payment Summary</p>
+                <div className="flex justify-between">
+                  <span className="text-[#6B6862] dark:text-[#A39F97]">
+                    Product Price ({activeItem.quantity} × {formatINR(activeItem.unit_price)})
+                  </span>
+                  <span className="font-mono-tabular font-medium">{formatINR(productSubtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#6B6862] dark:text-[#A39F97]">Delivery Charges</span>
+                  <span className="font-mono-tabular font-medium">
+                    {deliveryChargeValue <= 0 ? 'FREE' : formatINR(deliveryChargeValue)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-sm font-semibold">
+                  <span>Total Amount</span>
+                  <span className="font-mono-tabular">{formatINR(activeOrder.total_amount)}</span>
+                </div>
+                <div className="flex justify-between text-[#57544F] dark:text-[#B5B0A8]">
+                  <span>Payment Method</span>
+                  <span className="font-medium">
+                    {String(activeOrder.paymentMethod || activeOrder.payment_method || 'COD').toUpperCase() === 'COD'
+                      ? 'Cash on Delivery (COD)'
+                      : String(activeOrder.paymentMethod || activeOrder.payment_method || 'COD').toUpperCase()}
+                  </span>
+                </div>
+              </div>
+
+              {/* Delivery Address */}
+              {formattedAddress.length > 0 && (
+                <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] space-y-1 text-xs">
+                  <p className="font-semibold text-[#141413] dark:text-[#F5F3EE] flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#8C1D2F]" />
+                    <span>Delivery Address</span>
+                  </p>
+                  <div className="text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                    {formattedAddress.map((line, idx) => (
+                      <p key={idx}>{line}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setOrderDetailTarget(null)}
+                  className="px-4 py-2 rounded-lg bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-semibold hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {returnModalTarget && customerToken && (
         <CustomerReturnModal

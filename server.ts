@@ -11,7 +11,13 @@ import { logger, requestContextAndLoggingMiddleware } from './src/server/logger.
 import { checkDatabaseHealth, incrementCounter, recordRequestSample } from './src/server/monitoring.ts';
 import { rateLimitMiddleware } from './src/server/rateLimit.ts';
 import { registerApiRoutes } from './src/server/routes.ts';
-import { corsAllowlistMiddleware, securityHeadersMiddleware } from './src/server/security.ts';
+import {
+  corsAllowlistMiddleware,
+  csrfProtectionMiddleware,
+  securityHeadersMiddleware,
+  suspiciousRequestMonitorMiddleware,
+} from './src/server/security.ts';
+import { recordSecurityEvent } from './src/server/securityEvents.ts';
 
 dotenv.config({ quiet: true });
 
@@ -46,6 +52,19 @@ async function startServer(): Promise<void> {
 
   app.use(securityHeadersMiddleware);
   app.use(corsAllowlistMiddleware);
+  app.use(
+    suspiciousRequestMonitorMiddleware((info) => {
+      recordSecurityEvent({
+        eventType: 'suspicious_request_pattern',
+        severity: 'warn',
+        ip: info.ip,
+        userAgent: info.userAgent,
+        path: info.path,
+        detail: `Suspicious request pattern detected on ${info.method} ${info.path}`,
+      });
+    })
+  );
+  app.use(csrfProtectionMiddleware);
   app.use(requestContextAndLoggingMiddleware(recordRequestSample));
 
   // Public liveness check (no internal details exposed)

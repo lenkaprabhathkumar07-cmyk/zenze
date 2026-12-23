@@ -1187,7 +1187,7 @@ export function registerPreRequestRoutes(app: Express): void {
               slug, product_code, name, product_type, category_id, collection_name, description,
               is_published, is_trending, is_new_arrival, approval_status, approved_by, approved_at,
               preparation_or_stitching_time, return_policy, advance_percentage
-            ) VALUES (?, ?, ?, 'ready_to_ship', ?, 'ZENZE Pre-Request', ?, 1, 0, 1, 'approved', ?, ?, '2-4 business days', '7-day exchange on unworn garments with tags intact.', 30)
+            ) VALUES (?, ?, ?, 'ready_to_ship', ?, 'ZENZE Pre-Request', ?, 1, 0, 1, 'approved', ?, ?, '2-4 business days', 'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.', 30)
           `)
           .run(
             productSlug,

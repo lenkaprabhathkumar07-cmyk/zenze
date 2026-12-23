@@ -996,10 +996,29 @@ export function AdminReturnManagement({
                       )}
                     </div>
                     <div className="text-xs text-[#6B6862] mt-1">
-                      Order <strong className="font-mono-tabular">{selected.orderNumber}</strong> · Delivered{' '}
+                      Order <strong className="font-mono-tabular">{selected.orderNumber}</strong> · Requested{' '}
+                      {formatDate(selected.createdAt)} · Delivered{' '}
                       {formatDate(selected.deliveredAtSnapshot)} · Return Deadline{' '}
                       {formatDate(selected.returnDeadlineAt)}
                     </div>
+                    {(() => {
+                      const reqMs = parseSqliteOrIsoDate(selected.createdAt);
+                      const dlMs = parseSqliteOrIsoDate(selected.returnDeadlineAt);
+                      const eligible = Number.isFinite(reqMs) && Number.isFinite(dlMs) && reqMs <= dlMs;
+                      return (
+                        <div className="mt-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              eligible
+                                ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                : 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]'
+                            }`}
+                          >
+                            Return Eligibility: {eligible ? 'Eligible (Submitted within 3 calendar days)' : 'Expired (Submitted after 3 calendar day deadline)'}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {selected.pickupDeadlineAt && (
                       <div className="text-[11px] text-[#8C1D2F] dark:text-[#E06D7E] mt-0.5 font-medium">
                         2-Day Reverse Pickup Deadline: {formatDate(selected.pickupDeadlineAt)}
@@ -1116,8 +1135,10 @@ export function AdminReturnManagement({
                       </span>
                     )}
                   </div>
-                    <p className="text-[#57544F] dark:text-[#C5C0B8] leading-relaxed">
-                    “{selected.customerExplanation}”
+                  <p className="text-[#57544F] dark:text-[#C5C0B8] leading-relaxed">
+                    {selected.customerExplanation?.trim()
+                      ? `“${selected.customerExplanation}”`
+                      : 'No additional description provided by customer.'}
                   </p>
                   {selected.createdByRole && selected.createdByRole !== 'customer' && (
                     <div className="text-[11px] text-[#6B6862]">

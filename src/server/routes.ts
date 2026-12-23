@@ -4,14 +4,18 @@ import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
 import { db, generateUnique7DigitOrderNumber, UPLOAD_ROOT } from './db.ts';
 import {
+  ADMIN_SESSION_COOKIE_NAME,
+  CUSTOMER_SESSION_COOKIE_NAME,
   clearAdminSessionCookie,
   clearCustomerSessionCookie,
+  extractBearerJti,
   getAdminSetupState,
   getAdminUserFromSessionCookie,
   getCustomerUserFromSessionCookie,
   hashEnvSecretFingerprint,
   hashPassword,
   isDevAdminBypassAllowed,
+  isStrongAdminPassword,
   issueDevBypassAdminSession,
   normalizeEnvEmail,
   normalizeEnvSecret,
@@ -20,13 +24,27 @@ import {
   requireAuth,
   requireDriver,
   requirePermission,
+  revokeAllAdminSessions,
+  revokeSessionFromToken,
   setAdminSessionCookie,
   setCustomerSessionCookie,
   signAuthToken,
+  signMfaChallengeToken,
   verifyMeasurementToken,
+  verifyMfaChallengeToken,
   verifyPassword,
   type AuthenticatedRequest,
 } from './auth.ts';
+import { getAdminMfaStatus, verifyAdminMfaLoginCode } from './mfa.ts';
+import { hashClientIp } from './logger.ts';
+import { matchesImageMagicBytesForMime } from './security.ts';
+import {
+  checkAdminLoginLockout,
+  clearAdminLoginFailures,
+  recordAdminLoginFailure,
+  recordCustomerLoginFailure,
+  recordSecurityEvent,
+} from './securityEvents.ts';
 import {
   normalizePhoneNumber,
   type NormalizedPhone,
@@ -61,16 +79,10 @@ import {
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
 } from './mysteryService.ts';
-import {
-  qualifyReferralVisitOrSignup,
-  registerSmartAdminAndTaskRoutes,
-} from './smartRoutes.ts';
+import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
+import { registerVideoRoutes } from './videoRoutes.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
-
-function hashSignal(raw: string): string {
-  return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 16);
-}
 import {
   addSalaryAdjustment,
   ALLOWED_JOB_ROLES,
@@ -160,7 +172,7 @@ import {
   isSafeReturnImageUrl,
   recordCustomerReturnNotification,
   RETURN_REASON_CATALOG,
-  THREE_DAYS_MS,
+  computeThreeCalendarDayDeadline,
 } from './returns.ts';
 import {
   generateCustomDesignRequestNumber,
@@ -203,21 +215,15 @@ import type {
 import {
   createVerifiedReview,
   deleteAdminReview,
-  evaluateOrderReferralReward,
-  getCustomerReferralOverview,
   getCustomerReviewsByOrderItemIds,
   getPersonalizedRecommendations,
   getProductReviewsData,
-  getReferralProgramConfig,
   getSupportCenterSettings,
-  listAdminReferrals,
   listAdminReviews,
   listOrderStatusHistory,
   moderateReview,
   recordOrderStatusHistory,
   recordProductView,
-  registerCustomerReferral,
-  saveReferralProgramConfig,
   saveSupportCenterSettings,
   setManualOrderStatus,
   updateVerifiedReview,
@@ -352,11 +358,6 @@ function getRequestTaskSessionKey(req: Request): string {
   return '';
 }
 
-function generateCustomerReferralCode(userId: number): string {
-  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `ZK${String(userId).padStart(4, '0')}${suffix}`;
-}
-
 function mapAddressRow(row: Record<string, unknown>): Address {
   return {
     id: Number(row.id),
@@ -377,29 +378,21 @@ function mapAddressRow(row: Record<string, unknown>): Address {
 function ensureCustomerPreferences(userId: number, fullName: string, phone: string): CustomerPreferences {
   let row = db
     .prepare(
-      `SELECT preferred_language, preferred_payment_method, notify_order_updates, notify_promotions, referral_code
+      `SELECT preferred_language, preferred_payment_method, notify_order_updates, notify_promotions
        FROM customers WHERE user_id = ?`
     )
     .get(userId) as Record<string, unknown> | undefined;
 
   if (!row) {
-    const code = generateCustomerReferralCode(userId);
     db.prepare(
-      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, fullName, phone, phone, code);
+      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number) VALUES (?, ?, ?, ?)`
+    ).run(userId, fullName, phone, phone);
     return {
       preferredLanguage: 'en',
       preferredPaymentMethod: 'cod',
       notifyOrderUpdates: true,
       notifyPromotions: true,
-      referralCode: code,
     };
-  }
-
-  let referralCode = String(row.referral_code || '').trim();
-  if (!referralCode) {
-    referralCode = generateCustomerReferralCode(userId);
-    db.prepare(`UPDATE customers SET referral_code = ? WHERE user_id = ?`).run(referralCode, userId);
   }
 
   const lang = String(row.preferred_language || 'en');
@@ -409,7 +402,6 @@ function ensureCustomerPreferences(userId: number, fullName: string, phone: stri
     preferredPaymentMethod: 'cod',
     notifyOrderUpdates: row.notify_order_updates === undefined ? true : Boolean(row.notify_order_updates),
     notifyPromotions: row.notify_promotions === undefined ? true : Boolean(row.notify_promotions),
-    referralCode,
   };
 }
 
@@ -525,7 +517,7 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 export function registerApiRoutes(app: Express): void {
   const largeJsonParser = express.json({ limit: '20mb' });
   const defaultJsonParser = express.json({ limit: '2mb' });
-  const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
+  const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/admin\/videos|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
   app.use((req, res, next) => {
     if (LARGE_PAYLOAD_PATH_RE.test(req.path)) {
       largeJsonParser(req, res, next);
@@ -538,6 +530,10 @@ export function registerApiRoutes(app: Express): void {
     maxAge: '7d',
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; img-src 'self'; media-src 'self'; sandbox"
+      );
     },
   }));
 
@@ -974,8 +970,22 @@ export function registerApiRoutes(app: Express): void {
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo must be non-empty and under 5MB.' });
+      return;
+    }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      recordSecurityEvent({
+        eventType: 'invalid_upload_blocked',
+        severity: 'warn',
+        actorUserId: req.user?.id,
+        actorEmail: req.user?.email,
+        ip: req.ip || req.socket.remoteAddress,
+        userAgent: String(req.headers['user-agent'] || ''),
+        path: req.path,
+        detail: `Blocked review photo upload with mismatched content type (${mime}).`,
+      });
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
       return;
     }
     const safePrefix =
@@ -990,7 +1000,7 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -1277,7 +1287,6 @@ export function registerApiRoutes(app: Express): void {
       email,
       password,
       confirmPassword,
-      referralCode: inviteReferralCode,
       visitorKey,
     } = req.body as {
       fullName?: string;
@@ -1286,7 +1295,6 @@ export function registerApiRoutes(app: Express): void {
       email?: string;
       password?: string;
       confirmPassword?: string;
-      referralCode?: string;
       visitorKey?: string;
     };
 
@@ -1321,7 +1329,6 @@ export function registerApiRoutes(app: Express): void {
 
     const passwordHash = hashPassword(rawPass);
     let userId = 0;
-    let referralCode = '';
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -1349,10 +1356,9 @@ export function registerApiRoutes(app: Express): void {
         .run(cleanEmail, cleanName, norm.e164, norm.e164, passwordHash);
       userId = Number(info.lastInsertRowid);
 
-      referralCode = generateCustomerReferralCode(userId);
       db.prepare(
-        `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, referral_code) VALUES (?, ?, ?, ?, ?)`
-      ).run(userId, cleanName, norm.e164, norm.e164, referralCode);
+        `INSERT INTO customers (user_id, full_name, phone, whatsapp_number) VALUES (?, ?, ?, ?)`
+      ).run(userId, cleanName, norm.e164, norm.e164);
 
       db.exec('COMMIT');
     } catch (err) {
@@ -1367,32 +1373,6 @@ export function registerApiRoutes(app: Express): void {
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
       bindGuestMysterySessionToUser(incomingTaskKey, userId);
-    }
-
-    if (inviteReferralCode && String(inviteReferralCode).trim()) {
-      const cleanInvite = String(inviteReferralCode).trim().toUpperCase();
-      const ipHash = hashSignal(req.ip || req.socket.remoteAddress || 'unknown');
-      const uaHash = hashSignal(String(req.headers['user-agent'] || 'ua'));
-      if (cleanInvite.startsWith('ZENZE-')) {
-        qualifyReferralVisitOrSignup({
-          referralCode: cleanInvite,
-          visitorKey: incomingTaskKey,
-          visitorUserId: userId,
-          visitorEmail: cleanEmail,
-          ipHash,
-          uaHash,
-          isSignup: true,
-        });
-      } else {
-        registerCustomerReferral({
-          referralCode: cleanInvite,
-          newUserId: userId,
-          newUserEmail: cleanEmail,
-          newUserPhone: norm.e164,
-          ipHash,
-          uaHash,
-        });
-      }
     }
 
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
@@ -1412,7 +1392,6 @@ export function registerApiRoutes(app: Express): void {
         preferredPaymentMethod: 'cod',
         notifyOrderUpdates: true,
         notifyPromotions: true,
-        referralCode,
       },
     });
   });
@@ -1449,6 +1428,11 @@ export function registerApiRoutes(app: Express): void {
     }
 
     if (!userRow || !verifyPassword(rawPass, String(userRow.password_hash))) {
+      recordCustomerLoginFailure(
+        rawIdentifier,
+        String(req.ip || req.socket.remoteAddress || 'unknown'),
+        String(req.headers['user-agent'] || '')
+      );
       res.status(401).json({ error: 'Invalid phone number/email or password.' });
       return;
     }
@@ -1502,6 +1486,19 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const cookieHeader = String(req.headers.cookie || '');
+    const m = cookieHeader.match(new RegExp(`(?:^|;\\s*)${CUSTOMER_SESSION_COOKIE_NAME}=([^;]+)`));
+    if (m?.[1]) {
+      try {
+        revokeSessionFromToken(decodeURIComponent(m[1]), 'customer_logout');
+      } catch {
+        // ignore malformed cookie
+      }
+    }
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      revokeSessionFromToken(authHeader.slice(7).trim(), 'customer_logout');
+    }
     clearCustomerSessionCookie(req, res);
     res.json({ ok: true });
   });
@@ -1555,12 +1552,24 @@ export function registerApiRoutes(app: Express): void {
           return;
         }
       } catch {
-        // reject malformed origin if header was explicitly sent
         if (req.headers['x-requested-with'] !== 'fetch') {
           res.status(403).json({ error: 'Invalid origin header.' });
           return;
         }
       }
+    }
+    const cookieHeader = String(req.headers.cookie || '');
+    const m = cookieHeader.match(new RegExp(`(?:^|;\\s*)${ADMIN_SESSION_COOKIE_NAME}=([^;]+)`));
+    if (m?.[1]) {
+      try {
+        revokeSessionFromToken(decodeURIComponent(m[1]), 'admin_logout');
+      } catch {
+        // ignore malformed cookie
+      }
+    }
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      revokeSessionFromToken(authHeader.slice(7).trim(), 'admin_logout');
     }
     clearAdminSessionCookie(req, res);
     res.json({ ok: true });
@@ -1582,8 +1591,13 @@ export function registerApiRoutes(app: Express): void {
     const rawPass = String(password || '');
     const cleanName = String(name || 'ZENZE Owner').trim();
 
-    if (!cleanEmail || !cleanEmail.includes('@') || rawPass.length < 8) {
-      res.status(400).json({ error: 'Provide a valid admin email and strong password (min 8 characters).' });
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      res.status(400).json({ error: 'Provide a valid administrator email address.' });
+      return;
+    }
+    const pwCheck = isStrongAdminPassword(rawPass);
+    if (!pwCheck.valid) {
+      res.status(400).json({ error: pwCheck.error || 'Use a stronger administrator password.' });
       return;
     }
 
@@ -1598,8 +1612,23 @@ export function registerApiRoutes(app: Express): void {
       .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, ?, '', ?, 'admin')`)
       .run(cleanEmail, cleanName, hash);
     const adminId = Number(info.lastInsertRowid);
-    const token = signAuthToken({ id: adminId, email: cleanEmail, role: 'admin' });
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+    const token = signAuthToken(
+      { id: adminId, email: cleanEmail, role: 'admin' },
+      { ipHash: hashClientIp(ip), userAgent: ua }
+    );
     setAdminSessionCookie(req, res, token);
+    recordSecurityEvent({
+      eventType: 'admin_account_claimed',
+      severity: 'info',
+      actorUserId: adminId,
+      actorEmail: cleanEmail,
+      ip,
+      userAgent: ua,
+      path: req.path,
+      detail: 'Primary administrator account was initialized via first-run setup.',
+    });
 
     res.status(201).json({
       token,
@@ -1611,11 +1640,73 @@ export function registerApiRoutes(app: Express): void {
     const { email, password } = req.body as { email?: string; password?: string };
     const cleanEmail = String(email || '').trim().toLowerCase();
     const rawPass = String(password || '');
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
 
     if (!cleanEmail || !cleanEmail.includes('@') || !rawPass) {
       res.status(400).json({ error: 'Administrator email and password are required.' });
       return;
     }
+
+    const lockout = checkAdminLoginLockout(cleanEmail, ip);
+    if (lockout.locked) {
+      res.setHeader('Retry-After', String(lockout.retryAfterSec));
+      res.status(429).json({
+        error: `Admin sign-in is temporarily locked due to repeated failed attempts. Try again in ${Math.ceil(
+          lockout.retryAfterSec / 60
+        )} minute(s).`,
+      });
+      return;
+    }
+
+    const completeAdminLogin = (adminId: number, adminEmail: string, adminName: string, adminPhone: string) => {
+      clearAdminLoginFailures(cleanEmail, ip);
+      const mfaStatus = getAdminMfaStatus(adminId);
+      if (mfaStatus.enabled) {
+        recordSecurityEvent({
+          eventType: 'admin_mfa_challenge_issued',
+          severity: 'info',
+          actorUserId: adminId,
+          actorEmail: adminEmail,
+          ip,
+          userAgent: ua,
+          path: req.path,
+          detail: 'Password verified; awaiting administrator TOTP MFA verification.',
+        });
+        res.json({
+          mfaRequired: true,
+          mfaChallengeToken: signMfaChallengeToken(adminId, adminEmail),
+          email: adminEmail,
+        });
+        return;
+      }
+
+      const token = signAuthToken(
+        { id: adminId, email: adminEmail, role: 'admin' },
+        { ipHash: hashClientIp(ip), userAgent: ua }
+      );
+      setAdminSessionCookie(req, res, token);
+      recordSecurityEvent({
+        eventType: 'admin_login_success',
+        severity: 'info',
+        actorUserId: adminId,
+        actorEmail: adminEmail,
+        ip,
+        userAgent: ua,
+        path: req.path,
+        detail: 'Administrator signed in successfully.',
+      });
+      res.json({
+        token,
+        user: {
+          id: adminId,
+          email: adminEmail,
+          name: adminName,
+          phone: adminPhone,
+          role: 'admin',
+        },
+      });
+    };
 
     const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
     const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
@@ -1686,6 +1777,7 @@ export function registerApiRoutes(app: Express): void {
           }
         } else {
           if (!adminRow.is_active) {
+            recordAdminLoginFailure(cleanEmail, ip, ua, 'account_deactivated');
             res.status(403).json({ error: 'Administrator account is deactivated.' });
             return;
           }
@@ -1694,20 +1786,12 @@ export function registerApiRoutes(app: Express): void {
           );
         }
 
-        const adminId = Number(adminRow.id);
-        const adminEmail = String(adminRow.email);
-        const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
-        setAdminSessionCookie(req, res, token);
-        res.json({
-          token,
-          user: {
-            id: adminId,
-            email: adminEmail,
-            name: String(adminRow.name),
-            phone: String(adminRow.phone || ''),
-            role: 'admin',
-          },
-        });
+        completeAdminLogin(
+          Number(adminRow.id),
+          String(adminRow.email),
+          String(adminRow.name),
+          String(adminRow.phone || '')
+        );
         return;
       }
     }
@@ -1717,36 +1801,127 @@ export function registerApiRoutes(app: Express): void {
       .get(cleanEmail) as Record<string, unknown> | undefined;
 
     if (!dbAdminRow) {
-      res.status(401).json({ error: 'Invalid administrator credentials.' });
+      const fail = recordAdminLoginFailure(cleanEmail, ip, ua, 'invalid_account');
+      res.status(fail.lockedOut ? 429 : 401).json({
+        error: fail.lockedOut
+          ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
+          : 'Invalid administrator credentials.',
+      });
       return;
     }
 
     if (!dbAdminRow.is_active) {
+      recordAdminLoginFailure(cleanEmail, ip, ua, 'account_deactivated');
       res.status(403).json({ error: 'Administrator account is deactivated.' });
       return;
     }
 
     if (!verifyPassword(rawPass, String(dbAdminRow.password_hash))) {
-      res.status(401).json({ error: 'Invalid administrator credentials.' });
+      const fail = recordAdminLoginFailure(cleanEmail, ip, ua, 'invalid_password');
+      res.status(fail.lockedOut ? 429 : 401).json({
+        error: fail.lockedOut
+          ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
+          : 'Invalid administrator credentials.',
+      });
       return;
     }
 
     const adminId = Number(dbAdminRow.id);
-    const adminEmail = String(dbAdminRow.email);
     db.prepare(`UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(
       adminId
     );
-    const token = signAuthToken({ id: adminId, email: adminEmail, role: 'admin' });
+    completeAdminLogin(
+      adminId,
+      String(dbAdminRow.email),
+      String(dbAdminRow.name),
+      String(dbAdminRow.phone || '')
+    );
+  });
+
+  app.post('/api/auth/admin/mfa/verify', (req: Request, res: Response) => {
+    const { mfaChallengeToken, code } = req.body as { mfaChallengeToken?: string; code?: string };
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+
+    const challenge = verifyMfaChallengeToken(String(mfaChallengeToken || ''));
+    if (!challenge) {
+      res.status(401).json({ error: 'MFA verification challenge expired or is invalid. Please sign in again.' });
+      return;
+    }
+
+    const lockout = checkAdminLoginLockout(challenge.email, ip);
+    if (lockout.locked) {
+      res.setHeader('Retry-After', String(lockout.retryAfterSec));
+      res.status(429).json({
+        error: 'Too many failed verification attempts. Admin sign-in is temporarily locked.',
+      });
+      return;
+    }
+
+    const verify = verifyAdminMfaLoginCode(challenge.uid, String(code || ''));
+    if (!verify.ok) {
+      const fail = recordAdminLoginFailure(challenge.email, ip, ua, 'mfa_failed');
+      recordSecurityEvent({
+        eventType: 'admin_mfa_failed',
+        severity: fail.lockedOut ? 'critical' : 'warn',
+        actorUserId: challenge.uid,
+        actorEmail: challenge.email,
+        ip,
+        userAgent: ua,
+        path: req.path,
+        detail: 'Invalid administrator MFA code submitted.',
+      });
+      res.status(fail.lockedOut ? 429 : 401).json({
+        error: fail.lockedOut
+          ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
+          : 'Invalid authenticator code or recovery code.',
+      });
+      return;
+    }
+
+    const adminRow = db
+      .prepare(`SELECT id, email, name, phone, is_active FROM users WHERE id = ? AND role = 'admin' LIMIT 1`)
+      .get(challenge.uid) as
+      | { id: number; email: string; name: string; phone: string; is_active: number }
+      | undefined;
+    if (!adminRow || !adminRow.is_active) {
+      res.status(403).json({ error: 'Administrator account is inactive.' });
+      return;
+    }
+
+    clearAdminLoginFailures(challenge.email, ip);
+    const token = signAuthToken(
+      { id: adminRow.id, email: adminRow.email, role: 'admin' },
+      { ipHash: hashClientIp(ip), userAgent: ua }
+    );
     setAdminSessionCookie(req, res, token);
+    recordSecurityEvent({
+      eventType: 'admin_login_mfa_success',
+      severity: verify.method === 'recovery' ? 'warn' : 'info',
+      actorUserId: adminRow.id,
+      actorEmail: adminRow.email,
+      ip,
+      userAgent: ua,
+      path: req.path,
+      detail:
+        verify.method === 'recovery'
+          ? `Administrator signed in using a recovery code (${verify.recoveryCodesRemaining ?? 0} remaining).`
+          : 'Administrator signed in with TOTP MFA verification.',
+      sendAlert: verify.method === 'recovery',
+    });
+
     res.json({
       token,
       user: {
-        id: adminId,
-        email: adminEmail,
-        name: String(dbAdminRow.name),
-        phone: String(dbAdminRow.phone || ''),
+        id: adminRow.id,
+        email: adminRow.email,
+        name: adminRow.name,
+        phone: adminRow.phone || '',
         role: 'admin',
       },
+      ...(verify.method === 'recovery'
+        ? { recoveryCodesRemaining: verify.recoveryCodesRemaining }
+        : {}),
     });
   });
 
@@ -1758,8 +1933,13 @@ export function registerApiRoutes(app: Express): void {
     const rawCurrent = String(currentPassword || '');
     const rawNew = String(newPassword || '');
 
-    if (!rawCurrent || rawNew.length < 8) {
-      res.status(400).json({ error: 'Current password and a new password (min 8 characters) are required.' });
+    if (!rawCurrent) {
+      res.status(400).json({ error: 'Current password is required.' });
+      return;
+    }
+    const pwCheck = isStrongAdminPassword(rawNew);
+    if (!pwCheck.valid) {
+      res.status(400).json({ error: pwCheck.error || 'Use a stronger administrator password.' });
       return;
     }
 
@@ -1798,8 +1978,27 @@ export function registerApiRoutes(app: Express): void {
       );
     }
 
-    const token = signAuthToken({ id: adminRow.id, email: adminRow.email, role: 'admin' });
+    // Revoke all previous admin sessions and issue a fresh token
+    const currentJti = extractBearerJti(req);
+    revokeAllAdminSessions(null, 'admin_password_changed');
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+    const token = signAuthToken(
+      { id: adminRow.id, email: adminRow.email, role: 'admin' },
+      { ipHash: hashClientIp(ip), userAgent: ua }
+    );
     setAdminSessionCookie(req, res, token);
+    recordSecurityEvent({
+      eventType: 'admin_password_changed',
+      severity: 'warn',
+      actorUserId: adminRow.id,
+      actorEmail: adminRow.email,
+      ip,
+      userAgent: ua,
+      path: req.path,
+      detail: `Administrator password rotated${currentJti ? ' and prior active sessions revoked' : ''}.`,
+      sendAlert: true,
+    });
     res.json({
       updated: true,
       token,
@@ -2105,7 +2304,6 @@ export function registerApiRoutes(app: Express): void {
         preferredPaymentMethod: nextPay as PreferredPaymentMethod,
         notifyOrderUpdates: nextNotifyOrder,
         notifyPromotions: nextNotifyPromo,
-        referralCode: current.referralCode,
       },
     });
   });
@@ -2211,12 +2409,6 @@ export function registerApiRoutes(app: Express): void {
           ? 'Style Insider'
           : 'Member';
 
-    const referralSummary = getCustomerReferralOverview(
-      user.id,
-      preferences.referralCode,
-      getAppBaseUrl(req)
-    );
-
     const rewards: CustomerRewardsSummary = {
       completedOrdersCount,
       totalOrdersCount,
@@ -2225,15 +2417,6 @@ export function registerApiRoutes(app: Express): void {
       firstOrderEligible,
       memberTier,
       unlockedCouponsCount: availableCoupons.filter((c) => c.isEligible).length,
-      referralCode: preferences.referralCode,
-      rewardBalance: referralSummary.rewardBalance,
-      totalEarnedRewards: referralSummary.totalEarnedRewards,
-      pendingReferralRewards: referralSummary.pendingReferralRewards,
-      referralLink: referralSummary.referralLink,
-      referralStats: referralSummary.referralStats,
-      eligibilityConfig: referralSummary.eligibilityConfig,
-      referralHistory: referralSummary.referralHistory,
-      rewardTransactions: referralSummary.rewardTransactions,
     };
 
     const notifRows = db
@@ -2403,11 +2586,6 @@ export function registerApiRoutes(app: Express): void {
       }
     }
     res.json({ deleted: true });
-  });
-
-  app.get('/api/account/referrals', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const prefs = ensureCustomerPreferences(req.user!.id, req.user!.name, req.user!.phone);
-    res.json(getCustomerReferralOverview(req.user!.id, prefs.referralCode, getAppBaseUrl(req)));
   });
 
   app.get('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -3238,8 +3416,6 @@ export function registerApiRoutes(app: Express): void {
         }
       }
 
-      evaluateOrderReferralReward(orderId);
-
       const codReferenceId = `cod_${crypto.randomBytes(6).toString('hex')}`;
       const payRes = db
         .prepare(
@@ -3694,6 +3870,74 @@ export function registerApiRoutes(app: Express): void {
     res.json({ orders: hydrated });
   });
 
+  app.get('/api/orders/by-id/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Valid order ID is required.' });
+      return;
+    }
+    const ownCheck = db
+      .prepare(`SELECT id FROM orders WHERE id = ? AND user_id = ? LIMIT 1`)
+      .get(orderId, req.user!.id) as { id: number } | undefined;
+    if (!ownCheck) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    evaluateAndApplyDelayedDeliveryBenefits({ orderId });
+    const order = db
+      .prepare(`SELECT * FROM orders WHERE id = ? AND user_id = ? LIMIT 1`)
+      .get(orderId, req.user!.id) as Record<string, unknown> | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const itemsRaw = db
+      .prepare(
+        `SELECT oi.*, p.slug AS product_slug
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = ?`
+      )
+      .all(orderId) as Array<Record<string, unknown>>;
+    const reviewsByItemId = getCustomerReviewsByOrderItemIds(
+      req.user!.id,
+      itemsRaw.map((i) => Number(i.id))
+    );
+    const items: Array<Record<string, unknown>> = itemsRaw.map((i) => ({
+      ...i,
+      review: reviewsByItemId[Number(i.id)] || null,
+    }));
+    const measurements = db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(orderId);
+    const returnRows = db
+      .prepare(`SELECT * FROM return_requests WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC`)
+      .all(orderId, req.user!.id) as Array<Record<string, unknown>>;
+    const returnRequests = returnRows.map((rr) => hydrateReturnRequest(rr, false));
+    const statusHistory = listOrderStatusHistory(orderId);
+    const returnEligibilityByItemId: Record<number, ReturnType<typeof computeOrderItemEligibility>> = {};
+    for (const item of items) {
+      const itemId = Number(item.id);
+      returnEligibilityByItemId[itemId] = computeOrderItemEligibility({
+        orderStatus: String(order.order_status),
+        deliveredAt: order.delivered_at ? String(order.delivered_at) : null,
+        orderItemId: itemId,
+        productType: item.product_type as ProductType,
+      });
+    }
+    res.json({
+      order: {
+        ...order,
+        paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
+        deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
+        items,
+        measurements,
+        returnEligibilityByItemId,
+        returnRequests,
+        statusHistory,
+      },
+    });
+  });
+
   app.get('/api/orders/:orderNumber', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const initialOrder = db
       .prepare(`SELECT id FROM orders WHERE order_number = ? AND user_id = ?`)
@@ -3743,6 +3987,17 @@ export function registerApiRoutes(app: Express): void {
         manualWhatsAppUrl: buildManualWhatsAppUrl(String(n.recipient_phone), String(n.message_body)),
       }));
 
+    const returnEligibilityByItemId: Record<number, ReturnType<typeof computeOrderItemEligibility>> = {};
+    for (const item of items) {
+      const itemId = Number(item.id);
+      returnEligibilityByItemId[itemId] = computeOrderItemEligibility({
+        orderStatus: String(order.order_status),
+        deliveredAt: order.delivered_at ? String(order.delivered_at) : null,
+        orderItemId: itemId,
+        productType: item.product_type as ProductType,
+      });
+    }
+
     res.json({
       order: {
         ...order,
@@ -3754,6 +4009,7 @@ export function registerApiRoutes(app: Express): void {
         customizations,
         payments,
         refunds,
+        returnEligibilityByItemId,
         returnRequests,
         statusHistory,
         notifications,
@@ -3837,8 +4093,22 @@ export function registerApiRoutes(app: Express): void {
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo must be non-empty and under 5MB.' });
+      return;
+    }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      recordSecurityEvent({
+        eventType: 'invalid_upload_blocked',
+        severity: 'warn',
+        actorUserId: req.user?.id,
+        actorEmail: req.user?.email,
+        ip: req.ip || req.socket.remoteAddress,
+        userAgent: String(req.headers['user-agent'] || ''),
+        path: req.path,
+        detail: `Blocked return photo upload with mismatched content type (${mime}).`,
+      });
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
       return;
     }
     const safePrefix =
@@ -3852,7 +4122,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -3932,18 +4202,11 @@ export function registerApiRoutes(app: Express): void {
     const requestType: ReturnRequestType = body.requestType === 'exchange' ? 'exchange' : 'return';
     const reasonCode = String(body.reasonCode || '') as ReturnReasonCode;
     const customerExplanation = String(body.customerExplanation || '').trim();
-    const hasOriginalPackaging = body.hasOriginalPackaging === true;
+    const hasOriginalPackaging = body.hasOriginalPackaging !== false;
 
     if (requestType === 'exchange') {
       res.status(400).json({
         error: 'ZENZE does not provide product exchanges. Please submit a return request instead.',
-      });
-      return;
-    }
-    if (!hasOriginalPackaging) {
-      res.status(400).json({
-        error:
-          'Please confirm that you have the original ZENZE packaging box and will return the dress in its original packaging.',
       });
       return;
     }
@@ -3954,11 +4217,11 @@ export function registerApiRoutes(app: Express): void {
     }
     const reasonMeta = RETURN_REASON_CATALOG[reasonCode];
     if (!reasonMeta) {
-      res.status(400).json({ error: 'Please select a valid return or exchange reason.' });
+      res.status(400).json({ error: 'Please select a valid return reason.' });
       return;
     }
-    if (customerExplanation.length < 10) {
-      res.status(400).json({ error: 'Please provide a detailed explanation (at least 10 characters).' });
+    if (customerExplanation.length > 2000) {
+      res.status(400).json({ error: 'Return description must be 2000 characters or fewer.' });
       return;
     }
 
@@ -3994,7 +4257,7 @@ export function registerApiRoutes(app: Express): void {
     if (isCustomStitching && !reasonMeta.customStitchingAllowed) {
       res.status(400).json({
         error:
-          'Ordinary change-of-mind or standard size returns are not permitted for custom-stitched garments. Please select Defective stitching, Incorrect measurements against confirmed specifications, Damaged product, Wrong product, Different from product description, or Quality issue for Admin review.',
+          'Ordinary change-of-mind returns are not permitted for custom-stitched garments. Please select another reason for Admin review.',
       });
       return;
     }
@@ -4014,6 +4277,16 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Return requests are only permitted after the order has been delivered.' });
       return;
     }
+    if (!eligibility.deliveredAt || !eligibility.returnDeadlineAt) {
+      res.status(400).json({ error: 'Delivery timestamp is missing for this order. Please contact Customer Care.' });
+      return;
+    }
+    if (!eligibility.withinStandardWindow) {
+      res.status(400).json({
+        error: 'Return period has expired. Returns are accepted only within 3 calendar days of delivery.',
+      });
+      return;
+    }
     if (eligibility.hasActiveRequest) {
       res.status(409).json({
         error: `A return request (${eligibility.activeReturnNumber}) has already been submitted for this order item.`,
@@ -4022,8 +4295,8 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const isStatutoryException = reasonMeta.isStatutory;
-    const deliveredSnapshot = eligibility.deliveredAt || String(order.delivered_at || order.created_at || new Date().toISOString());
-    const deadlineSnapshot = eligibility.returnDeadlineAt || new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const deliveredSnapshot = eligibility.deliveredAt;
+    const deadlineSnapshot = eligibility.returnDeadlineAt;
 
     const returnNumber = generateReturnNumber();
     let createdReturnId = 0;
@@ -4060,7 +4333,7 @@ export function registerApiRoutes(app: Express): void {
             customer_explanation, is_statutory_exception, is_custom_stitching,
             delivered_at_snapshot, return_deadline_at, status, customer_comment,
             has_original_packaging, refund_approved, allow_re_request
-          ) VALUES (?, ?, ?, 'return', ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?, 1, 0, 0)`
+          ) VALUES (?, ?, ?, 'return', ?, ?, ?, ?, ?, ?, ?, 'Return Requested', ?, ?, 0, 0)`
         )
         .run(
           returnNumber,
@@ -4073,7 +4346,8 @@ export function registerApiRoutes(app: Express): void {
           isCustomStitching ? 1 : 0,
           deliveredSnapshot,
           deadlineSnapshot,
-          'Return request received and awaiting Admin review. Submission does not automatically approve a return or refund.'
+          'Return request received and awaiting Admin review. Submission does not automatically approve a return or refund.',
+          hasOriginalPackaging ? 1 : 0
         );
       createdReturnId = Number(reqInsert.lastInsertRowid);
 
@@ -4134,11 +4408,9 @@ export function registerApiRoutes(app: Express): void {
         createdReturnId
       );
 
-      const historyNoteParts = [`Submitted return request for ${String(item.product_name)} (${reasonMeta.label}). Original ZENZE packaging box confirmed.`];
+      const historyNoteParts = [`Submitted return request for ${String(item.product_name)} (${reasonMeta.label}) within the 3 calendar day return window.`];
       if (isCustomStitching) {
-        historyNoteParts.push('Custom-stitched item defect/specification complaint routed for manual Admin review.');
-      } else if (isStatutoryException) {
-        historyNoteParts.push('Submitted beyond standard 3-day window under statutory consumer protection review.');
+        historyNoteParts.push('Custom-stitched item return routed for manual Admin review.');
       }
       db.prepare(
         `INSERT INTO return_status_history (
@@ -4473,8 +4745,22 @@ export function registerApiRoutes(app: Express): void {
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 8 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image exceeds 8MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image must be non-empty and under 8MB.' });
+      return;
+    }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      recordSecurityEvent({
+        eventType: 'invalid_upload_blocked',
+        severity: 'warn',
+        actorUserId: req.user?.id,
+        actorEmail: req.user?.email,
+        ip: req.ip || req.socket.remoteAddress,
+        userAgent: String(req.headers['user-agent'] || ''),
+        path: req.path,
+        detail: `Blocked product image upload with mismatched content type (${mime}).`,
+      });
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
       return;
     }
     const safePrefix = String(fileName || 'dress')
@@ -4487,7 +4773,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -4735,7 +5021,7 @@ export function registerApiRoutes(app: Express): void {
           String(b.washingInstructions || ''),
           String(b.countryOfOrigin || ''),
           String(b.preparationOrStitchingTime || (productType === 'custom_stitching' ? '10-12 business days' : '2-3 business days')),
-          String(b.returnPolicy || '7-day exchange policy.'),
+          String(b.returnPolicy || 'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.'),
           advancePct
         );
 
@@ -6636,7 +6922,6 @@ export function registerApiRoutes(app: Express): void {
       db.prepare(`UPDATE orders SET payment_status = 'refunded', updated_at = datetime('now') WHERE id = ?`).run(
         ref.order_id
       );
-      evaluateOrderReferralReward(Number(ref.order_id));
       await sendAdminOrderEmailNotification({
         orderId: Number(ref.order_id),
         eventType: 'order_cancellation',
@@ -6830,9 +7115,9 @@ export function registerApiRoutes(app: Express): void {
           ? deliveredSnapshot.replace(' ', 'T') + 'Z'
           : deliveredSnapshot
       );
-      const returnDeadlineIso = Number.isFinite(deliveredMs)
-        ? new Date(deliveredMs + THREE_DAYS_MS).toISOString()
-        : new Date(Date.now() + THREE_DAYS_MS).toISOString();
+      const returnDeadlineIso = new Date(
+        computeThreeCalendarDayDeadline(Number.isFinite(deliveredMs) ? deliveredMs : Date.now())
+      ).toISOString();
 
       const productType = targetItem.product_type as ProductType;
       const isCustomStitching = productType === 'custom_stitching';
@@ -7024,6 +7309,17 @@ export function registerApiRoutes(app: Express): void {
     if (decision === 'reject' && rejectionReason.length < 5) {
       res.status(400).json({ error: 'A clear rejection explanation (minimum 5 characters) is mandatory when rejecting a request.' });
       return;
+    }
+
+    if (decision === 'approve') {
+      const submittedMs = Date.parse(String(rr.created_at || '').includes('T') ? String(rr.created_at) : String(rr.created_at || '').replace(' ', 'T') + 'Z');
+      const deadlineMs = Date.parse(String(rr.return_deadline_at || '').includes('T') ? String(rr.return_deadline_at) : String(rr.return_deadline_at || '').replace(' ', 'T') + 'Z');
+      if (Number.isFinite(submittedMs) && Number.isFinite(deadlineMs) && submittedMs > deadlineMs) {
+        res.status(400).json({
+          error: 'Return period has expired. Requests submitted after 3 days of delivery cannot be approved.',
+        });
+        return;
+      }
     }
 
     const orderId = Number(rr.order_id);
@@ -10142,8 +10438,12 @@ export function registerApiRoutes(app: Express): void {
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Photo exceeds 5MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo must be non-empty and under 5MB.' });
+      return;
+    }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
       return;
     }
     const safePrefix =
@@ -10157,7 +10457,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -11433,8 +11733,12 @@ export function registerApiRoutes(app: Express): void {
     const mime = match[1];
     const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image exceeds 5MB maximum size.' });
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image must be non-empty and under 5MB.' });
+      return;
+    }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
       return;
     }
     const safePrefix =
@@ -11448,7 +11752,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -12737,7 +13041,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  // ==================== ADMIN REVIEWS, REFERRALS & SUPPORT PHONE SETTINGS ====================
+  // ==================== ADMIN REVIEWS & SUPPORT PHONE SETTINGS ====================
 
   app.get('/api/admin/reviews', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const status = typeof req.query.status === 'string' ? req.query.status : 'all';
@@ -12770,34 +13074,6 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     res.json({ deleted: true });
-  });
-
-  app.get('/api/admin/referrals/config', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    res.json({ config: getReferralProgramConfig() });
-  });
-
-  app.put('/api/admin/referrals/config', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const result = saveReferralProgramConfig((req.body || {}) as Record<string, unknown>, req.user!.email);
-    if (result.error) {
-      res.status(result.statusCode || 400).json({ error: result.error });
-      return;
-    }
-    logBusinessAudit({
-      entityType: 'referral_config',
-      entityId: 'referral_program_config',
-      action: 'update',
-      summary: `Updated referral reward config (Referrer ₹${result.config!.referrerRewardAmount}, Referee ₹${result.config!.refereeRewardAmount}, Min Order ₹${result.config!.minOrderAmount})`,
-      after: result.config,
-      actorEmail: req.user!.email,
-    });
-    res.json({ config: result.config });
-  });
-
-  app.get('/api/admin/referrals', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    res.json({
-      config: getReferralProgramConfig(),
-      referrals: listAdminReferrals(),
-    });
   });
 
   app.get('/api/admin/support-settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
@@ -13020,6 +13296,10 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Image exceeds 8MB maximum size.' });
       return;
     }
+    if (!matchesImageMagicBytesForMime(buffer, mime)) {
+      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
+      return;
+    }
     const safePrefix =
       String(fileName || 'banner')
         .toLowerCase()
@@ -13031,7 +13311,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(resolvedPath, buffer);
+    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -13242,6 +13522,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   registerPreRequestRoutes(app);
+  registerVideoRoutes(app);
   registerSystemAdminRoutes(app);
   registerSmartAdminAndTaskRoutes(app);
 }

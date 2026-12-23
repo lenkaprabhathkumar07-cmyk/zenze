@@ -654,7 +654,7 @@ function classifyAdminIntent(userMessage: string, uploadedImages: string[], draf
 
   // Tasks / games creation, batch generation, difficulty tuning, toggling, or abandonment analytics
   if (
-    /\b(quiz|quizzes|word\s*(?:jumble|challenge|intelligence)|puzzle|mini-?game|games?|memory|image\s*reconstruction|colour|color\s*precision|number\s*intelligence|fashion\s*intelligence|style\s*opinion|referral|social\s*share|instagram\s*story|screenshot\s*task|create\s+a?\s*task|generate\s+.*\b(quiz|quizzes|game|games|challenge|challenges|puzzle|task)|attach\s+task|abandon(?:ing|ed|ment)?|difficult|easier|harder|expert|disable\s+.*\b(referral|game|challenge|task)|enable\s+.*\b(referral|game|challenge|task))\b/i.test(
+    /\b(quiz|quizzes|word\s*(?:jumble|challenge|intelligence)|puzzle|mini-?game|games?|memory|image\s*reconstruction|colour|color\s*precision|number\s*intelligence|fashion\s*intelligence|style\s*opinion|social\s*share|instagram\s*story|screenshot\s*task|create\s+a?\s*task|generate\s+.*\b(quiz|quizzes|game|games|challenge|challenges|puzzle|task)|attach\s+task|abandon(?:ing|ed|ment)?|difficult|easier|harder|expert|disable\s+.*\b(game|challenge|task)|enable\s+.*\b(game|challenge|task))\b/i.test(
       msg
     )
   ) {
@@ -979,7 +979,6 @@ function buildWorkflowSchema(workflow: AdminAiWorkflow) {
                 'colour_precision',
                 'social_share',
                 'style_opinion',
-                'referral_challenge',
                 'quiz',
                 'word_jumble',
                 'puzzle',
@@ -1020,7 +1019,6 @@ function buildWorkflowSchema(workflow: AdminAiWorkflow) {
                 'colour_precision',
                 'social_share',
                 'style_opinion',
-                'referral_challenge',
               ],
             },
             count: { type: Type.INTEGER, nullable: true },

@@ -51,7 +51,7 @@ const PLACEMENT_OPTIONS: Array<{ value: BannerPlacement; label: string; descript
   {
     value: 'account_carousel',
     label: 'My Account Promotional Carousel',
-    description: 'Appears in the customer My Account carousel (Refer & Earn, Invite Friends, Special Customer Offers).',
+    description: 'Appears in the customer My Account carousel (Special Customer Offers).',
   },
   {
     value: 'mens_hero',

@@ -24,18 +24,18 @@ export function ProductReturnPolicyCard({ compact = false }: ProductReturnPolicy
       </div>
 
       <div className={`grid grid-cols-1 ${compact ? 'gap-2.5' : 'sm:grid-cols-2 gap-3'} text-xs leading-relaxed`}>
-        {/* 1. Want to Return Your Dress? */}
+        {/* 1. 3-Day Return Policy */}
         <div className="sm:col-span-2 p-3 rounded-lg bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC]/80 dark:border-[#27272C]/80 flex items-start gap-2.5">
           <Headphones className="w-4 h-4 text-[#8C1D2F] dark:text-[#E5C98B] shrink-0 mt-0.5" />
           <div className="space-y-1 min-w-0">
             <h3 className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-              Want to Return Your Dress?
+              3-Day Return Policy
             </h3>
             <p className="text-[#57544F] dark:text-[#B5B0A8]">
-              If you want to return a dress, please contact our Customer Care team and explain the reason for your return.
+              Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.
             </p>
             <p className="text-[#57544F] dark:text-[#B5B0A8]">
-              You can also submit a return request directly from your{' '}
+              The return period starts from the actual delivery date and applies only to Delivered orders. Submit a return request directly from your{' '}
               <button
                 type="button"
                 onClick={() => navigate('/orders')}

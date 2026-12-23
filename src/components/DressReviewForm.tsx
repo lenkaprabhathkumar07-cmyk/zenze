@@ -161,7 +161,7 @@ export function DressReviewForm({
     }
   };
 
-  const resolvedSubmitLabel = submitLabel || (isEditing ? 'Save Changes' : 'Submit Feedback');
+  const resolvedSubmitLabel = submitLabel || (isEditing ? 'Save Changes' : 'Submit Review');
 
   return (
     <form

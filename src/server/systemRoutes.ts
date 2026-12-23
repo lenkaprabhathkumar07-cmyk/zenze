@@ -1,9 +1,31 @@
 import type { Express, Response } from 'express';
-import { requireAdmin, type AuthenticatedRequest } from './auth.ts';
+import {
+  extractBearerJti,
+  isDevAdminBypassAllowed,
+  listActiveAdminSessions,
+  requireAdmin,
+  revokeAllAdminSessions,
+  revokeSessionByJti,
+  verifyPassword,
+  type AuthenticatedRequest,
+} from './auth.ts';
 import { listBackups, runDatabaseBackup, verifyBackupRestoreTest } from './backup.ts';
+import { db } from './db.ts';
 import { getEnvValidationReport } from './envConfig.ts';
 import { logger, searchLogs, type LogChannel, type LogLevel } from './logger.ts';
+import {
+  beginAdminMfaSetup,
+  disableAdminMfa,
+  enableAdminMfaWithCode,
+  getAdminMfaStatus,
+  verifyAdminMfaLoginCode,
+} from './mfa.ts';
 import { getFullSystemHealth } from './monitoring.ts';
+import {
+  getSecurityPostureSummary,
+  listRecentSecurityEvents,
+  recordSecurityEvent,
+} from './securityEvents.ts';
 
 export function registerSystemAdminRoutes(app: Express): void {
   // Real-time system health & monitoring (admin-only, never leaks secrets)
@@ -77,5 +99,159 @@ export function registerSystemAdminRoutes(app: Express): void {
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Unable to verify backup.' });
     }
+  });
+
+  // ==================== ADMIN SECURITY, MFA & ACTIVE SESSION MANAGEMENT ====================
+
+  app.get('/api/admin/security/overview', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const currentJti = extractBearerJti(req);
+    const adminId = Number(req.user!.id);
+    res.json({
+      mfa: getAdminMfaStatus(adminId),
+      canConfigureMfa: adminId > 0,
+      devBypassActive: isDevAdminBypassAllowed(),
+      nodeEnv: process.env.NODE_ENV || 'development',
+      activeSessions: listActiveAdminSessions(currentJti),
+      posture: getSecurityPostureSummary(),
+      events: listRecentSecurityEvents(80),
+    });
+  });
+
+  app.post('/api/admin/security/mfa/setup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const adminId = Number(req.user!.id);
+    if (adminId <= 0) {
+      res.status(400).json({
+        error: 'Sign in with a real administrator account (not dev preview session) to enroll MFA.',
+      });
+      return;
+    }
+    const setup = beginAdminMfaSetup(adminId, req.user!.email);
+    recordSecurityEvent({
+      eventType: 'admin_mfa_setup_started',
+      severity: 'info',
+      actorUserId: adminId,
+      actorEmail: req.user!.email,
+      ip: req.ip || req.socket.remoteAddress,
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: req.path,
+      detail: 'Administrator started TOTP authenticator setup.',
+    });
+    res.json(setup);
+  });
+
+  app.post('/api/admin/security/mfa/enable', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const adminId = Number(req.user!.id);
+    if (adminId <= 0) {
+      res.status(400).json({
+        error: 'Sign in with a real administrator account to enable MFA.',
+      });
+      return;
+    }
+    const code = String((req.body as { code?: string })?.code || '').trim();
+    const result = enableAdminMfaWithCode(adminId, code);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Unable to verify MFA code.' });
+      return;
+    }
+    recordSecurityEvent({
+      eventType: 'admin_mfa_enabled',
+      severity: 'info',
+      actorUserId: adminId,
+      actorEmail: req.user!.email,
+      ip: req.ip || req.socket.remoteAddress,
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: req.path,
+      detail: 'Administrator enabled TOTP Multi-Factor Authentication.',
+    });
+    res.json({
+      enabled: true,
+      recoveryCodes: result.recoveryCodes || [],
+      mfa: getAdminMfaStatus(adminId),
+    });
+  });
+
+  app.post('/api/admin/security/mfa/disable', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const adminId = Number(req.user!.id);
+    if (adminId <= 0) {
+      res.status(400).json({ error: 'Invalid administrator account.' });
+      return;
+    }
+    const body = (req.body || {}) as { currentPassword?: string; code?: string };
+    const adminRow = db
+      .prepare(`SELECT password_hash FROM users WHERE id = ? AND role = 'admin' LIMIT 1`)
+      .get(adminId) as { password_hash: string } | undefined;
+    if (!adminRow || !verifyPassword(String(body.currentPassword || ''), adminRow.password_hash)) {
+      res.status(401).json({ error: 'Current administrator password is incorrect.' });
+      return;
+    }
+    const verify = verifyAdminMfaLoginCode(adminId, String(body.code || ''));
+    if (!verify.ok) {
+      res.status(401).json({ error: 'Valid authenticator or recovery code is required to disable MFA.' });
+      return;
+    }
+    disableAdminMfa(adminId);
+    recordSecurityEvent({
+      eventType: 'admin_mfa_disabled',
+      severity: 'warn',
+      actorUserId: adminId,
+      actorEmail: req.user!.email,
+      ip: req.ip || req.socket.remoteAddress,
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: req.path,
+      detail: 'Administrator disabled TOTP Multi-Factor Authentication.',
+      sendAlert: true,
+    });
+    res.json({ enabled: false, mfa: getAdminMfaStatus(adminId) });
+  });
+
+  app.post('/api/admin/security/sessions/:jti/revoke', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const jti = String(req.params.jti || '').trim();
+    if (!jti || !/^[A-Za-z0-9_-]{12,64}$/.test(jti)) {
+      res.status(400).json({ error: 'Invalid session identifier.' });
+      return;
+    }
+    const revoked = revokeSessionByJti(jti, `revoked_by_admin_${req.user!.id}`);
+    if (!revoked) {
+      res.status(404).json({ error: 'Active session not found.' });
+      return;
+    }
+    recordSecurityEvent({
+      eventType: 'admin_session_revoked',
+      severity: 'info',
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      ip: req.ip || req.socket.remoteAddress,
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: req.path,
+      detail: 'Administrator revoked an active admin session.',
+    });
+    res.json({ revoked: true, activeSessions: listActiveAdminSessions(extractBearerJti(req)) });
+  });
+
+  app.post('/api/admin/security/sessions/revoke-all', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const includeCurrent = Boolean((req.body as { includeCurrent?: boolean })?.includeCurrent);
+    const currentJti = extractBearerJti(req);
+    const count = revokeAllAdminSessions(
+      includeCurrent ? null : currentJti,
+      includeCurrent ? 'admin_revoke_all_including_current' : 'admin_revoke_all_others'
+    );
+    recordSecurityEvent({
+      eventType: 'admin_sessions_revoked_bulk',
+      severity: 'warn',
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      ip: req.ip || req.socket.remoteAddress,
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: req.path,
+      detail: `Administrator revoked ${count} active admin session(s).`,
+    });
+    res.json({
+      revokedCount: count,
+      activeSessions: listActiveAdminSessions(includeCurrent ? null : currentJti),
+    });
   });
 }

@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { seedDemo100ProductsIfNeeded } from './demoProductsSeed.ts';
-import { seedGirlsTraditionalCatalog } from './girlsTraditionalSeed.ts';
+import { seedDemo6ProductsIfNeeded } from './demoProductsSeed.ts';
 import { initPreRequestSchema } from './preRequest.ts';
 import { normalizePhoneNumber } from './smsOtp.ts';
 import { MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
@@ -112,7 +111,7 @@ export function initDatabase(): void {
       washing_instructions TEXT NOT NULL DEFAULT 'Dry clean only',
       country_of_origin TEXT NOT NULL DEFAULT 'India',
       preparation_or_stitching_time TEXT NOT NULL DEFAULT '3-5 business days',
-      return_policy TEXT NOT NULL DEFAULT '7-day exchange on unworn garments with tags intact.',
+      return_policy TEXT NOT NULL DEFAULT 'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.',
       advance_percentage INTEGER NOT NULL DEFAULT 30 CHECK (advance_percentage >= 20 AND advance_percentage <= 40),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1348,7 +1347,7 @@ function runSchemaMigrations(): void {
     }
   }
 
-  // 5. Ensure customers table has preferences & referral code columns
+  // 5. Ensure customers table has preferences columns
   const custCols = db.prepare(`PRAGMA table_info(customers)`).all() as Array<{ name: string }>;
   const custColNames = new Set(custCols.map((c) => c.name));
   if (!custColNames.has('preferred_language')) {
@@ -1362,19 +1361,6 @@ function runSchemaMigrations(): void {
   }
   if (!custColNames.has('notify_promotions')) {
     db.exec(`ALTER TABLE customers ADD COLUMN notify_promotions INTEGER NOT NULL DEFAULT 1;`);
-  }
-  if (!custColNames.has('referral_code')) {
-    db.exec(`ALTER TABLE customers ADD COLUMN referral_code TEXT NOT NULL DEFAULT '';`);
-  }
-  const missingRefRows = db
-    .prepare(`SELECT id, user_id FROM customers WHERE referral_code IS NULL OR referral_code = ''`)
-    .all() as Array<{ id: number; user_id: number }>;
-  if (missingRefRows.length > 0) {
-    const updRef = db.prepare(`UPDATE customers SET referral_code = ? WHERE id = ?`);
-    for (const row of missingRefRows) {
-      const code = `ZK${String(row.user_id).padStart(4, '0')}${((row.id * 7919) % 90 + 10)}`;
-      updRef.run(code, row.id);
-    }
   }
 
   // 6. Add product_code & supplier columns to products + costing/GST columns to product_pricing
@@ -2465,30 +2451,11 @@ function runSchemaMigrations(): void {
       UNIQUE(session_key, product_id, task_id)
     );
 
-    CREATE TABLE IF NOT EXISTS referral_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      referral_code TEXT NOT NULL,
-      referrer_session_key TEXT NOT NULL,
-      referrer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      task_id INTEGER NOT NULL,
-      product_id INTEGER NOT NULL,
-      visitor_key TEXT NOT NULL DEFAULT '',
-      visitor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      visitor_email TEXT NOT NULL DEFAULT '',
-      ip_hash TEXT NOT NULL DEFAULT '',
-      ua_hash TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL CHECK (status IN ('visited', 'qualified', 'blocked_self', 'blocked_duplicate')) DEFAULT 'visited',
-      block_reason TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
     CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_admin_messages(session_id);
     CREATE INDEX IF NOT EXISTS idx_product_tasks_prod ON product_tasks(product_id);
     CREATE INDEX IF NOT EXISTS idx_cust_task_sess_lookup ON customer_task_sessions(session_key, product_id);
     CREATE INDEX IF NOT EXISTS idx_cust_task_sub_status ON customer_task_submissions(status, product_id);
     CREATE INDEX IF NOT EXISTS idx_sci_session_lookup ON session_challenge_instances(session_key, product_id, task_id);
-    CREATE INDEX IF NOT EXISTS idx_referral_code_status ON referral_events(referral_code, status);
   `);
 
   const sciCols = db.prepare(`PRAGMA table_info(session_challenge_instances)`).all() as Array<{ name: string }>;
@@ -2883,7 +2850,7 @@ function runSchemaMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_td_task_sub_status ON tailor_design_task_submissions(status, tailor_design_id);
     CREATE INDEX IF NOT EXISTS idx_td_sci_lookup ON tailor_design_challenge_instances(session_key, tailor_design_id, task_id);
 
-    -- 24. Order Status History, Product Reviews, Product Views, Customer Referrals & Reward Transactions
+    -- 24. Order Status History, Product Reviews & Product Views
     CREATE TABLE IF NOT EXISTS order_status_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -2926,38 +2893,6 @@ function runSchemaMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_product_views_user ON product_views(user_id, viewed_at);
     CREATE INDEX IF NOT EXISTS idx_product_views_visitor ON product_views(visitor_key, viewed_at);
     CREATE INDEX IF NOT EXISTS idx_product_views_product ON product_views(product_id, viewed_at);
-
-    CREATE TABLE IF NOT EXISTS customer_referrals (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      referrer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      referred_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
-      referral_code_used TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('registered', 'pending_order', 'rewarded', 'blocked', 'reversed')) DEFAULT 'registered',
-      block_reason TEXT NOT NULL DEFAULT '',
-      signup_ip_hash TEXT NOT NULL DEFAULT '',
-      signup_ua_hash TEXT NOT NULL DEFAULT '',
-      qualifying_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
-      qualifying_order_number TEXT NOT NULL DEFAULT '',
-      qualifying_order_amount REAL NOT NULL DEFAULT 0,
-      referrer_reward_amount REAL NOT NULL DEFAULT 0,
-      referee_reward_amount REAL NOT NULL DEFAULT 0,
-      rewarded_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_customer_referrals_referrer ON customer_referrals(referrer_user_id, status);
-
-    CREATE TABLE IF NOT EXISTS reward_transactions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      referral_id INTEGER REFERENCES customer_referrals(id) ON DELETE SET NULL,
-      order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
-      transaction_type TEXT NOT NULL CHECK (transaction_type IN ('referral_referrer_bonus', 'referral_referee_bonus', 'order_redemption', 'admin_adjustment', 'reversal')),
-      amount REAL NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_reward_transactions_user ON reward_transactions(user_id, created_at);
   `);
 
   // Ensure wishlist unique index exists even on older databases
@@ -3014,7 +2949,7 @@ function runSchemaMigrations(): void {
     WHERE NOT EXISTS (SELECT 1 FROM order_status_history h WHERE h.order_id = o.id);
   `);
 
-  // Support Center & Referral Program configuration seeds (Admin controlled, zero hardcoded phone)
+  // Support Center configuration seeds (Admin controlled, zero hardcoded phone)
   db.prepare(`INSERT OR IGNORE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
     'support_center_settings',
     JSON.stringify({
@@ -3066,22 +3001,6 @@ function runSchemaMigrations(): void {
       // ignore
     }
   }
-
-  db.prepare(`INSERT OR IGNORE INTO admin_settings (key, value_json) VALUES (?, ?)`).run(
-    'referral_program_config',
-    JSON.stringify({
-      isEnabled: true,
-      referrerRewardAmount: 250,
-      refereeRewardAmount: 100,
-      minOrderAmount: 999,
-      requireDeliveredOrder: true,
-      requirePaidOrder: true,
-      maxRewardsPerReferrer: 20,
-      programDescription: 'Invite friends with your unique referral link. Rewards unlock once their qualifying order meets Admin delivery & payment rules.',
-      updatedAt: new Date().toISOString(),
-      updatedBy: 'system',
-    })
-  );
 
   // 27. Customer Phone Normalization & Backend SMS OTP Verification Challenges
   const userCols27 = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
@@ -3308,6 +3227,66 @@ function runSchemaMigrations(): void {
       throw err;
     } finally {
       db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  // Advanced Security: Server-side revocable sessions, Admin TOTP MFA, and persistent security events
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      jti TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      ip_hash TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      revoked_reason TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_user_role ON user_sessions(user_id, role, revoked_at);
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS admin_mfa (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      secret_encrypted TEXT NOT NULL,
+      recovery_codes_json TEXT NOT NULL DEFAULT '[]',
+      enabled INTEGER NOT NULL DEFAULT 0,
+      last_used_step INTEGER,
+      enrolled_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_security_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('info', 'warn', 'critical')) DEFAULT 'info',
+      actor_user_id INTEGER,
+      actor_email TEXT NOT NULL DEFAULT '',
+      ip_hash TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_sec_events_created ON admin_security_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_admin_sec_events_type ON admin_security_events(event_type, created_at DESC);
+  `);
+
+  // Harden local filesystem permissions for database and private directories
+  try {
+    fs.chmodSync(DATA_DIR, 0o700);
+  } catch {
+    // ignore on filesystems that disallow chmod
+  }
+  for (const suffix of ['', '-wal', '-shm']) {
+    const filePath = `${DB_PATH}${suffix}`;
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.chmodSync(filePath, 0o600);
+      } catch {
+        // ignore on filesystems that disallow chmod
+      }
     }
   }
 }
@@ -3664,10 +3643,7 @@ function seedInitialData(): void {
     }
   }
 
-  const prodCount = db.prepare(`SELECT COUNT(*) AS cnt FROM products`).get() as { cnt: number };
-  if (prodCount.cnt === 0) {
-    seedProducts();
-  }
+  // Demo catalog seeding (exact 6 items: 2 Boys, 2 Girls, 2 Stitching Designs) runs in seedDemo6ProductsIfNeeded() below.
 
   // One-time initialization of editable My Account promotional carousel banners
   const accountBannersInitialized = db
@@ -3688,32 +3664,6 @@ function seedInitialData(): void {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'account_carousel', ?, ?, ?, 1)
       `);
       insertBanner.run(
-        'Refer & Earn Privileges',
-        'Share your personal ZENZE referral code with friends and unlock seasonal couture rewards.',
-        'Refer Now',
-        'none',
-        0,
-        '/src/assets/images/hero_zenkart_atelier_1796290087456.jpg',
-        'url',
-        '/account?tab=rewards',
-        1,
-        nowIso,
-        endIso
-      );
-      insertBanner.run(
-        'Invite Friends to ZENZE',
-        'Introduce your circle to Ready-to-Ship silk classics & bespoke Custom-Stitching outfits.',
-        'Invite Friends',
-        'none',
-        0,
-        '/src/assets/images/dress_crimson_anarkali_1796290088819.jpg',
-        'url',
-        '/account?tab=rewards',
-        2,
-        nowIso,
-        endIso
-      );
-      insertBanner.run(
         'Special Customer Offers',
         'Browse curated Under ₹999 picks, Grand Sale markdowns & member coupon benefits.',
         'Shop Offers',
@@ -3722,7 +3672,7 @@ function seedInitialData(): void {
         '/src/assets/images/dress_emerald_lehenga_1796290088714.jpg',
         'section',
         'best_deals',
-        3,
+        1,
         nowIso,
         endIso
       );
@@ -3926,9 +3876,6 @@ function seedInitialData(): void {
     ).run();
     db.prepare(
       `UPDATE products SET collection_name = 'ZENZE' WHERE collection_name = 'ZENZE Atelier'`
-    ).run();
-    db.prepare(
-      `UPDATE homepage_banners SET title = 'Refer & Earn Privileges' WHERE title = 'Refer & Earn Atelier Privileges'`
     ).run();
     db.prepare(
       `UPDATE pricing_rules SET rule_name = 'Standard Packaging' WHERE rule_name = 'Standard Atelier Packaging'`
@@ -4188,22 +4135,6 @@ function seedInitialData(): void {
           maxAttempts: 5,
         },
       ],
-      [
-        'Exclusive Referral Challenge',
-        'task',
-        'referral_challenge',
-        'Invite a friend to explore ZENZE using your verified personal invitation link.',
-        'Copy your unique referral link and share it with a friend. Completion unlocks once an invited guest genuinely engages or signs up.',
-        'deterministic',
-        {
-          difficulty: 'medium',
-          estimatedTimeSec: 70,
-          minCompletionSec: 5,
-          timeLimitSec: 0,
-          maxAttempts: 10,
-          requiredQualifiedReferrals: 1,
-        },
-      ],
     ];
 
     const createdIds: number[] = [];
@@ -4275,7 +4206,7 @@ function seedInitialData(): void {
     );
   }
 
-  // 25. Add is_demo marker column and seed 100 realistic demo products (50 Mens, 50 Womens) idempotently
+  // 25. Add is_demo marker column on products & tailor_designs and seed exact 6 demo items idempotently
   const prodCols25 = db.prepare(`PRAGMA table_info(products)`).all() as Array<{ name: string }>;
   const prodColSet25 = new Set(prodCols25.map((c) => c.name));
   if (!prodColSet25.has('is_demo')) {
@@ -4287,7 +4218,12 @@ function seedInitialData(): void {
   if (!prodColSet25.has('price_display_mode')) {
     db.exec(`ALTER TABLE products ADD COLUMN price_display_mode TEXT NOT NULL DEFAULT 'bill_breakdown';`);
   }
-  seedDemo100ProductsIfNeeded(db);
+  const tdCols25 = db.prepare(`PRAGMA table_info(tailor_designs)`).all() as Array<{ name: string }>;
+  const tdColSet25 = new Set(tdCols25.map((c) => c.name));
+  if (!tdColSet25.has('is_demo')) {
+    db.exec(`ALTER TABLE tailor_designs ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;`);
+  }
+  seedDemo6ProductsIfNeeded(db);
 
   // 26. Enable Tasks & Games by default on existing eligible products (Admin retains full ON/OFF toggle)
   const tasksDefaultMigrated = db
@@ -4461,6 +4397,28 @@ function seedInitialData(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_landing_ads_active_order ON landing_advertisements(is_active, display_order, id);
+
+    CREATE TABLE IF NOT EXISTS zenze_videos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL,
+      stored_video_filename TEXT NOT NULL DEFAULT '',
+      original_video_filename TEXT NOT NULL DEFAULT '',
+      video_mime_type TEXT NOT NULL DEFAULT '',
+      video_size_bytes INTEGER NOT NULL DEFAULT 0,
+      stored_thumbnail_filename TEXT NOT NULL DEFAULT '',
+      thumbnail_mime_type TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('draft', 'published')) DEFAULT 'draft',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      uploaded_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_zenze_videos_public
+      ON zenze_videos(status, is_enabled, category, sort_order, created_at DESC);
   `);
 
   const upsertMysteryGame = db.prepare(`
@@ -4531,7 +4489,6 @@ function seedInitialData(): void {
     );
   }
 
-  seedGirlsTraditionalCatalog(db);
   initPreRequestSchema();
 
   // Production read/query performance indexes
@@ -4624,7 +4581,7 @@ function seedProducts(): void {
       '[]',
       'Professional dry clean only. Steam on low heat from reverse.',
       'Ships within 48 hours',
-      '7-day easy size exchange on unworn garments.',
+      'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.',
       30
     ).lastInsertRowid
   );
@@ -4672,7 +4629,7 @@ function seedProducts(): void {
       JSON.stringify(['Neckline depth & shape', 'Sleeve length (Sleeveless / Elbow / Full)', 'Blouse length & back tie style', 'Skirt flare & Can-Can volume']),
       'Dry clean only. Store folded in unbleached muslin garment bag.',
       '12–14 business days custom stitching',
-      'Complimentary post-delivery fit alteration included within 10 days.',
+      'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.',
       30
     ).lastInsertRowid
   );
@@ -4719,7 +4676,7 @@ function seedProducts(): void {
       '[]',
       'Dry clean recommended or gentle cold hand wash.',
       'Ships within 24 hours',
-      '14-day hassle-free return or size exchange.',
+      'Customers can request a return within 3 days from the date of delivery. Return requests submitted after 3 days will not be accepted.',
       25
     ).lastInsertRowid
   );

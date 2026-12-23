@@ -21,14 +21,102 @@ import type {
   ReturnStatusHistoryRecord,
 } from '../shared/types.ts';
 
-export const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+export const DEFAULT_APP_TIMEZONE = 'Asia/Kolkata';
+
+export function getAppTimezone(): string {
+  const configured = String(process.env.APP_TIMEZONE || DEFAULT_APP_TIMEZONE).trim();
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: configured }).format(new Date());
+    return configured;
+  } catch {
+    return DEFAULT_APP_TIMEZONE;
+  }
+}
+
+function getZonedDateParts(ms: number, timeZone: string): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const map: Record<string, number> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value);
+  }
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour === 24 ? 0 : map.hour,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
+/**
+ * Computes the UTC epoch ms corresponding to the end of the Nth calendar day
+ * (23:59:59.999 local time) after `deliveredMs` in `timeZone`, handling month/year
+ * rollovers, leap years, and DST transitions accurately.
+ */
+export function computeThreeCalendarDayDeadline(
+  deliveredMs: number,
+  timeZone: string = getAppTimezone(),
+  calendarDays = 3
+): number {
+  if (!Number.isFinite(deliveredMs)) return NaN;
+  const start = getZonedDateParts(deliveredMs, timeZone);
+  const targetCalendar = new Date(Date.UTC(start.year, start.month - 1, start.day + calendarDays));
+  const tYear = targetCalendar.getUTCFullYear();
+  const tMonth = targetCalendar.getUTCMonth() + 1;
+  const tDay = targetCalendar.getUTCDate();
+
+  // Target local wall clock: tYear-tMonth-tDay 23:59:59.999 in `timeZone`.
+  const targetWallUtc = Date.UTC(tYear, tMonth - 1, tDay, 23, 59, 59, 999);
+  let guess = targetWallUtc;
+  // Two-pass offset adjustment handles DST boundaries cleanly.
+  for (let i = 0; i < 3; i++) {
+    const p = getZonedDateParts(guess, timeZone);
+    const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 999);
+    const offset = asUtc - guess;
+    const next = targetWallUtc - offset;
+    if (next === guess) break;
+    guess = next;
+  }
+  return guess;
+}
+
+export function formatDeadlineInTimezone(ms: number, timeZone: string = getAppTimezone()): string {
+  if (!Number.isFinite(ms)) return '';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }).format(new Date(ms));
+}
 
 export const RETURN_REASON_CATALOG: Record<
   ReturnReasonCode,
   { label: string; isStatutory: boolean; customStitchingAllowed: boolean; readyToShipAllowed: boolean }
 > = {
   damaged_product: {
-    label: 'Damaged product received',
+    label: 'Damaged product',
     isStatutory: true,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
@@ -40,7 +128,7 @@ export const RETURN_REASON_CATALOG: Record<
     readyToShipAllowed: true,
   },
   not_as_described: {
-    label: 'Colour or design different from expectations',
+    label: 'Colour or design difference',
     isStatutory: true,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
@@ -76,7 +164,7 @@ export const RETURN_REASON_CATALOG: Record<
     readyToShipAllowed: true,
   },
   other: {
-    label: 'Other reason',
+    label: 'Other',
     isStatutory: false,
     customStitchingAllowed: true,
     readyToShipAllowed: true,
@@ -137,12 +225,14 @@ export function computeOrderItemEligibility(params: {
   orderItemId: number;
   productType: ProductType;
   nowMs?: number;
+  timeZone?: string;
 }): ReturnEligibilityInfo {
   const nowMs = params.nowMs ?? Date.now();
+  const timeZone = params.timeZone || getAppTimezone();
   const isDelivered = String(params.orderStatus) === 'Delivered';
   const deliveredMs = parseTimestampMs(params.deliveredAt);
   const hasValidDeliveryTs = isDelivered && Number.isFinite(deliveredMs);
-  const deadlineMs = hasValidDeliveryTs ? deliveredMs + THREE_DAYS_MS : NaN;
+  const deadlineMs = hasValidDeliveryTs ? computeThreeCalendarDayDeadline(deliveredMs, timeZone, 3) : NaN;
   const withinStandardWindow = Number.isFinite(deadlineMs) ? nowMs <= deadlineMs : false;
   const remainingMs = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs - nowMs) : 0;
 
@@ -164,24 +254,32 @@ export function computeOrderItemEligibility(params: {
   let blockedReason: string | null = null;
   if (!isDelivered) {
     blockedReason = 'Return requests are only available after the order has been delivered.';
+  } else if (!hasValidDeliveryTs) {
+    blockedReason = 'Delivery date is not recorded yet. Please contact Customer Care.';
+  } else if (!withinStandardWindow) {
+    blockedReason = 'Return period has expired. Returns are accepted only within 3 calendar days of delivery.';
   } else if (hasActiveRequest) {
     blockedReason = `A return request (${activeRow!.return_number}) has already been submitted for this order item.`;
   }
+
+  const canReturnNow = isDelivered && hasValidDeliveryTs && withinStandardWindow && !hasActiveRequest;
 
   return {
     orderItemId: params.orderItemId,
     isDelivered,
     deliveredAt: hasValidDeliveryTs ? new Date(deliveredMs).toISOString() : null,
     returnDeadlineAt: Number.isFinite(deadlineMs) ? new Date(deadlineMs).toISOString() : null,
-    withinStandardWindow: isDelivered ? withinStandardWindow || true : false,
+    returnDeadlineFormatted: Number.isFinite(deadlineMs) ? formatDeadlineInTimezone(deadlineMs, timeZone) : null,
+    returnDeadlineTimezone: timeZone,
+    withinStandardWindow: hasValidDeliveryTs ? withinStandardWindow : false,
     remainingMs,
     hasActiveRequest,
     activeReturnId: activeRow ? Number(activeRow.id) : null,
     activeReturnNumber: activeRow ? String(activeRow.return_number) : null,
     isCustomStitching,
-    canSubmitStandardReturn: isDelivered && !hasActiveRequest,
+    canSubmitStandardReturn: canReturnNow,
     canSubmitStandardExchange: false,
-    canSubmitStatutoryComplaint: isDelivered && !hasActiveRequest,
+    canSubmitStatutoryComplaint: canReturnNow,
     allowReRequest,
     blockedReason,
   };

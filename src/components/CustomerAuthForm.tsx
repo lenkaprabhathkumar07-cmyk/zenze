@@ -30,14 +30,6 @@ function getVisitorTaskKey(): string {
   }
 }
 
-function getPendingReferralCode(): string {
-  try {
-    return (window.sessionStorage.getItem('zenze_pending_ref') || '').trim().toUpperCase();
-  } catch {
-    return '';
-  }
-}
-
 function validatePhoneInput(rawPhone: string): string | null {
   const trimmed = rawPhone.trim();
   if (!trimmed) {
@@ -182,7 +174,6 @@ export function CustomerAuthForm({
     setSubmitting(true);
     try {
       const visitorKey = getVisitorTaskKey();
-      const pendingRef = getPendingReferralCode();
       const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
         method: 'POST',
         body: {
@@ -191,16 +182,9 @@ export function CustomerAuthForm({
           email: cleanEmail,
           password,
           confirmPassword,
-          referralCode: pendingRef || undefined,
           visitorKey: visitorKey || undefined,
         },
       });
-
-      try {
-        window.sessionStorage.removeItem('zenze_pending_ref');
-      } catch {
-        // ignore storage error
-      }
 
       setCustomerAuth(res.user, res.token);
       setPassword('');

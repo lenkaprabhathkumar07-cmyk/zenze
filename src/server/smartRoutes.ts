@@ -21,7 +21,6 @@ import {
   updateParcelStatus,
 } from './business.ts';
 import {
-  evaluateOrderReferralReward,
   isManualOrderStatus,
   listOrderStatusHistory,
   setManualOrderStatus,
@@ -71,10 +70,6 @@ import type {
   ProductType,
 } from '../shared/types.ts';
 
-function hashSignal(raw: string): string {
-  return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 16);
-}
-
 function isSafeLocalImage(url: string): boolean {
   const clean = String(url || '').trim();
   if (clean.includes('..')) return false;
@@ -84,30 +79,6 @@ function isSafeLocalImage(url: string): boolean {
     clean.startsWith('/challenge-art/') ||
     clean.startsWith('/demo-products/')
   );
-}
-
-export function qualifyReferralVisitOrSignup(params: {
-  referralCode: string;
-  visitorKey?: string;
-  visitorUserId?: number | null;
-  visitorEmail?: string;
-  ipHash?: string;
-  uaHash?: string;
-  isSignup?: boolean;
-}): {
-  recorded: boolean;
-  qualified: boolean;
-  reason: string;
-} {
-  const cleanCode = String(params.referralCode || '').trim().toUpperCase();
-  if (!cleanCode) {
-    return { recorded: false, qualified: false, reason: 'Invalid referral code format.' };
-  }
-  return {
-    recorded: false,
-    qualified: false,
-    reason: 'Legacy challenge referrals are retired; account referral codes continue via customer signup.',
-  };
 }
 
 function normalizeDraft(raw: unknown): AiProductDraft {
@@ -614,7 +585,6 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           db.prepare(
             `UPDATE orders SET payment_status = ?, updated_at = datetime('now') WHERE id = ?`
           ).run(nextPaymentStatus, pending.orderId);
-          evaluateOrderReferralReward(pending.orderId);
         }
 
         const parcelRow = db.prepare(`SELECT id FROM parcels WHERE order_id = ?`).get(pending.orderId) as { id: number } | undefined;
@@ -1717,35 +1687,6 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ ok: true, session });
   });
 
-
-  // ==================== PUBLIC REFERRAL TRACKING ENDPOINTS ====================
-
-  app.post('/api/referrals/track-visit', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const body = (req.body || {}) as {
-      referralCode?: string;
-      visitorKey?: string;
-      qualifyEngagement?: boolean;
-    };
-    const code = String(body.referralCode || '').trim().toUpperCase();
-    const visitorKey = String(body.visitorKey || req.headers['x-zenze-task-session'] || '').trim();
-    const ipHash = hashSignal(req.ip || req.socket.remoteAddress || 'unknown');
-    const uaHash = hashSignal(String(req.headers['user-agent'] || 'ua'));
-
-    // Anti-self-referral: raw clicks or unauthenticated same-IP+UA never qualify;
-    // only distinct authenticated users or explicitly verified distinct-device engagements qualify.
-    const result = qualifyReferralVisitOrSignup({
-      referralCode: code,
-      visitorKey,
-      visitorUserId: req.user?.id ?? null,
-      visitorEmail: req.user?.email || '',
-      ipHash,
-      uaHash,
-      isSignup: Boolean(req.user?.id && body.qualifyEngagement),
-    });
-
-    res.json(result);
-  });
-
   // ==================== RETURN POLICY CONFIG & SIMPLIFIED ADMIN ORDERS ====================
 
   app.get('/api/admin/return-policy', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
@@ -1999,7 +1940,6 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       } else if (syncPending) {
         db.prepare(`UPDATE payments SET status = 'created', verified_at = NULL WHERE order_id = ?`).run(orderId);
       }
-      evaluateOrderReferralReward(orderId);
       evaluateAndApplyDelayedDeliveryBenefits({ orderId });
     }
 
