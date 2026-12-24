@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   CheckCircle2,
   ChevronDown,
@@ -477,6 +480,8 @@ export function AdminStitchRequests({
     }
   };
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const handleUploadNewDesignImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -485,21 +490,18 @@ export function AdminStitchRequests({
     try {
       for (let i = 0; i < Math.min(files.length, 4); i++) {
         const file = files[i];
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read image file.'));
-          reader.readAsDataURL(file);
-        });
-        const uploaded = await apiRequest<{ url: string }>('/api/tailor/upload-image', {
-          method: 'POST',
+        const uploaded = await uploadMediaFile({
+          file,
           token,
-          body: { dataUrl, fileName: file.name },
+          endpoint: '/api/tailor/upload-image',
+          purpose: 'tailor_media',
+          allowedKind: 'image_or_video',
+          onProgress: (state) => setUploadState(state),
         });
         setNewDesignImages((prev) => [...prev, uploaded.url].slice(0, 6));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload dress design image.');
+      setError(err instanceof Error ? err.message : 'Failed to upload dress design media.');
     } finally {
       setNewDesignUploading(false);
       e.target.value = '';
@@ -588,23 +590,20 @@ export function AdminStitchRequests({
     try {
       for (let i = 0; i < Math.min(files.length, 4); i++) {
         const file = files[i];
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read image file.'));
-          reader.readAsDataURL(file);
-        });
-        const uploaded = await apiRequest<{ url: string }>('/api/tailor/upload-image', {
-          method: 'POST',
+        const uploaded = await uploadMediaFile({
+          file,
           token,
-          body: { dataUrl, fileName: file.name },
+          endpoint: '/api/tailor/upload-image',
+          purpose: 'tailor_media',
+          allowedKind: 'image_or_video',
+          onProgress: (state) => setUploadState(state),
         });
         setEditDesignDraft((prev) =>
           prev ? { ...prev, images: [...prev.images, uploaded.url].slice(0, 6) } : prev
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload dress design image.');
+      setError(err instanceof Error ? err.message : 'Failed to upload dress design media.');
     } finally {
       setEditUploading(false);
       e.target.value = '';
@@ -1607,15 +1606,21 @@ export function AdminStitchRequests({
               <div className="space-y-2">
                 <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] font-semibold cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{newDesignUploading ? 'Uploading...' : 'Upload Dress Image(s)'}</span>
+                  <span>{newDesignUploading ? 'Uploading...' : 'Upload Dress Photo / Video'}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept={ALLOWED_MEDIA_ACCEPT}
                     multiple
                     onChange={handleUploadNewDesignImage}
                     className="hidden"
                   />
                 </label>
+                <span className="block text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                  JPG, PNG, WEBP, GIF, MP4, WebM, MOV · Max 500 MB each
+                </span>
+                {uploadState && (
+                  <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+                )}
                 {newDesignImages.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {newDesignImages.map((imgUrl, idx) => (
@@ -1838,15 +1843,18 @@ export function AdminStitchRequests({
                           <div className="space-y-2">
                             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] font-semibold cursor-pointer">
                               <Upload className="w-3.5 h-3.5" />
-                              <span>{editUploading ? 'Uploading...' : 'Add / Upload Photo(s)'}</span>
+                              <span>{editUploading ? 'Uploading...' : 'Add / Upload Photo or Video'}</span>
                               <input
                                 type="file"
-                                accept="image/jpeg,image/png,image/webp"
+                                accept={ALLOWED_MEDIA_ACCEPT}
                                 multiple
                                 onChange={handleUploadEditDesignImage}
                                 className="hidden"
                               />
                             </label>
+                            {uploadState && (
+                              <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+                            )}
                             {editDesignDraft.images.length > 0 && (
                               <div className="flex flex-wrap gap-2">
                                 {editDesignDraft.images.map((imgUrl, idx) => (

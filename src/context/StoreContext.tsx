@@ -26,6 +26,7 @@ import type {
 } from '../shared/types';
 
 export interface CartItem {
+  id?: number;
   key: string;
   product: Product;
   variantId: number;
@@ -338,6 +339,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>([]);
+  const cartRef = useRef<CartItem[]>([]);
+  cartRef.current = cart;
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -925,6 +928,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     if (!token) {
       setWishlistIds([]);
+      setCart([]);
       if (hadToken) {
         apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
       }
@@ -948,6 +952,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .catch(() => {});
+    const pendingLocalItems = cartRef.current.filter((c) => !c.id);
+    if (pendingLocalItems.length > 0) {
+      apiRequest<{ items: CartItem[] }>('/api/cart/sync', {
+        method: 'POST',
+        token: customerToken,
+        body: {
+          items: pendingLocalItems.map((c) => ({
+            productId: c.product.id,
+            variantId: c.variantId,
+            sizeCode: c.sizeCode,
+            quantity: c.quantity,
+            fabricSelected: c.fabricSelected,
+            urgentStitching: c.urgentStitching,
+            premiumPackaging: c.premiumPackaging,
+            customizationNotes: c.customizationNotes,
+            taskSessionKey: c.taskSessionKey,
+          })),
+        },
+      })
+        .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+        .catch(() => {});
+    } else {
+      apiRequest<{ items: CartItem[] }>('/api/cart', { token: customerToken })
+        .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+        .catch(() => {});
+    }
   }, [customerToken, setLanguage]);
 
   const toggleWishlist = useCallback(
@@ -1016,21 +1046,64 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ];
       });
+      if (customerToken) {
+        apiRequest<{ items: CartItem[] }>('/api/cart/items', {
+          method: 'POST',
+          token: customerToken,
+          body: {
+            productId: item.product.id,
+            variantId: item.variantId,
+            sizeCode: item.sizeCode,
+            quantity: Math.min(maxStock, Math.max(1, item.quantity)),
+            fabricSelected: item.fabricSelected,
+            urgentStitching: item.urgentStitching,
+            premiumPackaging: item.premiumPackaging,
+            customizationNotes: item.customizationNotes,
+            taskSessionKey: item.taskSessionKey,
+          },
+        })
+          .then((res) => {
+            setCart(Array.isArray(res.items) ? res.items : []);
+            showToast(
+              displayColor
+                ? `Added ${item.product.name} (${displayColor}) to your Cart.`
+                : `Added ${item.product.name} to your Cart.`
+            );
+          })
+          .catch((err) => {
+            apiRequest<{ items: CartItem[] }>('/api/cart', { token: customerToken })
+              .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+              .catch(() => {});
+            showToast(err instanceof Error ? err.message : 'Unable to save item to your cart.');
+          });
+        return;
+      }
+
       showToast(
         displayColor
           ? `Added ${item.product.name} (${displayColor}) to your Cart.`
           : `Added ${item.product.name} to your Cart.`
       );
     },
-    [showToast]
+    [customerToken, showToast]
   );
 
   const updateCartQty = useCallback(
     (key: string, qty: number) => {
+      const targetItem = cartRef.current.find((c) => c.key === key);
       if (qty <= 0) {
         setCart((prev) => prev.filter((c) => c.key !== key));
+        if (customerToken && targetItem?.id) {
+          apiRequest<{ items: CartItem[] }>(`/api/cart/items/${targetItem.id}`, {
+            method: 'DELETE',
+            token: customerToken,
+          })
+            .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+            .catch(() => {});
+        }
         return;
       }
+      let nextClampedQty = qty;
       setCart((prev) =>
         prev.map((c) => {
           if (c.key !== key) return c;
@@ -1039,6 +1112,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const inv = v?.inventory.find((i) => i.sizeCode === c.sizeCode);
             const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
             if (maxStock > 0 && qty > maxStock) {
+              nextClampedQty = maxStock;
               const colorLabel = c.colorName.trim();
               showToast(
                 colorLabel
@@ -1051,15 +1125,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { ...c, quantity: qty };
         })
       );
+      if (customerToken && targetItem?.id) {
+        apiRequest<{ items: CartItem[] }>(`/api/cart/items/${targetItem.id}`, {
+          method: 'PUT',
+          token: customerToken,
+          body: { quantity: nextClampedQty },
+        })
+          .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+          .catch(() => {});
+      }
     },
-    [showToast]
+    [customerToken, showToast]
   );
 
-  const removeFromCart = useCallback((key: string) => {
-    setCart((prev) => prev.filter((c) => c.key !== key));
-  }, []);
+  const removeFromCart = useCallback(
+    (key: string) => {
+      const targetItem = cartRef.current.find((c) => c.key === key);
+      setCart((prev) => prev.filter((c) => c.key !== key));
+      if (customerToken && targetItem?.id) {
+        apiRequest<{ items: CartItem[] }>(`/api/cart/items/${targetItem.id}`, {
+          method: 'DELETE',
+          token: customerToken,
+        })
+          .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+          .catch(() => {});
+      }
+    },
+    [customerToken]
+  );
 
-  const clearCart = useCallback(() => setCart([]), []);
+  const clearCart = useCallback(() => {
+    setCart([]);
+    if (customerToken) {
+      apiRequest('/api/cart', { method: 'DELETE', token: customerToken }).catch(() => {});
+    }
+  }, [customerToken]);
 
   const updateFashionPreference = useCallback(
     async (dept: FashionDepartment | '') => {

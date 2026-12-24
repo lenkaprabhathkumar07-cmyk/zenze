@@ -2898,6 +2898,48 @@ function runSchemaMigrations(): void {
   // Ensure wishlist unique index exists even on older databases
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wishlist_user_product ON wishlist(user_id, product_id);`);
 
+  // Persistent customer shopping cart & media attachment metadata tables (Supabase-ready schema parity)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cart_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+      size_code TEXT NOT NULL DEFAULT 'M',
+      quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+      fabric_selected TEXT NOT NULL DEFAULT '',
+      urgent_stitching INTEGER NOT NULL DEFAULT 0,
+      premium_packaging INTEGER NOT NULL DEFAULT 0,
+      customization_notes TEXT NOT NULL DEFAULT '',
+      task_session_key TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, product_id, variant_id, size_code, urgent_stitching, premium_packaging, task_session_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cart_items_user ON cart_items(user_id, updated_at);
+
+    CREATE TABLE IF NOT EXISTS media_attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      uploader_role TEXT NOT NULL DEFAULT 'customer',
+      category TEXT NOT NULL DEFAULT 'general',
+      entity_type TEXT NOT NULL DEFAULT '',
+      entity_id TEXT NOT NULL DEFAULT '',
+      storage_provider TEXT NOT NULL DEFAULT 'local',
+      storage_bucket TEXT NOT NULL DEFAULT 'product-media',
+      storage_path TEXT NOT NULL DEFAULT '',
+      url TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL DEFAULT '',
+      media_type TEXT NOT NULL CHECK (media_type IN ('image', 'video', 'document', 'other')) DEFAULT 'image',
+      file_size INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_media_attachments_user ON media_attachments(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_media_attachments_category ON media_attachments(category, created_at);
+    CREATE INDEX IF NOT EXISTS idx_media_attachments_url ON media_attachments(url);
+  `);
+
   // 25. Product Colour Variant Out-of-Stock flag & Order Item Colour Hex Snapshot
   const pvCols25 = db.prepare(`PRAGMA table_info(product_variants)`).all() as Array<{ name: string }>;
   const pvColSet25 = new Set(pvCols25.map((c) => c.name));

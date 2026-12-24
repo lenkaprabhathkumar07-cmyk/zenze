@@ -35,14 +35,19 @@ VITE_SUPABASE_STORAGE_BUCKET_REVIEWS=review-photos
   - `productService.ts` — Boys Ready-Made, Girls Ready-Made, Stitching Designs, Admin CRUD
   - `mediaService.ts` — Product/review/return/custom-design uploads + Admin IP Address Tutorial Video
   - `orderService.ts` — Cart checkout, direct ready-made orders, 7-digit Order Number history, Admin order IP updates
+  - `cartService.ts` — Persistent backend shopping cart (`cart_items`) + guest-to-user login merge (never `localStorage`)
+  - `customerService.ts` — Support enquiry submission, Admin customer directory/dossier, internal notes, and `media_attachments` metadata
   - `wishlistService.ts` — Wishlist fetch & toggle
   - `reviewService.ts` — Reviews & ratings (post-delivery gated)
   - `returnService.ts` — Return requests (3 calendar-day window after actual delivery)
   - `addressService.ts` — Customer profile, preferences, delivery addresses, support tickets, Hyderabad-only serviceable PIN codes
   - `adminService.ts` — Grouped admin operations façade
   - `types.ts` — Shared service DTOs & `ZENZE_BUSINESS_RULES`
+- `docs/supabase_schema.sql` — Ready-to-run PostgreSQL schema, `updated_at` triggers, strict Row Level Security (RLS) policies (`is_admin()` + owner-only customer policies), and 500 MB Storage bucket policies.
 - `src/hooks/` — Reusable React hooks (`useServiceablePinCodes`, `useIpTutorialVideo`).
 - `src/shared/` — Shared pure validators (`checkoutValidation.ts`, `ipAddress.ts`, `deliveryGuarantee.ts`, `types.ts`).
+
+> **Still needed to go live on Supabase:** Create the Supabase project, run `docs/supabase_schema.sql`, configure Auth + Storage plan limits for 500 MB resumable (TUS) uploads, add `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` / `VITE_DATA_PROVIDER=supabase` (and server-only `SUPABASE_SERVICE_ROLE_KEY`), install `@supabase/supabase-js`, and replace REST calls inside `src/services/*` when `getActiveDataProvider() === 'supabase'`.
 
 ---
 

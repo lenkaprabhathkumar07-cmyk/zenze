@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   AlertCircle,
   ArrowDown,
@@ -223,22 +226,22 @@ export function AdminHomepageManagement({
     setShowForm(true);
   };
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingImage(true);
     setErrorMsg(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-        method: 'POST',
+      const res = await uploadMediaFile({
+        file,
         token: adminToken,
-        body: { dataUrl, fileName: `homepage-banner-${file.name}` },
+        endpoint: '/api/admin/upload-image',
+        purpose: 'admin_media',
+        allowedKind: 'image_or_video',
+        fileNameOverride: `homepage-banner-${file.name}`,
+        onProgress: (state) => setUploadState(state),
       });
       setBannerImage(res.url);
     } catch (err) {
@@ -367,16 +370,14 @@ export function AdminHomepageManagement({
     setUpdatingCatId(cat.id);
     setErrorMsg(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
-      });
-      const uploadRes = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-        method: 'POST',
+      const uploadRes = await uploadMediaFile({
+        file,
         token: adminToken,
-        body: { dataUrl, fileName: `category-${cat.slug}-${file.name}` },
+        endpoint: '/api/admin/upload-image',
+        purpose: 'admin_media',
+        allowedKind: 'image_or_video',
+        fileNameOverride: `category-${cat.slug}-${file.name}`,
+        onProgress: (state) => setUploadState(state),
       });
       await apiRequest(`/api/admin/categories/${cat.id}`, {
         method: 'PUT',
@@ -462,6 +463,9 @@ export function AdminHomepageManagement({
         </div>
       )}
 
+      {uploadState && (
+        <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+      )}
       {errorMsg && (
         <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -698,7 +702,7 @@ export function AdminHomepageManagement({
                     <span>{uploadingImage ? '...' : 'Upload'}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept={ALLOWED_MEDIA_ACCEPT}
                       onChange={handleImageUpload}
                       className="hidden"
                     />
@@ -984,7 +988,7 @@ export function AdminHomepageManagement({
                     <span>{updatingCatId === cat.id ? 'Uploading...' : 'Change Image'}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept={ALLOWED_MEDIA_ACCEPT}
                       onChange={(e) => handleCategoryImageUpload(cat, e)}
                       className="hidden"
                     />

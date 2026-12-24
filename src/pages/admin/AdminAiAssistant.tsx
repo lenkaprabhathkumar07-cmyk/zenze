@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   AlertTriangle,
   Bot,
@@ -74,6 +77,8 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
     chatEndRef.current?.scrollIntoView({ behavior: streamingReply ? 'auto' : 'smooth' });
   }, [session?.messages?.length, sending, streamingReply]);
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 4);
     if (files.length === 0) return;
@@ -82,22 +87,19 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
     try {
       const uploadedUrls: string[] = [];
       for (const file of files) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read image file.'));
-          reader.readAsDataURL(file);
-        });
-        const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-          method: 'POST',
+        const res = await uploadMediaFile({
+          file,
           token,
-          body: { dataUrl, fileName: file.name },
+          endpoint: '/api/admin/upload-image',
+          purpose: 'admin_media',
+          allowedKind: 'image_or_video',
+          onProgress: (state) => setUploadState(state),
         });
         uploadedUrls.push(res.url);
       }
       setAttachedImages((prev) => Array.from(new Set([...prev, ...uploadedUrls])));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Image upload failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Media upload failed.');
     } finally {
       setUploadingImgs(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -351,6 +353,9 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
         </div>
 
         {/* Alerts */}
+        {uploadState && (
+          <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+        )}
         {errorMsg && (
           <div className="mx-4 mt-3 p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs flex items-start justify-between gap-2">
             <span>{errorMsg}</span>
@@ -532,7 +537,7 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept={ALLOWED_MEDIA_ACCEPT}
               multiple
               onChange={handleImageSelect}
               className="hidden"

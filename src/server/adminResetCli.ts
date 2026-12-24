@@ -1,6 +1,13 @@
 import dotenv from 'dotenv';
 import { db, initDatabase } from './db.ts';
-import { hashEnvSecretFingerprint, hashPassword, normalizeEnvSecret } from './auth.ts';
+import {
+  getAuthorizedAdminEmail,
+  hashEnvSecretFingerprint,
+  hashPassword,
+  isAuthorizedAdminEmail,
+  normalizeEnvSecret,
+  revokeAllAdminSessions,
+} from './auth.ts';
 
 dotenv.config({ quiet: true });
 
@@ -19,14 +26,22 @@ function main(): void {
   const password = parseArg('--password');
   const name = parseArg('--name').trim() || 'ZENZE Owner';
 
-  if (!email || !email.includes('@') || !password || password.length < 8) {
+  if (!email || !email.includes('@') || !password || password.length < 12) {
     console.error(
-      'Usage: npm run admin:reset -- --email <admin-email> --password <min-8-char-password> [--name "Owner Name"]'
+      'Usage: npm run admin:reset -- --email <authorized-admin-email> --password <min-12-char-password> [--name "Owner Name"]'
+    );
+    process.exit(1);
+  }
+
+  if (!isAuthorizedAdminEmail(email)) {
+    console.error(
+      `Error: Only the authorized admin email (${getAuthorizedAdminEmail()}) can be configured via admin:reset.`
     );
     process.exit(1);
   }
 
   initDatabase();
+  revokeAllAdminSessions('admin_credentials_rotated');
 
   const conflict = db
     .prepare(`SELECT id, role FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)

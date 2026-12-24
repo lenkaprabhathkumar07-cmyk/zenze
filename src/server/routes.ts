@@ -14,6 +14,7 @@ import {
   getCustomerUserFromSessionCookie,
   hashEnvSecretFingerprint,
   hashPassword,
+  isAuthorizedAdminEmail,
   isDevAdminBypassAllowed,
   isStrongAdminPassword,
   issueDevBypassAdminSession,
@@ -74,6 +75,16 @@ import {
   validateRequiredUserIpAddress,
 } from './ipUtils.ts';
 import { registerIpTutorialVideoRoutes } from './ipTutorialVideo.ts';
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_SIZE_ERROR } from '../shared/mediaUpload.ts';
+import {
+  handleDirectBinaryUpload,
+  handleLegacyBase64ImageUpload,
+  recordMediaAttachmentSafe,
+  registerAttachmentRecorder,
+  registerMultipartFinalizer,
+  registerMultipartUploadRoutes,
+  type SavedMediaFileInfo,
+} from './mediaUploadEngine.ts';
 import {
   buildDeliveryGuaranteeOrderSummary,
   evaluateAndApplyDelayedDeliveryBenefits,
@@ -528,6 +539,35 @@ function saveBrandIdentityConfig(input: Partial<BrandIdentityConfig>): BrandIden
 }
 
 export function registerApiRoutes(app: Express): void {
+  // Wire non-blocking attachment metadata persistence into the shared upload engine
+  registerAttachmentRecorder((input) => {
+    const mediaType =
+      input.mediaType === 'video' || input.mediaType === 'document' || input.mediaType === 'other'
+        ? input.mediaType
+        : 'image';
+    db.prepare(
+      `INSERT INTO media_attachments (
+        user_id, uploader_role, category, entity_type, entity_id,
+        storage_provider, storage_bucket, storage_path, url,
+        original_name, mime_type, media_type, file_size
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      input.userId ?? null,
+      String(input.uploaderRole || 'customer').slice(0, 32),
+      String(input.category || 'general').slice(0, 64),
+      String(input.entityType || '').slice(0, 64),
+      input.entityId != null ? String(input.entityId).slice(0, 64) : '',
+      String(input.storageProvider || 'local').slice(0, 32),
+      String(input.storageBucket || 'product-media').slice(0, 64),
+      String(input.storagePath || '').slice(0, 260),
+      String(input.url || '').slice(0, 500),
+      String(input.originalName || '').slice(0, 200),
+      String(input.mimeType || '').slice(0, 120),
+      mediaType,
+      Math.max(0, Number(input.fileSize || 0))
+    );
+  });
+
   const largeJsonParser = express.json({ limit: '20mb' });
   const defaultJsonParser = express.json({ limit: '2mb' });
   const LARGE_PAYLOAD_PATH_RE = /upload|\/admin\/products|\/advertisements|\/pre-request|\/custom-designs|\/tailor|\/returns|\/reviews/i;
@@ -1014,6 +1054,18 @@ export function registerApiRoutes(app: Express): void {
     }
     fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
     fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
+    recordMediaAttachmentSafe({
+      userId: req.user?.id ?? null,
+      uploaderRole: req.user?.role ?? 'customer',
+      category: 'review_photo',
+      storageBucket: 'review-photos',
+      storagePath: targetName,
+      url: `/uploads/${targetName}`,
+      originalName: String(fileName || 'review'),
+      mimeType: mime,
+      mediaType: 'image',
+      fileSize: buffer.length,
+    });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -1608,6 +1660,19 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Provide a valid administrator email address.' });
       return;
     }
+    if (!isAuthorizedAdminEmail(cleanEmail)) {
+      recordSecurityEvent({
+        eventType: 'admin_login_failed',
+        severity: 'warn',
+        actorEmail: cleanEmail,
+        ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
+        userAgent: String(req.headers['user-agent'] || ''),
+        path: req.path,
+        detail: 'Blocked admin setup attempt for unauthorized email.',
+      });
+      res.status(403).json({ error: 'This email address is not authorized for Admin access.' });
+      return;
+    }
     const pwCheck = isStrongAdminPassword(rawPass);
     if (!pwCheck.valid) {
       res.status(400).json({ error: pwCheck.error || 'Use a stronger administrator password.' });
@@ -1668,6 +1733,16 @@ export function registerApiRoutes(app: Express): void {
         error: `Admin sign-in is temporarily locked due to repeated failed attempts. Try again in ${Math.ceil(
           lockout.retryAfterSec / 60
         )} minute(s).`,
+      });
+      return;
+    }
+
+    if (!isAuthorizedAdminEmail(cleanEmail)) {
+      const fail = recordAdminLoginFailure(cleanEmail, ip, ua, 'unauthorized_admin_email');
+      res.status(fail.lockedOut ? 429 : 401).json({
+        error: fail.lockedOut
+          ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
+          : 'Invalid email or password.',
       });
       return;
     }
@@ -1741,16 +1816,14 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    if (envPass && !envSecretOverridden) {
-      const emailMatches =
-        !envEmail ||
-        (envEmail.includes('@') ? envEmail === cleanEmail : cleanEmail.replace('@', '') === envEmail);
+    if (envPass && envEmail.includes('@') && !envSecretOverridden) {
+      const emailMatches = envEmail === cleanEmail;
       const passBuf = Buffer.from(rawPass, 'utf8');
       const envBuf = Buffer.from(envPass, 'utf8');
       const passMatches = passBuf.length === envBuf.length && crypto.timingSafeEqual(passBuf, envBuf);
 
       if (emailMatches && passMatches) {
-        const targetEmail = cleanEmail || (envEmail.includes('@') ? envEmail : 'admin@zenze.fashion');
+        const targetEmail = envEmail;
         let adminRow = db
           .prepare(`SELECT * FROM users WHERE LOWER(email) = ? AND role = 'admin' LIMIT 1`)
           .get(targetEmail) as Record<string, unknown> | undefined;
@@ -1765,8 +1838,9 @@ export function registerApiRoutes(app: Express): void {
             .get(targetEmail) as { id: number; role: string } | undefined;
 
           if (nonAdminConflict) {
-            res.status(409).json({
-              error: `This email is already registered as a ${nonAdminConflict.role} account. Use a dedicated administrator email.`,
+            recordAdminLoginFailure(cleanEmail, ip, ua, 'non_admin_conflict');
+            res.status(401).json({
+              error: 'Invalid email or password.',
             });
             return;
           }
@@ -1818,7 +1892,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(fail.lockedOut ? 429 : 401).json({
         error: fail.lockedOut
           ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
-          : 'Invalid administrator credentials.',
+          : 'Invalid email or password.',
       });
       return;
     }
@@ -1834,7 +1908,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(fail.lockedOut ? 429 : 401).json({
         error: fail.lockedOut
           ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
-          : 'Invalid administrator credentials.',
+          : 'Invalid email or password.',
       });
       return;
     }
@@ -2255,12 +2329,14 @@ export function registerApiRoutes(app: Express): void {
       `UPDATE users SET name = ?, phone = ?, phone_normalized = ?, email = ?, updated_at = datetime('now') WHERE id = ?`
     ).run(cleanName, nextPhone, nextPhoneNormalized, cleanEmail, user.id);
     ensureCustomerPreferences(user.id, cleanName, nextPhone);
-    db.prepare(`UPDATE customers SET full_name = ?, phone = ?, whatsapp_number = ? WHERE user_id = ?`).run(
-      cleanName,
-      nextPhone,
-      nextPhone,
-      user.id
-    );
+    db.prepare(
+      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         full_name = excluded.full_name,
+         phone = excluded.phone,
+         whatsapp_number = CASE WHEN customers.whatsapp_number = '' THEN excluded.whatsapp_number ELSE customers.whatsapp_number END`
+    ).run(user.id, cleanName, nextPhone, nextPhone);
 
     const updatedUser = {
       ...user,
@@ -2689,9 +2765,260 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
+  // ==================== PERSISTENT CUSTOMER CART ====================
+  const loadHydratedUserCart = (userId: number) => {
+    const rows = db
+      .prepare(`SELECT * FROM cart_items WHERE user_id = ? ORDER BY updated_at DESC, id DESC`)
+      .all(userId) as Array<Record<string, unknown>>;
+    const items: Array<Record<string, unknown>> = [];
+    for (const row of rows) {
+      const productId = Number(row.product_id);
+      const variantId = Number(row.variant_id);
+      const prodRow = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!prodRow) continue;
+      const product = hydrateProduct(prodRow, false);
+      const matchedVariant = product.variants.find((v) => v.id === variantId) || product.variants[0];
+      if (!matchedVariant) continue;
+      const colorImage =
+        matchedVariant.images[0] || product.primaryImages[0] || '';
+      const urgentStitching = Boolean(Number(row.urgent_stitching || 0));
+      const premiumPackaging = Boolean(Number(row.premium_packaging || 0));
+      const taskSessionKey = String(row.task_session_key || '');
+      const key = `${product.id}-${matchedVariant.id}-${String(row.size_code)}-${urgentStitching ? 1 : 0}-${premiumPackaging ? 1 : 0}-${taskSessionKey ? 1 : 0}`;
+      items.push({
+        id: Number(row.id),
+        key,
+        product,
+        variantId: matchedVariant.id,
+        colorName: matchedVariant.colorName,
+        colorHex: matchedVariant.colorHex || '#141413',
+        colorImage,
+        sizeCode: String(row.size_code || 'M'),
+        quantity: Math.max(1, Number(row.quantity || 1)),
+        fabricSelected: String(row.fabric_selected || ''),
+        urgentStitching,
+        premiumPackaging,
+        customizationNotes: String(row.customization_notes || ''),
+        taskSessionKey: taskSessionKey || undefined,
+        createdAt: String(row.created_at || ''),
+        updatedAt: String(row.updated_at || ''),
+      });
+    }
+    return items;
+  };
+
+  const clampCartItemStock = (productId: number, variantId: number, sizeCode: string, qty: number): number => {
+    const prod = db.prepare(`SELECT product_type FROM products WHERE id = ?`).get(productId) as
+      | { product_type?: string }
+      | undefined;
+    if (!prod) return 0;
+    const desired = Math.max(1, Math.min(99, Math.floor(qty)));
+    if (prod.product_type === 'ready_to_ship') {
+      const inv = db
+        .prepare(`SELECT stock_qty FROM inventory WHERE product_id = ? AND variant_id = ? AND size_code = ?`)
+        .get(productId, variantId, sizeCode) as { stock_qty?: number } | undefined;
+      const maxStock = Math.max(0, Number(inv?.stock_qty ?? 0));
+      if (maxStock <= 0) return 0;
+      return Math.min(desired, maxStock);
+    }
+    return desired;
+  };
+
+  app.get('/api/cart', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ items: loadHydratedUserCart(req.user!.id) });
+  });
+
+  app.post('/api/cart/items', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const productId = Number(b.productId);
+    const variantId = Number(b.variantId);
+    const sizeCode = String(b.sizeCode || 'M').trim().slice(0, 24) || 'M';
+    const quantity = Number(b.quantity ?? 1);
+    const fabricSelected = String(b.fabricSelected || '').trim().slice(0, 120);
+    const urgentStitching = b.urgentStitching ? 1 : 0;
+    const premiumPackaging = b.premiumPackaging ? 1 : 0;
+    const customizationNotes = String(b.customizationNotes || '').trim().slice(0, 1000);
+    const taskSessionKey = String(b.taskSessionKey || '').trim().slice(0, 120);
+
+    if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(variantId) || variantId <= 0) {
+      res.status(400).json({ error: 'Valid productId and variantId are required.' });
+      return;
+    }
+    const existingVariant = db
+      .prepare(`SELECT id, is_out_of_stock FROM product_variants WHERE id = ? AND product_id = ?`)
+      .get(variantId, productId) as { id: number; is_out_of_stock?: number } | undefined;
+    if (!existingVariant) {
+      res.status(404).json({ error: 'Selected product colour variant was not found.' });
+      return;
+    }
+    if (Number(existingVariant.is_out_of_stock || 0) === 1) {
+      res.status(400).json({ error: 'Selected colour variant is currently out of stock.' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT id, quantity FROM cart_items
+         WHERE user_id = ? AND product_id = ? AND variant_id = ? AND size_code = ?
+           AND urgent_stitching = ? AND premium_packaging = ? AND task_session_key = ?`
+      )
+      .get(req.user!.id, productId, variantId, sizeCode, urgentStitching, premiumPackaging, taskSessionKey) as
+      | { id: number; quantity: number }
+      | undefined;
+
+    const targetQty = existing ? existing.quantity + Math.max(1, Math.floor(quantity || 1)) : Math.max(1, Math.floor(quantity || 1));
+    const clampedQty = clampCartItemStock(productId, variantId, sizeCode, targetQty);
+    if (clampedQty <= 0) {
+      res.status(400).json({ error: `Size ${sizeCode} is currently out of stock.` });
+      return;
+    }
+
+    if (existing) {
+      db.prepare(
+        `UPDATE cart_items
+         SET quantity = ?, fabric_selected = ?, customization_notes = ?, updated_at = datetime('now')
+         WHERE id = ? AND user_id = ?`
+      ).run(clampedQty, fabricSelected, customizationNotes, existing.id, req.user!.id);
+    } else {
+      db.prepare(
+        `INSERT INTO cart_items (
+          user_id, product_id, variant_id, size_code, quantity,
+          fabric_selected, urgent_stitching, premium_packaging, customization_notes, task_session_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        req.user!.id,
+        productId,
+        variantId,
+        sizeCode,
+        clampedQty,
+        fabricSelected,
+        urgentStitching,
+        premiumPackaging,
+        customizationNotes,
+        taskSessionKey
+      );
+    }
+    res.json({ items: loadHydratedUserCart(req.user!.id) });
+  });
+
+  app.put('/api/cart/items/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const qty = Number((req.body as { quantity?: number })?.quantity ?? 0);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Valid cart item ID is required.' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT * FROM cart_items WHERE id = ? AND user_id = ?`)
+      .get(id, req.user!.id) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Cart item not found.' });
+      return;
+    }
+    if (qty <= 0) {
+      db.prepare(`DELETE FROM cart_items WHERE id = ? AND user_id = ?`).run(id, req.user!.id);
+      res.json({ items: loadHydratedUserCart(req.user!.id) });
+      return;
+    }
+    const clampedQty = clampCartItemStock(
+      Number(existing.product_id),
+      Number(existing.variant_id),
+      String(existing.size_code || 'M'),
+      qty
+    );
+    if (clampedQty <= 0) {
+      db.prepare(`DELETE FROM cart_items WHERE id = ? AND user_id = ?`).run(id, req.user!.id);
+    } else {
+      db.prepare(`UPDATE cart_items SET quantity = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`).run(
+        clampedQty,
+        id,
+        req.user!.id
+      );
+    }
+    res.json({ items: loadHydratedUserCart(req.user!.id) });
+  });
+
+  app.delete('/api/cart/items/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (Number.isInteger(id) && id > 0) {
+      db.prepare(`DELETE FROM cart_items WHERE id = ? AND user_id = ?`).run(id, req.user!.id);
+    }
+    res.json({ items: loadHydratedUserCart(req.user!.id) });
+  });
+
+  app.delete('/api/cart', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    db.prepare(`DELETE FROM cart_items WHERE user_id = ?`).run(req.user!.id);
+    res.json({ items: [] });
+  });
+
+  app.post('/api/cart/sync', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const incoming = Array.isArray((req.body as { items?: unknown[] })?.items)
+      ? ((req.body as { items: Array<Record<string, unknown>> }).items).slice(0, 50)
+      : [];
+    for (const raw of incoming) {
+      const productId = Number(raw.productId);
+      const variantId = Number(raw.variantId);
+      if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(variantId) || variantId <= 0) continue;
+      const validVariant = db
+        .prepare(`SELECT id, is_out_of_stock FROM product_variants WHERE id = ? AND product_id = ?`)
+        .get(variantId, productId) as { id: number; is_out_of_stock?: number } | undefined;
+      if (!validVariant || Number(validVariant.is_out_of_stock || 0) === 1) continue;
+      const sizeCode = String(raw.sizeCode || 'M').trim().slice(0, 24) || 'M';
+      const urgentStitching = raw.urgentStitching ? 1 : 0;
+      const premiumPackaging = raw.premiumPackaging ? 1 : 0;
+      const taskSessionKey = String(raw.taskSessionKey || '').trim().slice(0, 120);
+      const fabricSelected = String(raw.fabricSelected || '').trim().slice(0, 120);
+      const customizationNotes = String(raw.customizationNotes || '').trim().slice(0, 1000);
+      const addQty = Math.max(1, Math.min(20, Math.floor(Number(raw.quantity || 1))));
+
+      const existing = db
+        .prepare(
+          `SELECT id, quantity FROM cart_items
+           WHERE user_id = ? AND product_id = ? AND variant_id = ? AND size_code = ?
+             AND urgent_stitching = ? AND premium_packaging = ? AND task_session_key = ?`
+        )
+        .get(req.user!.id, productId, variantId, sizeCode, urgentStitching, premiumPackaging, taskSessionKey) as
+        | { id: number; quantity: number }
+        | undefined;
+      const nextQty = clampCartItemStock(
+        productId,
+        variantId,
+        sizeCode,
+        existing ? Math.max(existing.quantity, addQty) : addQty
+      );
+      if (nextQty <= 0) continue;
+      if (existing) {
+        db.prepare(
+          `UPDATE cart_items SET quantity = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`
+        ).run(nextQty, existing.id, req.user!.id);
+      } else {
+        db.prepare(
+          `INSERT INTO cart_items (
+            user_id, product_id, variant_id, size_code, quantity,
+            fabric_selected, urgent_stitching, premium_packaging, customization_notes, task_session_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          req.user!.id,
+          productId,
+          variantId,
+          sizeCode,
+          nextQty,
+          fabricSelected,
+          urgentStitching,
+          premiumPackaging,
+          customizationNotes,
+          taskSessionKey
+        );
+      }
+    }
+    res.json({ items: loadHydratedUserCart(req.user!.id) });
+  });
+
   // ==================== CHECKOUT & PAYMENTS ====================
   const PICKUP_TUTORIAL_VIDEO_SETTING_KEY = 'pickup_tutorial_video';
-  const MAX_PICKUP_TUTORIAL_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+  const MAX_PICKUP_TUTORIAL_VIDEO_BYTES = MAX_UPLOAD_FILE_BYTES; // 500 MB
 
   interface PickupTutorialVideoConfig {
     storedFilename: string;
@@ -2755,7 +3082,7 @@ export function registerApiRoutes(app: Express): void {
       return { error: 'Please select a non-empty video file to upload.' };
     }
     if (buffer.length > MAX_PICKUP_TUTORIAL_VIDEO_BYTES) {
-      return { error: 'Video file exceeds the 100 MB maximum upload size.' };
+      return { error: MAX_UPLOAD_SIZE_ERROR };
     }
 
     let decodedName = 'pickup-tutorial.mp4';
@@ -3491,6 +3818,13 @@ export function registerApiRoutes(app: Express): void {
         )
         .run(orderId, req.user!.id, codReferenceId, totalAmount);
 
+      // Clear customer's persisted backend cart once order is committed
+      try {
+        db.prepare(`DELETE FROM cart_items WHERE user_id = ?`).run(req.user!.id);
+      } catch {
+        // non-blocking cleanup
+      }
+
       const emailNotification = await sendAdminOrderEmailNotification({
         orderId,
         eventType: 'new_order',
@@ -4202,6 +4536,82 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json({ ticket: created });
   });
 
+  // Public/Customer Support Enquiry Form (saves directly to customer_support_tickets with strict validation & rate limit)
+  const supportEnquiryRateMap = new Map<string, number[]>();
+  app.post('/api/support/enquiry', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    const nowMs = Date.now();
+    const recent = (supportEnquiryRateMap.get(clientIp) || []).filter((t) => nowMs - t < 60 * 60 * 1000);
+    if (recent.length >= 10) {
+      res.status(429).json({ error: 'Too many enquiries submitted recently. Please try again later.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const customerName = String(b.name || req.user?.name || '').trim().slice(0, 120);
+    const customerEmail = String(b.email || req.user?.email || '').trim().toLowerCase().slice(0, 160);
+    const customerPhone = String(b.phone || req.user?.phone || '').trim().slice(0, 32);
+    const orderNumberInput = String(b.orderNumber || '').trim().slice(0, 40);
+    const subject = String(b.subject || '').trim().slice(0, 180);
+    const message = String(b.message || '').trim().slice(0, 2000);
+    const allowedCategories = new Set<SupportTicketCategory>([
+      'query',
+      'complaint',
+      'cancellation',
+      'return_help',
+      'refund_escalation',
+    ]);
+    const rawCategory = String(b.category || 'query') as SupportTicketCategory;
+    const category: SupportTicketCategory = allowedCategories.has(rawCategory) ? rawCategory : 'query';
+
+    if (customerName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (subject.length < 3) {
+      res.status(400).json({ error: 'Please enter a clear subject (at least 3 characters).' });
+      return;
+    }
+    if (message.length < 10) {
+      res.status(400).json({ error: 'Please enter your message (at least 10 characters).' });
+      return;
+    }
+
+    let orderId: number | null = null;
+    let resolvedOrderNumber = '';
+    if (orderNumberInput && req.user) {
+      const ord = db
+        .prepare(`SELECT id, order_number FROM orders WHERE order_number = ? AND user_id = ?`)
+        .get(orderNumberInput, req.user.id) as { id: number; order_number: string } | undefined;
+      if (ord) {
+        orderId = Number(ord.id);
+        resolvedOrderNumber = ord.order_number;
+      }
+    }
+
+    const created = createSupportTicket({
+      userId: req.user?.id ?? null,
+      customerName,
+      customerEmail,
+      customerPhone,
+      orderId,
+      orderNumber: resolvedOrderNumber,
+      category,
+      subject,
+      message,
+    });
+    recent.push(nowMs);
+    supportEnquiryRateMap.set(clientIp, recent);
+    res.status(201).json({
+      ticketNumber: created.ticketNumber,
+      status: created.status,
+      createdAt: created.createdAt,
+    });
+  });
+
   // ==================== CUSTOMER 3-DAY RETURN & EXCHANGE SYSTEM ====================
   app.post('/api/returns/upload-image', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
@@ -4247,6 +4657,18 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
+    recordMediaAttachmentSafe({
+      userId: req.user?.id ?? null,
+      uploaderRole: req.user?.role ?? 'customer',
+      category: 'return_evidence',
+      storageBucket: 'return-evidence',
+      storagePath: targetName,
+      url: `/uploads/${targetName}`,
+      originalName: String(fileName || 'return'),
+      mimeType: mime,
+      mediaType: 'image',
+      fileSize: buffer.length,
+    });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -4851,55 +5273,73 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  // Image Upload Endpoint (confinement + MIME allowlist)
+  // Admin Media Upload Endpoint (supports images & videos up to 500 MB via streaming or legacy base64)
+  const adminMediaUploadHandler = async (req: AuthenticatedRequest, res: Response) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const saved = handleLegacyBase64ImageUpload(req, res, {
+        defaultFileName: 'dress',
+        allowedKind: 'image_or_video',
+      });
+      if (saved) {
+        recordMediaAttachmentSafe({
+          userId: req.user?.id ?? null,
+          uploaderRole: req.user?.role ?? 'admin',
+          category: 'product_media',
+          storageBucket: 'product-media',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json({
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+      }
+      return;
+    }
+    const saved = await handleDirectBinaryUpload(req, res, {
+      allowedKind: 'image_or_video',
+      defaultFileName: 'dress',
+    });
+    if (saved) {
+      recordMediaAttachmentSafe({
+        userId: req.user?.id ?? null,
+        uploaderRole: req.user?.role ?? 'admin',
+        category: 'product_media',
+        storageBucket: 'product-media',
+        storagePath: saved.storedFilename,
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+      res.status(201).json({
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+    }
+  };
   app.post(
     '/api/admin/upload-image',
     requirePermission(['products.create', 'products.edit']),
-    (req: AuthenticatedRequest, res: Response) => {
-    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
-    if (!dataUrl || typeof dataUrl !== 'string') {
-      res.status(400).json({ error: 'Image data is required.' });
-      return;
-    }
-    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!match) {
-      res.status(400).json({ error: 'Only JPEG, PNG, and WebP images are permitted.' });
-      return;
-    }
-    const mime = match[1];
-    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-    const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image must be non-empty and under 8MB.' });
-      return;
-    }
-    if (!matchesImageMagicBytesForMime(buffer, mime)) {
-      recordSecurityEvent({
-        eventType: 'invalid_upload_blocked',
-        severity: 'warn',
-        actorUserId: req.user?.id,
-        actorEmail: req.user?.email,
-        ip: req.ip || req.socket.remoteAddress,
-        userAgent: String(req.headers['user-agent'] || ''),
-        path: req.path,
-        detail: `Blocked product image upload with mismatched content type (${mime}).`,
-      });
-      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
-      return;
-    }
-    const safePrefix = String(fileName || 'dress')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '')
-      .slice(0, 20) || 'dress';
-    const targetName = `${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
-    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
-    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
-    }
-    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
-    res.status(201).json({ url: `/uploads/${targetName}` });
-  });
+    adminMediaUploadHandler
+  );
+  app.post(
+    '/api/admin/upload-media',
+    requirePermission(['products.create', 'products.edit']),
+    adminMediaUploadHandler
+  );
 
   // Admin & Product Manager Products CRUD
   app.get(
@@ -6485,17 +6925,735 @@ export function registerApiRoutes(app: Express): void {
     res.json({ deleted: true });
   });
 
-  // Customers
-  app.get('/api/admin/customers', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    const customers = db
+  // Customers Directory & Full Customer Dossier (Admin-only)
+  app.get('/api/admin/customers', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const filter = String(req.query.filter || 'all').trim().toLowerCase();
+
+    const rows = db
       .prepare(
-        `SELECT u.id, u.email, u.name, u.phone, u.created_at,
+        `SELECT
+          u.id,
+          u.email,
+          u.name,
+          u.phone,
+          u.is_active,
+          u.email_verified,
+          u.last_login_at,
+          u.created_at,
+          u.updated_at,
+          COALESCE(c.whatsapp_number, '') AS whatsapp_number,
+          COALESCE(c.default_city, '') AS default_city,
+          COALESCE(c.notes, '') AS notes,
           (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count,
-          (SELECT COALESCE(SUM(o.amount_paid), 0) FROM orders o WHERE o.user_id = u.id) AS total_spent
-         FROM users u WHERE u.role = 'customer' ORDER BY u.created_at DESC`
+          (SELECT COALESCE(SUM(o.amount_paid), 0) FROM orders o WHERE o.user_id = u.id) AS total_spent,
+          (SELECT COALESCE(SUM(o.total_amount), 0) FROM orders o WHERE o.user_id = u.id) AS total_order_value,
+          (SELECT o.delivery_ip_address FROM orders o WHERE o.user_id = u.id AND o.delivery_ip_address != '' ORDER BY o.created_at DESC LIMIT 1) AS latest_delivery_ip,
+          (SELECT o.customer_ip_address FROM orders o WHERE o.user_id = u.id AND o.customer_ip_address != '' ORDER BY o.created_at DESC LIMIT 1) AS latest_customer_ip,
+          (SELECT COUNT(*) FROM addresses a WHERE a.user_id = u.id) AS addresses_count,
+          (SELECT GROUP_CONCAT(DISTINCT a.postal_code) FROM addresses a WHERE a.user_id = u.id) AS postal_codes,
+          (SELECT COUNT(*) FROM wishlist w WHERE w.user_id = u.id) AS wishlist_count,
+          (SELECT COALESCE(SUM(ci.quantity), 0) FROM cart_items ci WHERE ci.user_id = u.id) AS cart_count,
+          (SELECT COUNT(*) FROM measurements m WHERE m.user_id = u.id) AS measurements_count,
+          (SELECT COUNT(*) FROM customization_requests cr WHERE cr.user_id = u.id) AS customizations_count,
+          (SELECT COUNT(*) FROM custom_design_requests cdr WHERE cdr.user_id = u.id) AS custom_designs_count,
+          (SELECT COUNT(*) FROM tailor_design_bookings tdb WHERE tdb.user_id = u.id) AS tailor_bookings_count,
+          (SELECT COUNT(*) FROM pre_request_submissions prs WHERE prs.user_id = u.id) AS pre_requests_count,
+          (SELECT COUNT(*) FROM product_reviews pr WHERE pr.user_id = u.id) AS reviews_count,
+          (SELECT COUNT(*) FROM return_requests rr WHERE rr.user_id = u.id) AS returns_count,
+          (SELECT COUNT(*) FROM customer_support_tickets st WHERE st.user_id = u.id OR (u.email != '' AND LOWER(st.customer_email) = LOWER(u.email))) AS support_tickets_count,
+          (SELECT COUNT(*) FROM media_attachments ma WHERE ma.user_id = u.id) AS attachments_count
+         FROM users u
+         LEFT JOIN customers c ON c.user_id = u.id
+         WHERE u.role = 'customer'
+         ORDER BY u.created_at DESC`
       )
-      .all();
-    res.json({ customers });
+      .all() as Array<Record<string, unknown>>;
+
+    let customers = rows.map((r) => ({
+      id: Number(r.id),
+      email: String(r.email || ''),
+      name: String(r.name || ''),
+      phone: String(r.phone || ''),
+      whatsappNumber: String(r.whatsapp_number || ''),
+      defaultCity: String(r.default_city || ''),
+      notes: String(r.notes || ''),
+      isActive: Boolean(Number(r.is_active ?? 1)),
+      emailVerified: Boolean(Number(r.email_verified ?? 0)),
+      lastLoginAt: r.last_login_at ? String(r.last_login_at) : null,
+      createdAt: String(r.created_at || ''),
+      updatedAt: String(r.updated_at || ''),
+      latestIpAddress: String(r.latest_delivery_ip || r.latest_customer_ip || ''),
+      postalCodes: String(r.postal_codes || ''),
+      ordersCount: Number(r.orders_count || 0),
+      totalSpent: Number(r.total_spent || 0),
+      totalOrderValue: Number(r.total_order_value || 0),
+      addressesCount: Number(r.addresses_count || 0),
+      wishlistCount: Number(r.wishlist_count || 0),
+      cartCount: Number(r.cart_count || 0),
+      measurementsCount: Number(r.measurements_count || 0),
+      customizationsCount: Number(r.customizations_count || 0),
+      customDesignsCount: Number(r.custom_designs_count || 0),
+      tailorBookingsCount: Number(r.tailor_bookings_count || 0),
+      preRequestsCount: Number(r.pre_requests_count || 0),
+      reviewsCount: Number(r.reviews_count || 0),
+      returnsCount: Number(r.returns_count || 0),
+      supportTicketsCount: Number(r.support_tickets_count || 0),
+      attachmentsCount: Number(r.attachments_count || 0),
+    }));
+
+    if (search) {
+      customers = customers.filter((c) => {
+        const haystack = [
+          c.name,
+          c.email,
+          c.phone,
+          c.whatsappNumber,
+          c.defaultCity,
+          c.postalCodes,
+          c.latestIpAddress,
+          String(c.id),
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(search);
+      });
+    }
+
+    switch (filter) {
+      case 'with_orders':
+        customers = customers.filter((c) => c.ordersCount > 0);
+        break;
+      case 'with_measurements':
+        customers = customers.filter(
+          (c) => c.measurementsCount > 0 || c.customDesignsCount > 0 || c.tailorBookingsCount > 0
+        );
+        break;
+      case 'with_returns':
+        customers = customers.filter((c) => c.returnsCount > 0);
+        break;
+      case 'with_tickets':
+        customers = customers.filter((c) => c.supportTicketsCount > 0);
+        break;
+      case 'with_cart':
+        customers = customers.filter((c) => c.cartCount > 0);
+        break;
+      case 'with_wishlist':
+        customers = customers.filter((c) => c.wishlistCount > 0);
+        break;
+      case 'inactive':
+        customers = customers.filter((c) => !c.isActive);
+        break;
+      case 'active':
+        customers = customers.filter((c) => c.isActive);
+        break;
+      default:
+        break;
+    }
+
+    // Also include guest support enquiries (tickets with user_id IS NULL) count for visibility
+    const guestTicketsCountRow = db
+      .prepare(`SELECT COUNT(*) AS c FROM customer_support_tickets WHERE user_id IS NULL`)
+      .get() as { c: number } | undefined;
+
+    res.json({
+      customers,
+      guestSupportTicketsCount: Number(guestTicketsCountRow?.c || 0),
+    });
+  });
+
+  app.get('/api/admin/customers/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const customerId = Number(req.params.id);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      res.status(400).json({ error: 'Valid customer ID is required.' });
+      return;
+    }
+    const userRow = db
+      .prepare(
+        `SELECT u.id, u.email, u.name, u.phone, u.role, u.is_active, u.email_verified,
+                u.last_login_at, u.created_at, u.updated_at,
+                COALESCE(c.whatsapp_number, '') AS whatsapp_number,
+                COALESCE(c.default_city, '') AS default_city,
+                COALESCE(c.notes, '') AS notes
+         FROM users u
+         LEFT JOIN customers c ON c.user_id = u.id
+         WHERE u.id = ? AND u.role = 'customer'`
+      )
+      .get(customerId) as Record<string, unknown> | undefined;
+    if (!userRow) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+
+    const addresses = (
+      db.prepare(`SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC`).all(customerId) as Array<
+        Record<string, unknown>
+      >
+    ).map(mapAddressRow);
+
+    const ordersRaw = db
+      .prepare(`SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC`)
+      .all(customerId) as Array<Record<string, unknown>>;
+
+    const ipMap = new Map<string, { ipAddress: string; source: string; orderNumber: string; recordedAt: string }>();
+    const orders = ordersRaw.map((o) => {
+      const parsedAddr = parseJsonObject(o.delivery_address_json);
+      const deliveryIp = String(o.delivery_ip_address || parsedAddr.ipAddress || '').trim();
+      const customerIp = normalizePublicIp(o.customer_ip_address) || '';
+      const ordNum = String(o.order_number || '');
+      const createdAt = String(o.created_at || '');
+      if (deliveryIp && !ipMap.has(`d:${deliveryIp}:${ordNum}`)) {
+        ipMap.set(`d:${deliveryIp}:${ordNum}`, {
+          ipAddress: deliveryIp,
+          source: 'Customer Submitted Delivery IP',
+          orderNumber: ordNum,
+          recordedAt: createdAt,
+        });
+      }
+      if (customerIp && !ipMap.has(`c:${customerIp}:${ordNum}`)) {
+        ipMap.set(`c:${customerIp}:${ordNum}`, {
+          ipAddress: customerIp,
+          source: 'Captured Network IP',
+          orderNumber: ordNum,
+          recordedAt: createdAt,
+        });
+      }
+      return {
+        id: Number(o.id),
+        orderNumber: ordNum,
+        orderStatus: String(o.order_status || ''),
+        paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
+        paymentStatus: String(o.payment_status || ''),
+        subtotal: Number(o.subtotal || 0),
+        discountAmount: Number(o.discount_amount || 0),
+        deliveryCharge: Number(o.delivery_charge || 0),
+        packagingCharge: Number(o.packaging_charge || 0),
+        totalAmount: Number(o.total_amount || 0),
+        amountPaid: Number(o.amount_paid || 0),
+        remainingBalance: Number(o.remaining_balance || 0),
+        deliveryMode: String(o.delivery_mode || 'standard'),
+        deliveryAddress: parsedAddr,
+        deliveryIpAddress: deliveryIp,
+        customerIpAddress: customerIp,
+        deliveredAt: o.delivered_at ? String(o.delivered_at) : null,
+        createdAt,
+        updatedAt: String(o.updated_at || ''),
+        items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
+        payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
+        statusHistory: listOrderStatusHistory(Number(o.id)),
+      };
+    });
+
+    const cart = (
+      db
+        .prepare(
+          `SELECT ci.*, p.name AS product_name, p.product_code, p.product_type, p.slug AS product_slug,
+                  pv.color_name, pv.color_hex,
+                  (SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.id ASC LIMIT 1) AS image_url
+           FROM cart_items ci
+           JOIN products p ON p.id = ci.product_id
+           LEFT JOIN product_variants pv ON pv.id = ci.variant_id
+           WHERE ci.user_id = ?
+           ORDER BY ci.updated_at DESC`
+        )
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((ci) => ({
+      id: Number(ci.id),
+      productId: Number(ci.product_id),
+      productName: String(ci.product_name || ''),
+      productCode: String(ci.product_code || ''),
+      productType: String(ci.product_type || ''),
+      variantId: Number(ci.variant_id),
+      colorName: String(ci.color_name || ''),
+      colorHex: String(ci.color_hex || ''),
+      imageUrl: String(ci.image_url || ''),
+      sizeCode: String(ci.size_code || ''),
+      quantity: Number(ci.quantity || 1),
+      fabricSelected: String(ci.fabric_selected || ''),
+      urgentStitching: Boolean(Number(ci.urgent_stitching || 0)),
+      premiumPackaging: Boolean(Number(ci.premium_packaging || 0)),
+      customizationNotes: String(ci.customization_notes || ''),
+      createdAt: String(ci.created_at || ''),
+      updatedAt: String(ci.updated_at || ''),
+    }));
+
+    const wishlist = (
+      db
+        .prepare(
+          `SELECT w.id AS wishlist_id, w.created_at AS saved_at,
+                  p.id AS product_id, p.name, p.product_code, p.product_type, p.slug,
+                  (SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.id ASC LIMIT 1) AS image_url
+           FROM wishlist w
+           JOIN products p ON p.id = w.product_id
+           WHERE w.user_id = ?
+           ORDER BY w.created_at DESC`
+        )
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((w) => ({
+      id: Number(w.wishlist_id),
+      productId: Number(w.product_id),
+      name: String(w.name || ''),
+      productCode: String(w.product_code || ''),
+      productType: String(w.product_type || ''),
+      slug: String(w.slug || ''),
+      imageUrl: String(w.image_url || ''),
+      savedAt: String(w.saved_at || ''),
+    }));
+
+    const measurements = (
+      db
+        .prepare(
+          `SELECT m.*, o.order_number, oi.product_name
+           FROM measurements m
+           LEFT JOIN orders o ON o.id = m.order_id
+           LEFT JOIN order_items oi ON oi.id = m.order_item_id
+           WHERE m.user_id = ?
+           ORDER BY m.created_at DESC`
+        )
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((m) => ({
+      id: Number(m.id),
+      orderId: Number(m.order_id),
+      orderNumber: String(m.order_number || ''),
+      productName: String(m.product_name || ''),
+      sizeMode: String(m.size_mode || ''),
+      standardSize: String(m.standard_size || ''),
+      chest: String(m.chest || ''),
+      waist: String(m.waist || ''),
+      hips: String(m.hips || ''),
+      shoulder: String(m.shoulder || ''),
+      sleeveLength: String(m.sleeve_length || ''),
+      dressLength: String(m.dress_length || ''),
+      neckDepth: String(m.neck_depth || ''),
+      armhole: String(m.armhole || ''),
+      otherMeasurements: String(m.other_measurements || ''),
+      customNotes: String(m.custom_notes || ''),
+      status: String(m.status || ''),
+      createdAt: String(m.created_at || ''),
+      updatedAt: String(m.updated_at || ''),
+    }));
+
+    const customizations = (
+      db
+        .prepare(
+          `SELECT cr.*, o.order_number, oi.product_name
+           FROM customization_requests cr
+           LEFT JOIN orders o ON o.id = cr.order_id
+           LEFT JOIN order_items oi ON oi.id = cr.order_item_id
+           WHERE cr.user_id = ?
+           ORDER BY cr.updated_at DESC`
+        )
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((cr) => ({
+      id: Number(cr.id),
+      orderId: Number(cr.order_id),
+      orderNumber: String(cr.order_number || ''),
+      productName: String(cr.product_name || ''),
+      neckChange: String(cr.neck_change || ''),
+      sleeveChange: String(cr.sleeve_change || ''),
+      lengthChange: String(cr.length_change || ''),
+      fabricPreference: String(cr.fabric_preference || ''),
+      specialInstructions: String(cr.special_instructions || ''),
+      extraCharge: Number(cr.extra_charge || 0),
+      status: String(cr.status || ''),
+      adminNotes: String(cr.admin_notes || ''),
+      updatedAt: String(cr.updated_at || ''),
+    }));
+
+    const customDesignRequests = (
+      db
+        .prepare(`SELECT * FROM custom_design_requests WHERE user_id = ? ORDER BY created_at DESC`)
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((cd) => ({
+      id: Number(cd.id),
+      requestNumber: String(cd.request_number || ''),
+      dressType: String(cd.dress_type || ''),
+      fabricPreference: String(cd.fabric_preference || ''),
+      colorPreference: String(cd.color_preference || ''),
+      description: String(cd.description || ''),
+      referenceImages: (() => {
+        try {
+          const parsed = JSON.parse(String(cd.reference_images_json || '[]'));
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      })(),
+      measurements: parseJsonObject(cd.measurements_json),
+      specialInstructions: String(cd.special_instructions || ''),
+      quotedPrice: cd.quoted_price != null ? Number(cd.quoted_price) : null,
+      status: String(cd.status || ''),
+      adminNotes: String(cd.admin_notes || ''),
+      createdAt: String(cd.created_at || ''),
+      updatedAt: String(cd.updated_at || ''),
+    }));
+
+    const tailorDesignBookings = (
+      db
+        .prepare(`SELECT * FROM tailor_design_bookings WHERE user_id = ? ORDER BY created_at DESC`)
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((tb) => ({
+      id: Number(tb.id),
+      bookingNumber: String(tb.booking_number || ''),
+      designTitle: String(tb.design_title_snapshot || ''),
+      tailorName: String(tb.tailor_name_snapshot || ''),
+      selectedSize: String(tb.selected_size || ''),
+      colorPreference: String(tb.color_preference || ''),
+      fabricPreference: String(tb.fabric_preference || ''),
+      measurements: parseJsonObject(tb.measurements_json),
+      deliveryAddress: parseJsonObject(tb.delivery_address_json),
+      specialInstructions: String(tb.special_instructions || ''),
+      requiredDate: String(tb.required_date || ''),
+      totalPrice: Number(tb.total_price || 0),
+      agreedPrice: tb.agreed_price != null ? Number(tb.agreed_price) : null,
+      status: String(tb.status || ''),
+      adminNotes: String(tb.admin_notes || ''),
+      createdAt: String(tb.created_at || ''),
+      updatedAt: String(tb.updated_at || ''),
+    }));
+
+    const customerPhoneDigits = String(userRow.phone || '').replace(/\D/g, '');
+    const matchDigits = customerPhoneDigits.length >= 10 ? customerPhoneDigits.slice(-10) : '';
+    const preRequestsRaw = matchDigits
+      ? (db
+          .prepare(
+            `SELECT * FROM pre_request_submissions
+             WHERE user_id = ? OR (customer_phone_match != '' AND customer_phone_match = ?)
+             ORDER BY created_at DESC`
+          )
+          .all(customerId, matchDigits) as Array<Record<string, unknown>>)
+      : (db
+          .prepare(`SELECT * FROM pre_request_submissions WHERE user_id = ? ORDER BY created_at DESC`)
+          .all(customerId) as Array<Record<string, unknown>>);
+    const preRequests = preRequestsRaw.map((pr) => ({
+      id: Number(pr.id),
+      requestCode: String(pr.request_code || ''),
+      gender: String(pr.gender || ''),
+      requestType: String(pr.request_type || ''),
+      dressName: String(pr.dress_name || ''),
+      message: String(pr.message || ''),
+      referenceImages: (() => {
+        try {
+          const parsed = JSON.parse(String(pr.reference_images_json || '[]'));
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      })(),
+      status: String(pr.status || ''),
+      adminNotes: String(pr.admin_notes || ''),
+      createdAt: String(pr.created_at || ''),
+      updatedAt: String(pr.updated_at || ''),
+    }));
+
+    const reviews = (
+      db
+        .prepare(
+          `SELECT pr.*, p.name AS product_name, o.order_number
+           FROM product_reviews pr
+           LEFT JOIN products p ON p.id = pr.product_id
+           LEFT JOIN orders o ON o.id = pr.order_id
+           WHERE pr.user_id = ?
+           ORDER BY pr.created_at DESC`
+        )
+        .all(customerId) as Array<Record<string, unknown>>
+    ).map((r) => ({
+      id: Number(r.id),
+      productId: Number(r.product_id),
+      productName: String(r.product_name || ''),
+      orderNumber: String(r.order_number || ''),
+      rating: Number(r.rating || 0),
+      title: String(r.title || ''),
+      comment: String(r.comment || ''),
+      photos: (() => {
+        try {
+          const parsed = JSON.parse(String(r.photo_urls_json || '[]'));
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      })(),
+      moderationStatus: String(r.moderation_status || ''),
+      createdAt: String(r.created_at || ''),
+      updatedAt: String(r.updated_at || ''),
+    }));
+
+    const returnsRaw = db
+      .prepare(
+        `SELECT rr.*, o.order_number
+         FROM return_requests rr
+         LEFT JOIN orders o ON o.id = rr.order_id
+         WHERE rr.user_id = ?
+         ORDER BY rr.created_at DESC`
+      )
+      .all(customerId) as Array<Record<string, unknown>>;
+    const returns = returnsRaw.map((rr) => ({
+      id: Number(rr.id),
+      returnNumber: String(rr.return_number || ''),
+      orderNumber: String(rr.order_number || ''),
+      requestType: String(rr.request_type || ''),
+      reasonCode: String(rr.reason_code || ''),
+      reasonLabel: String(rr.reason_label || ''),
+      customerExplanation: String(rr.customer_explanation || ''),
+      customerComment: String(rr.customer_comment || ''),
+      status: String(rr.status || ''),
+      adminNotes: String(rr.admin_notes || ''),
+      rejectionReason: String(rr.rejection_reason || ''),
+      createdAt: String(rr.created_at || ''),
+      updatedAt: String(rr.updated_at || ''),
+      items: db.prepare(`SELECT * FROM return_request_items WHERE return_request_id = ?`).all(Number(rr.id)),
+      images: (
+        db
+          .prepare(`SELECT id, image_url, caption, created_at FROM return_images WHERE return_request_id = ? ORDER BY id ASC`)
+          .all(Number(rr.id)) as Array<Record<string, unknown>>
+      ).map((img) => ({
+        id: Number(img.id),
+        imageUrl: String(img.image_url || ''),
+        caption: String(img.caption || ''),
+        createdAt: String(img.created_at || ''),
+      })),
+    }));
+
+    const customerEmail = String(userRow.email || '').trim().toLowerCase();
+    const supportTickets = (
+      db
+        .prepare(
+          `SELECT * FROM customer_support_tickets
+           WHERE user_id = ? OR (? != '' AND LOWER(customer_email) = ?)
+           ORDER BY created_at DESC`
+        )
+        .all(customerId, customerEmail, customerEmail) as Array<Record<string, unknown>>
+    ).map((st) => ({
+      id: Number(st.id),
+      ticketNumber: String(st.ticket_number || ''),
+      orderNumber: String(st.order_number || ''),
+      category: String(st.category || ''),
+      subject: String(st.subject || ''),
+      message: String(st.message || ''),
+      status: String(st.status || ''),
+      staffReply: String(st.staff_reply || ''),
+      escalatedToAdmin: Boolean(Number(st.escalated_to_admin || 0)),
+      resolvedAt: st.resolved_at ? String(st.resolved_at) : null,
+      createdAt: String(st.created_at || ''),
+      updatedAt: String(st.updated_at || ''),
+    }));
+
+    // Collect uploaded attachments from media_attachments + legacy referenced photos on customer entities
+    const attachmentMap = new Map<
+      string,
+      {
+        id: string;
+        url: string;
+        category: string;
+        storageBucket: string;
+        originalName: string;
+        mimeType: string;
+        mediaType: string;
+        fileSize: number;
+        createdAt: string;
+      }
+    >();
+    const dbAttachments = db
+      .prepare(`SELECT * FROM media_attachments WHERE user_id = ? ORDER BY created_at DESC`)
+      .all(customerId) as Array<Record<string, unknown>>;
+    for (const a of dbAttachments) {
+      const url = String(a.url || '');
+      if (!url) continue;
+      attachmentMap.set(url, {
+        id: `ma-${Number(a.id)}`,
+        url,
+        category: String(a.category || 'general'),
+        storageBucket: String(a.storage_bucket || ''),
+        originalName: String(a.original_name || ''),
+        mimeType: String(a.mime_type || ''),
+        mediaType: String(a.media_type || 'image'),
+        fileSize: Number(a.file_size || 0),
+        createdAt: String(a.created_at || ''),
+      });
+    }
+    for (const rr of returns) {
+      for (const img of rr.images) {
+        if (img.imageUrl && !attachmentMap.has(img.imageUrl)) {
+          attachmentMap.set(img.imageUrl, {
+            id: `ret-${img.id}`,
+            url: img.imageUrl,
+            category: 'return_evidence',
+            storageBucket: 'return-evidence',
+            originalName: img.caption || `Return ${rr.returnNumber}`,
+            mimeType: '',
+            mediaType: 'image',
+            fileSize: 0,
+            createdAt: img.createdAt || rr.createdAt,
+          });
+        }
+      }
+    }
+    for (const rev of reviews) {
+      rev.photos.forEach((url, idx) => {
+        if (url && !attachmentMap.has(url)) {
+          attachmentMap.set(url, {
+            id: `rev-${rev.id}-${idx}`,
+            url,
+            category: 'review_photo',
+            storageBucket: 'review-photos',
+            originalName: `Review for ${rev.productName || 'product'}`,
+            mimeType: '',
+            mediaType: 'image',
+            fileSize: 0,
+            createdAt: rev.createdAt,
+          });
+        }
+      });
+    }
+    for (const cd of customDesignRequests) {
+      cd.referenceImages.forEach((url, idx) => {
+        if (url && !attachmentMap.has(url)) {
+          attachmentMap.set(url, {
+            id: `cd-${cd.id}-${idx}`,
+            url,
+            category: 'custom_design_reference',
+            storageBucket: 'customer-attachments',
+            originalName: `Custom Design ${cd.requestNumber}`,
+            mimeType: '',
+            mediaType: 'image',
+            fileSize: 0,
+            createdAt: cd.createdAt,
+          });
+        }
+      });
+    }
+    for (const pr of preRequests) {
+      pr.referenceImages.forEach((url, idx) => {
+        if (url && !attachmentMap.has(url)) {
+          attachmentMap.set(url, {
+            id: `pr-${pr.id}-${idx}`,
+            url,
+            category: 'pre_request_reference',
+            storageBucket: 'customer-attachments',
+            originalName: `Pre-Request ${pr.requestCode}`,
+            mimeType: '',
+            mediaType: 'image',
+            fileSize: 0,
+            createdAt: pr.createdAt,
+          });
+        }
+      });
+    }
+
+    res.json({
+      customer: {
+        id: Number(userRow.id),
+        email: String(userRow.email || ''),
+        name: String(userRow.name || ''),
+        phone: String(userRow.phone || ''),
+        whatsappNumber: String(userRow.whatsapp_number || ''),
+        defaultCity: String(userRow.default_city || ''),
+        notes: String(userRow.notes || ''),
+        isActive: Boolean(Number(userRow.is_active ?? 1)),
+        emailVerified: Boolean(Number(userRow.email_verified ?? 0)),
+        lastLoginAt: userRow.last_login_at ? String(userRow.last_login_at) : null,
+        createdAt: String(userRow.created_at || ''),
+        updatedAt: String(userRow.updated_at || ''),
+      },
+      addresses,
+      ipAddresses: Array.from(ipMap.values()),
+      orders,
+      cart,
+      wishlist,
+      measurements,
+      customizations,
+      customDesignRequests,
+      tailorDesignBookings,
+      preRequests,
+      reviews,
+      returns,
+      supportTickets,
+      attachments: Array.from(attachmentMap.values()),
+    });
+  });
+
+  app.put('/api/admin/customers/:id/notes', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const customerId = Number(req.params.id);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      res.status(400).json({ error: 'Valid customer ID is required.' });
+      return;
+    }
+    const notes = String((req.body as { notes?: string })?.notes || '').trim().slice(0, 4000);
+    const user = db
+      .prepare(`SELECT id, name, phone FROM users WHERE id = ? AND role = 'customer'`)
+      .get(customerId) as { id: number; name: string; phone: string } | undefined;
+    if (!user) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    db.prepare(
+      `INSERT INTO customers (user_id, full_name, phone, whatsapp_number, notes)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET notes = excluded.notes`
+    ).run(user.id, user.name, user.phone, user.phone, notes);
+    res.json({ ok: true, notes });
+  });
+
+  app.get('/api/admin/attachments', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const category = String(req.query.category || '').trim();
+    const mediaType = String(req.query.mediaType || '').trim();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const userIdFilter = req.query.userId ? Number(req.query.userId) : null;
+
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (category && category !== 'all') {
+      clauses.push('ma.category = ?');
+      params.push(category);
+    }
+    if (mediaType && mediaType !== 'all') {
+      clauses.push('ma.media_type = ?');
+      params.push(mediaType);
+    }
+    if (userIdFilter && Number.isInteger(userIdFilter) && userIdFilter > 0) {
+      clauses.push('ma.user_id = ?');
+      params.push(userIdFilter);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT ma.*, u.name AS uploader_name, u.email AS uploader_email
+         FROM media_attachments ma
+         LEFT JOIN users u ON u.id = ma.user_id
+         ${whereSql}
+         ORDER BY ma.created_at DESC, ma.id DESC
+         LIMIT 500`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    let attachments = rows.map((a) => ({
+      id: Number(a.id),
+      userId: a.user_id != null ? Number(a.user_id) : null,
+      uploaderName: String(a.uploader_name || ''),
+      uploaderEmail: String(a.uploader_email || ''),
+      uploaderRole: String(a.uploader_role || ''),
+      category: String(a.category || ''),
+      storageProvider: String(a.storage_provider || 'local'),
+      storageBucket: String(a.storage_bucket || ''),
+      storagePath: String(a.storage_path || ''),
+      url: String(a.url || ''),
+      originalName: String(a.original_name || ''),
+      mimeType: String(a.mime_type || ''),
+      mediaType: String(a.media_type || 'image'),
+      fileSize: Number(a.file_size || 0),
+      createdAt: String(a.created_at || ''),
+    }));
+
+    if (search) {
+      attachments = attachments.filter((a) =>
+        [a.originalName, a.uploaderName, a.uploaderEmail, a.category, a.storageBucket, a.url]
+          .join(' ')
+          .toLowerCase()
+          .includes(search)
+      );
+    }
+
+    res.json({ attachments });
   });
 
   // Orders & Status Management
@@ -10583,6 +11741,20 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
+    recordMediaAttachmentSafe({
+      userId: req.user?.id ?? null,
+      uploaderRole: req.user?.role ?? 'driver',
+      category: 'pickup_proof',
+      entityType: 'return_request',
+      entityId: String(req.params.returnId || ''),
+      storageBucket: 'return-evidence',
+      storagePath: targetName,
+      url: `/uploads/${targetName}`,
+      originalName: String(fileName || 'pickup'),
+      mimeType: mime,
+      mediaType: 'image',
+      fileSize: buffer.length,
+    });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -11074,6 +12246,18 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     fs.writeFileSync(resolvedPath, buffer);
+    recordMediaAttachmentSafe({
+      userId: req.user?.id ?? null,
+      uploaderRole: req.user?.role ?? 'guest',
+      category: 'custom_design_reference',
+      storageBucket: 'customer-attachments',
+      storagePath: targetName,
+      url: `/uploads/${targetName}`,
+      originalName: String(fileName || 'custom-design'),
+      mimeType: mime,
+      mediaType: 'image',
+      fileSize: buffer.length,
+    });
     res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
@@ -11843,42 +13027,64 @@ export function registerApiRoutes(app: Express): void {
     });
   };
 
-  // Tailor photo upload (strict MIME + 5MB + path confinement inside UPLOAD_ROOT)
-  app.post('/api/tailor/upload-image', requireTailorPortalAccess, (req: AuthenticatedRequest, res: Response) => {
-    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
-    if (!dataUrl || typeof dataUrl !== 'string') {
-      res.status(400).json({ error: 'Image data is required.' });
+  // Tailor / Stitching Design media upload (strict MIME + magic bytes + 500 MB streaming + legacy base64)
+  app.post('/api/tailor/upload-image', requireTailorPortalAccess, async (req: AuthenticatedRequest, res: Response) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const saved = handleLegacyBase64ImageUpload(req, res, {
+        prefix: 'td',
+        defaultFileName: 'tailor',
+        allowedKind: 'image_or_video',
+      });
+      if (saved) {
+        recordMediaAttachmentSafe({
+          userId: req.user?.id ?? null,
+          uploaderRole: req.user?.role ?? 'tailor',
+          category: 'tailor_design_media',
+          storageBucket: 'product-media',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json({
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+      }
       return;
     }
-    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!match) {
-      res.status(400).json({ error: 'Only JPEG, PNG, and WebP design images are permitted.' });
-      return;
+    const saved = await handleDirectBinaryUpload(req, res, {
+      allowedKind: 'image_or_video',
+      prefix: `td-${String(req.headers['x-file-name'] || 'tailor').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'tailor'}`,
+      defaultFileName: 'tailor',
+    });
+    if (saved) {
+      recordMediaAttachmentSafe({
+        userId: req.user?.id ?? null,
+        uploaderRole: req.user?.role ?? 'tailor',
+        category: 'tailor_design_media',
+        storageBucket: 'product-media',
+        storagePath: saved.storedFilename,
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+      res.status(201).json({
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
     }
-    const mime = match[1];
-    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-    const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image must be non-empty and under 5MB.' });
-      return;
-    }
-    if (!matchesImageMagicBytesForMime(buffer, mime)) {
-      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
-      return;
-    }
-    const safePrefix =
-      String(fileName || 'tailor')
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '')
-        .slice(0, 18) || 'tailor';
-    const targetName = `td-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
-    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
-    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
-    }
-    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
-    res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
   // Tailor: list ONLY own submitted designs (Admin sees all)
@@ -13242,69 +14448,95 @@ export function registerApiRoutes(app: Express): void {
     res.json({ video: buildPublicVideoPayload(resolved) });
   });
 
-  app.post(
-    '/api/admin/pickup-tutorial-video',
-    requireAdmin,
-    express.raw({
-      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
-      limit: '100mb',
-    }),
-    (req: AuthenticatedRequest, res: Response) => {
-      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const rawFileName = String(req.headers['x-file-name'] || 'pickup-tutorial.mp4');
-      const rawContentType = String(req.headers['content-type'] || '');
-      const validated = detectValidatedVideoUpload(buffer, rawFileName, rawContentType);
-      if ('error' in validated) {
-        res.status(400).json({ error: validated.error });
-        return;
-      }
+  const commitPickupTutorialVideo = (saved: SavedMediaFileInfo, actorEmail: string) => {
+    const previous = getPickupTutorialVideoConfig();
+    const newConfig: PickupTutorialVideoConfig = {
+      storedFilename: saved.storedFilename,
+      originalName: saved.originalName,
+      mimeType: saved.mimeType,
+      fileSize: saved.fileSize,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorEmail,
+    };
 
-      const previous = getPickupTutorialVideoConfig();
-      const storedFilename = `pickup-tutorial-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${validated.ext}`;
-      const targetPath = path.resolve(UPLOAD_ROOT, storedFilename);
-      if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
-        res.status(400).json({ error: 'Invalid upload storage path.' });
-        return;
-      }
-
-      fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-      fs.writeFileSync(targetPath, buffer);
-
-      const newConfig: PickupTutorialVideoConfig = {
-        storedFilename,
-        originalName: validated.originalName,
-        mimeType: validated.mimeType,
-        fileSize: buffer.length,
-        updatedAt: new Date().toISOString(),
-        updatedBy: req.user!.email,
-      };
-
+    try {
       db.prepare(
         `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
       ).run(PICKUP_TUTORIAL_VIDEO_SETTING_KEY, JSON.stringify(newConfig));
+    } catch (err) {
+      try {
+        if (fs.existsSync(saved.targetPath)) fs.unlinkSync(saved.targetPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
 
-      if (previous && previous.config.storedFilename !== storedFilename) {
-        const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
-        if (oldPath) {
-          try {
-            fs.unlinkSync(oldPath);
-          } catch {
-            // ignore cleanup failure on replaced file
-          }
+    if (previous && previous.config.storedFilename !== saved.storedFilename) {
+      const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
+      if (oldPath) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup failure on replaced file
         }
       }
+    }
 
-      logBusinessAudit({
-        entityType: 'pickup_tutorial_video',
-        entityId: PICKUP_TUTORIAL_VIDEO_SETTING_KEY,
-        action: previous ? 'replace' : 'upload',
-        summary: `${previous ? 'Replaced' : 'Uploaded'} global checkout Pickup Location Tutorial Video (${newConfig.originalName}, ${(newConfig.fileSize / (1024 * 1024)).toFixed(2)} MB)`,
-        after: newConfig,
-        actorEmail: req.user!.email,
+    logBusinessAudit({
+      entityType: 'pickup_tutorial_video',
+      entityId: PICKUP_TUTORIAL_VIDEO_SETTING_KEY,
+      action: previous ? 'replace' : 'upload',
+      summary: `${previous ? 'Replaced' : 'Uploaded'} global checkout Pickup Location Tutorial Video (${newConfig.originalName}, ${(newConfig.fileSize / (1024 * 1024)).toFixed(2)} MB)`,
+      after: newConfig,
+      actorEmail,
+    });
+
+    const resolved = getPickupTutorialVideoConfig();
+    return { video: buildPublicVideoPayload(resolved) };
+  };
+
+  registerMultipartFinalizer('pickup_tutorial_video', ({ saved, user }) => {
+    return commitPickupTutorialVideo(saved, user.email);
+  });
+
+  app.post(
+    '/api/admin/pickup-tutorial-video',
+    requireAdmin,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const saved = await handleDirectBinaryUpload(req, res, {
+        allowedKind: 'video',
+        prefix: `pickup-tutorial-${Date.now()}`,
+        defaultFileName: 'pickup-tutorial.mp4',
+        maxBytes: MAX_PICKUP_TUTORIAL_VIDEO_BYTES,
       });
+      if (!saved) return;
 
-      const resolved = getPickupTutorialVideoConfig();
-      res.status(201).json({ video: buildPublicVideoPayload(resolved) });
+      try {
+        const payload = commitPickupTutorialVideo(saved, req.user!.email);
+        recordMediaAttachmentSafe({
+          userId: req.user!.id,
+          uploaderRole: req.user!.role,
+          category: 'pickup_tutorial_video',
+          storageBucket: 'tutorial-videos',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json(payload);
+      } catch (err) {
+        try {
+          if (fs.existsSync(saved.targetPath)) fs.unlinkSync(saved.targetPath);
+        } catch {
+          // ignore
+        }
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to save pickup tutorial video.',
+        });
+      }
     }
   );
 
@@ -13337,7 +14569,7 @@ export function registerApiRoutes(app: Express): void {
   const validateSafeAdImageUrl = (raw: unknown): string | null => {
     if (typeof raw !== 'string') return null;
     const trimmed = raw.trim();
-    const m = /^\/uploads\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(?:jpg|jpeg|png|webp))$/.exec(trimmed);
+    const m = /^\/uploads\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(?:jpg|jpeg|png|webp|gif|mp4|webm|mov))$/.exec(trimmed);
     if (!m) return null;
     const filename = m[1];
     if (filename.includes('..')) return null;
@@ -13412,46 +14644,64 @@ export function registerApiRoutes(app: Express): void {
     res.json({ advertisements: listAllAdminAds() });
   });
 
-  // Admin: upload advertisement image (JPEG/PNG/WebP allowlist, 8MB cap, confined to UPLOAD_ROOT)
-  app.post('/api/admin/advertisements/upload', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const { dataUrl, fileName } = req.body as { dataUrl?: string; fileName?: string };
-    if (!dataUrl || typeof dataUrl !== 'string') {
-      res.status(400).json({ error: 'Image data is required.' });
+  // Admin: upload advertisement media (images/videos allowlist, 500 MB streaming + legacy base64)
+  app.post('/api/admin/advertisements/upload', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const saved = handleLegacyBase64ImageUpload(req, res, {
+        prefix: 'ad',
+        defaultFileName: 'banner',
+        allowedKind: 'image_or_video',
+      });
+      if (saved) {
+        recordMediaAttachmentSafe({
+          userId: req.user!.id,
+          uploaderRole: req.user!.role,
+          category: 'advertisement',
+          storageBucket: 'product-media',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json({
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+      }
       return;
     }
-    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!match) {
-      res.status(400).json({ error: 'Only JPEG, PNG, and WebP images are permitted.' });
-      return;
+    const saved = await handleDirectBinaryUpload(req, res, {
+      allowedKind: 'image_or_video',
+      prefix: `ad-${String(req.headers['x-file-name'] || 'banner').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'banner'}`,
+      defaultFileName: 'banner',
+    });
+    if (saved) {
+      recordMediaAttachmentSafe({
+        userId: req.user!.id,
+        uploaderRole: req.user!.role,
+        category: 'advertisement',
+        storageBucket: 'product-media',
+        storagePath: saved.storedFilename,
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+      res.status(201).json({
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
     }
-    const mime = match[1];
-    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-    const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0) {
-      res.status(400).json({ error: 'Uploaded image is empty.' });
-      return;
-    }
-    if (buffer.length > 8 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image exceeds 8MB maximum size.' });
-      return;
-    }
-    if (!matchesImageMagicBytesForMime(buffer, mime)) {
-      res.status(400).json({ error: 'Uploaded file content does not match a valid JPEG, PNG, or WebP image.' });
-      return;
-    }
-    const safePrefix =
-      String(fileName || 'banner')
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '')
-        .slice(0, 18) || 'banner';
-    const targetName = `ad-${safePrefix}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
-    const resolvedPath = path.resolve(UPLOAD_ROOT, targetName);
-    if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
-    }
-    fs.writeFileSync(resolvedPath, buffer, { mode: 0o640 });
-    res.status(201).json({ url: `/uploads/${targetName}` });
   });
 
   // Admin: create advertisement (defaults to inactive so admin can preview before activating)
@@ -13661,6 +14911,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   registerDeliveryAreaRoutes(app);
+  registerMultipartUploadRoutes(app, { tailorGuard: requireTailorPortalAccess });
   registerIpTutorialVideoRoutes(app);
   registerPreRequestRoutes(app);
   registerSystemAdminRoutes(app);

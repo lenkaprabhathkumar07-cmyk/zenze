@@ -3,6 +3,8 @@ export { authService } from './authService';
 export { productService } from './productService';
 export { mediaService } from './mediaService';
 export { orderService } from './orderService';
+export { cartService } from './cartService';
+export { customerService } from './customerService';
 export { wishlistService } from './wishlistService';
 export { reviewService } from './reviewService';
 export { returnService } from './returnService';

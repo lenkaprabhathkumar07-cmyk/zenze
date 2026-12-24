@@ -17,44 +17,26 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import {
+  ALLOWED_MEDIA_ACCEPT,
+  MAX_UPLOAD_FILE_BYTES,
+  formatUploadFileSize,
+  isVideoMediaUrl,
+  validateUploadFileClient,
+} from '../../shared/mediaUpload';
 import type { LandingAdvertisementRecord } from '../../shared/types';
 
 interface Props {
   token: string;
 }
 
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Could not read the selected image file.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
-    reader.readAsDataURL(file);
-  });
-}
+const MAX_IMAGE_BYTES = MAX_UPLOAD_FILE_BYTES; // 500 MB
 
 function validateImageFile(file: File): string | null {
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  const mimeOk = ALLOWED_MIME_TYPES.has(file.type.toLowerCase());
-  const extOk = ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
-  if (!mimeOk && !extOk) {
-    return 'Unsupported image format. Please choose a JPEG, PNG, or WebP image.';
-  }
-  if (file.size <= 0) {
-    return 'The selected image file is empty.';
-  }
-  if (file.size > MAX_IMAGE_BYTES) {
-    return 'Image exceeds the 8 MB maximum file size.';
-  }
-  return null;
+  const res = validateUploadFileClient(file, 'image_or_video');
+  return res.ok ? null : res.error;
 }
 
 export function AdminAdvertisements({ token }: Props) {
@@ -70,6 +52,7 @@ export function AdminAdvertisements({ token }: Props) {
   const [draftTitle, setDraftTitle] = useState('');
   const [draftActive, setDraftActive] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
 
   // Inline label editing
   const [editingTitleId, setEditingTitleId] = useState<number | null>(null);
@@ -121,20 +104,27 @@ export function AdminAdvertisements({ token }: Props) {
     }
 
     try {
-      const dataUrl = await readFileAsDataUrl(file);
+      const previewObjectUrl = URL.createObjectURL(file);
       setDraftFile(file);
-      setDraftDataUrl(dataUrl);
+      setDraftDataUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return previewObjectUrl;
+      });
+      setUploadState(null);
     } catch (readErr) {
       setNotice({
         type: 'err',
-        text: readErr instanceof Error ? readErr.message : 'Failed to preview image.',
+        text: readErr instanceof Error ? readErr.message : 'Failed to preview media file.',
       });
     }
   };
 
   const clearDraft = () => {
     setDraftFile(null);
-    setDraftDataUrl(null);
+    setDraftDataUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
     setDraftTitle('');
     setDraftActive(false);
   };
@@ -142,19 +132,19 @@ export function AdminAdvertisements({ token }: Props) {
   const handleCreateAd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftDataUrl || !draftFile) {
-      setNotice({ type: 'err', text: 'Please select an advertisement image to upload.' });
+      setNotice({ type: 'err', text: 'Please select an advertisement image or video to upload.' });
       return;
     }
     setNotice(null);
     setSavingDraft(true);
     try {
-      const uploadRes = await apiRequest<{ url: string }>('/api/admin/advertisements/upload', {
-        method: 'POST',
+      const uploadRes = await uploadMediaFile({
+        file: draftFile,
         token,
-        body: {
-          dataUrl: draftDataUrl,
-          fileName: draftFile.name.replace(/\.[^.]+$/, ''),
-        },
+        endpoint: '/api/admin/advertisements/upload',
+        purpose: 'advertisement',
+        allowedKind: 'image_or_video',
+        onProgress: (state) => setUploadState(state),
       });
       const createRes = await apiRequest<{
         advertisement: LandingAdvertisementRecord;
@@ -266,14 +256,13 @@ export function AdminAdvertisements({ token }: Props) {
 
     setBusyId(targetId);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const uploadRes = await apiRequest<{ url: string }>('/api/admin/advertisements/upload', {
-        method: 'POST',
+      const uploadRes = await uploadMediaFile({
+        file,
         token,
-        body: {
-          dataUrl,
-          fileName: file.name.replace(/\.[^.]+$/, ''),
-        },
+        endpoint: '/api/admin/advertisements/upload',
+        purpose: 'advertisement',
+        allowedKind: 'image_or_video',
+        onProgress: (state) => setUploadState(state),
       });
       const updateRes = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
         `/api/admin/advertisements/${targetId}`,
@@ -362,7 +351,7 @@ export function AdminAdvertisements({ token }: Props) {
       <input
         ref={replaceFileInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={ALLOWED_MEDIA_ACCEPT}
         className="hidden"
         onChange={handleReplaceFileSelected}
       />
@@ -442,7 +431,7 @@ export function AdminAdvertisements({ token }: Props) {
           <div>
             <h3 className="text-sm font-semibold text-[#141413] dark:text-[#FAF9F7]">Add New Advertisement</h3>
             <p className="text-[11px] text-[#7A756C] dark:text-[#9A958C]">
-              JPEG, PNG, or WebP up to 8 MB. Preview before publishing to the landing page.
+              JPEG, PNG, WebP, GIF, MP4, WebM, or MOV up to 500 MB. Preview before publishing to the landing page.
             </p>
           </div>
         </div>
@@ -450,25 +439,42 @@ export function AdminAdvertisements({ token }: Props) {
         <input
           ref={newFileInputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept={ALLOWED_MEDIA_ACCEPT}
           className="hidden"
           onChange={handleDraftFileSelected}
         />
 
+        {uploadState && (
+          <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Image Drop/Preview Area */}
+          {/* Image/Video Drop/Preview Area */}
           <div className="lg:col-span-5">
             {draftDataUrl ? (
               <div className="space-y-2.5">
                 <div className="relative rounded-xl overflow-hidden border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#0B0B0D] aspect-[4/5] max-h-[300px] w-full flex items-center justify-center">
-                  <img
-                    src={draftDataUrl}
-                    alt="Draft advertisement preview"
-                    className="w-full h-full object-contain"
-                  />
+                  {draftFile && isVideoMediaUrl(draftFile.name) ? (
+                    <video
+                      src={draftDataUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={draftDataUrl}
+                      alt="Draft advertisement preview"
+                      className="w-full h-full object-contain"
+                    />
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#57544F] dark:text-[#A39F97]">
-                  <span className="truncate">{draftFile?.name}</span>
+                  <span className="truncate">
+                    {draftFile?.name}
+                    {draftFile ? ` · ${formatUploadFileSize(draftFile.size)}` : ''}
+                  </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
@@ -502,10 +508,10 @@ export function AdminAdvertisements({ token }: Props) {
                 </div>
                 <div>
                   <p className="text-xs font-semibold text-[#141413] dark:text-[#FAF9F7]">
-                    Click to select advertisement image
+                    Click to select advertisement image or video
                   </p>
                   <p className="mt-0.5 text-[11px] text-[#7A756C] dark:text-[#9A958C]">
-                    JPG, PNG, or WebP · Max 8 MB
+                    JPG, PNG, WebP, GIF, MP4, WebM, or MOV · Max 500 MB
                   </p>
                 </div>
               </button>

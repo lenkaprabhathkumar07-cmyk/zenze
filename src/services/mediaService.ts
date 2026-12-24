@@ -1,5 +1,6 @@
 import { getSupabasePublicConfig } from '../config/supabaseConfig';
 import { apiRequest } from '../lib/api';
+import { uploadMediaFile } from '../lib/mediaUploadClient';
 import type { AdminIpTutorialVideoPayload, IpTutorialVideoStatus } from './types';
 
 /**
@@ -118,46 +119,32 @@ export const mediaService = {
     );
   },
 
-  adminUploadIpTutorialVideo(
+  async adminUploadIpTutorialVideo(
     token: string,
     file: File,
     options: { title: string; publishNow: boolean; onProgress?: (percent: number) => void }
   ): Promise<AdminIpTutorialVideoPayload> {
-    return new Promise<AdminIpTutorialVideoPayload>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/admin/ip-tutorial-video', true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('X-Requested-With', 'fetch');
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-      xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
-      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-      xhr.setRequestHeader('X-Video-Title', encodeURIComponent(options.title));
-      xhr.setRequestHeader('X-Publish-State', options.publishNow ? 'true' : 'false');
-
-      xhr.upload.onprogress = (evt) => {
-        if (evt.lengthComputable && evt.total > 0 && options.onProgress) {
-          options.onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
-        }
-      };
-
-      xhr.onload = () => {
-        try {
-          const data = JSON.parse(xhr.responseText || '{}') as {
-            video?: AdminIpTutorialVideoPayload;
-            error?: string;
-          };
-          if (xhr.status >= 200 && xhr.status < 300 && data.video) {
-            resolve(data.video);
-          } else {
-            reject(new Error(data.error || `Upload failed with status ${xhr.status}.`));
-          }
-        } catch {
-          reject(new Error(`Upload failed with status ${xhr.status}.`));
-        }
-      };
-
-      xhr.onerror = () => reject(new Error('Network error while uploading video.'));
-      xhr.send(file);
+    const result = await uploadMediaFile<{ video?: AdminIpTutorialVideoPayload }>({
+      file,
+      token,
+      endpoint: '/api/admin/ip-tutorial-video',
+      purpose: 'ip_tutorial_video',
+      allowedKind: 'video',
+      extraHeaders: {
+        'X-Video-Title': encodeURIComponent(options.title),
+        'X-Publish-State': options.publishNow ? 'true' : 'false',
+      },
+      metadata: {
+        title: options.title,
+        publishNow: options.publishNow,
+      },
+      onProgress: (state) => {
+        if (options.onProgress) options.onProgress(state.percent);
+      },
     });
+    if (!result.raw.video) {
+      throw new Error('Server did not return uploaded tutorial video details.');
+    }
+    return result.raw.video;
   },
 };

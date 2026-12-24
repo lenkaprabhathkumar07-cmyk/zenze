@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from './UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   AlertCircle,
   CheckCircle2,
@@ -158,18 +161,16 @@ export function AdminPreRequestManager({
     void loadOverview(gender);
   }, [gender, loadOverview]);
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const uploadAdminPhoto = async (file: File): Promise<string> => {
-    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
-      throw new Error('Only JPEG, PNG, and WebP images are permitted.');
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      throw new Error('Photo must be smaller than 5 MB.');
-    }
-    const dataUrl = await fileToDataUrl(file);
-    const res = await apiRequest<{ url: string }>('/api/admin/pre-request/upload-photo', {
-      method: 'POST',
-      token,
-      body: { dataUrl, fileName: file.name },
+    const res = await uploadMediaFile({
+      file,
+      token: token || '',
+      endpoint: '/api/admin/pre-request/upload-photo',
+      purpose: 'pre_request_admin',
+      allowedKind: 'image_or_video',
+      onProgress: (state) => setUploadState(state),
     });
     return res.url;
   };
@@ -907,7 +908,7 @@ export function AdminPreRequestManager({
                 <input
                   ref={designFileRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept={ALLOWED_MEDIA_ACCEPT}
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -931,8 +932,12 @@ export function AdminPreRequestManager({
                   className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-[#2E2E34] rounded-lg cursor-pointer"
                 >
                   <ImagePlus className="w-4 h-4" />
-                  <span>{uploadingDesignPhoto ? 'Uploading...' : designPhoto ? 'Replace Photo' : 'Upload Photo *'}</span>
+                  <span>{uploadingDesignPhoto ? 'Uploading...' : designPhoto ? 'Replace Photo / Video' : 'Upload Photo / Video *'}</span>
                 </button>
+                <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">Max 500 MB</span>
+                {uploadState && (
+                  <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} className="w-full" />
+                )}
                 {designPhoto && (
                   <img
                     src={designPhoto}
@@ -1019,7 +1024,7 @@ export function AdminPreRequestManager({
                 <input
                   ref={editFileRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept={ALLOWED_MEDIA_ACCEPT}
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];

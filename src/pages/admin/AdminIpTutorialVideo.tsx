@@ -16,6 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import {
+  MAX_UPLOAD_FILE_BYTES,
+  MAX_UPLOAD_SIZE_ERROR,
+  formatUploadFileSize,
+} from '../../shared/mediaUpload';
 
 interface AdminIpVideoPayload {
   available: boolean;
@@ -35,14 +41,11 @@ interface Props {
   onRefresh?: () => Promise<void> | void;
 }
 
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_VIDEO_BYTES = MAX_UPLOAD_FILE_BYTES; // 500 MB
 const DEFAULT_VIDEO_TITLE = 'How to Copy & Paste Your IP Address';
 
 function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1) return `${mb.toFixed(2)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return formatUploadFileSize(bytes);
 }
 
 export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
@@ -54,6 +57,7 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
   const [togglingPublish, setTogglingPublish] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -104,43 +108,31 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
     loadVideo().catch(() => {});
   }, [loadVideo]);
 
-  const uploadVideoFile = (file: File, publishNow: boolean, titleToSave: string) =>
-    new Promise<AdminIpVideoPayload>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/admin/ip-tutorial-video', true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('X-Requested-With', 'fetch');
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-      xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
-      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-      xhr.setRequestHeader('X-Video-Title', encodeURIComponent(titleToSave));
-      xhr.setRequestHeader('X-Publish-State', publishNow ? 'true' : 'false');
-
-      xhr.upload.onprogress = (evt) => {
-        if (evt.lengthComputable && evt.total > 0) {
-          setUploadProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
-        }
-      };
-
-      xhr.onload = () => {
-        try {
-          const data = JSON.parse(xhr.responseText || '{}') as {
-            video?: AdminIpVideoPayload;
-            error?: string;
-          };
-          if (xhr.status >= 200 && xhr.status < 300 && data.video) {
-            resolve(data.video);
-          } else {
-            reject(new Error(data.error || `Upload failed with status ${xhr.status}.`));
-          }
-        } catch {
-          reject(new Error(`Upload failed with status ${xhr.status}.`));
-        }
-      };
-
-      xhr.onerror = () => reject(new Error('Network error while uploading video.'));
-      xhr.send(file);
+  const uploadVideoFile = async (file: File, publishNow: boolean, titleToSave: string) => {
+    const result = await uploadMediaFile<{ video?: AdminIpVideoPayload }>({
+      file,
+      token,
+      endpoint: '/api/admin/ip-tutorial-video',
+      purpose: 'ip_tutorial_video',
+      allowedKind: 'video',
+      extraHeaders: {
+        'X-Video-Title': encodeURIComponent(titleToSave),
+        'X-Publish-State': publishNow ? 'true' : 'false',
+      },
+      metadata: {
+        title: titleToSave,
+        publishNow,
+      },
+      onProgress: (state) => {
+        setUploadProgress(state.percent);
+        setUploadState(state);
+      },
     });
+    if (!result.raw.video) {
+      throw new Error('Upload completed, but server did not return video details.');
+    }
+    return result.raw.video;
+  };
 
   const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -166,7 +158,7 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
       return;
     }
     if (file.size > MAX_VIDEO_BYTES) {
-      setNotice({ type: 'err', text: 'Video exceeds the 100 MB maximum file size limit.' });
+      setNotice({ type: 'err', text: MAX_UPLOAD_SIZE_ERROR });
       return;
     }
 
@@ -241,6 +233,7 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
     } finally {
       setUploading(false);
       setUploadProgress(0);
+      setUploadState(null);
     }
   };
 
@@ -504,7 +497,7 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
           )}
 
           <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97] sm:ml-auto">
-            MP4, WebM, or MOV · Max 100 MB
+            MP4, WebM, or MOV · Max 500 MB
           </span>
         </div>
 
@@ -544,7 +537,15 @@ export function AdminIpTutorialVideo({ token, onRefresh }: Props) {
             {uploading ? (
               <div className="space-y-1.5">
                 <div className="flex justify-between text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8]">
-                  <span>Uploading and validating video file...</span>
+                  <span>
+                    {uploadState?.phase === 'processing'
+                      ? 'Validating and saving video file...'
+                      : `Uploading ${formatFileSize(uploadState?.loadedBytes || 0)} / ${formatFileSize(pendingFile.size)}${
+                          uploadState?.totalChunks && uploadState.totalChunks > 1
+                            ? ` · Part ${Math.min(uploadState.currentChunk || 1, uploadState.totalChunks)}/${uploadState.totalChunks}`
+                            : ''
+                        }`}
+                  </span>
                   <span className="font-mono-tabular">{uploadProgress}%</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-[#EFECE6] dark:bg-[#27272C] overflow-hidden">

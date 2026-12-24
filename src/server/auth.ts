@@ -484,13 +484,25 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
+export const AUTHORIZED_ADMIN_EMAIL_DEFAULT = 'lenkaprabhathkumar@gmail.com';
+
+export function getAuthorizedAdminEmail(): string {
+  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+  return envEmail.includes('@') ? envEmail : AUTHORIZED_ADMIN_EMAIL_DEFAULT;
+}
+
+export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
+  const normalized = String(email || '').trim().toLowerCase();
+  return Boolean(normalized) && normalized === getAuthorizedAdminEmail();
+}
+
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const user = getBearerUser(req);
   if (!user) {
     res.status(401).json({ error: 'Administrator authentication required.' });
     return;
   }
-  if (user.role !== 'admin') {
+  if (user.role !== 'admin' || !isAuthorizedAdminEmail(user.email)) {
     res.status(403).json({ error: 'Administrator authorization required.' });
     return;
   }
@@ -510,7 +522,7 @@ export function requireAdminStream(
 ): void {
   const bearerUser = getBearerUser(req);
   if (bearerUser) {
-    if (bearerUser.role !== 'admin') {
+    if (bearerUser.role !== 'admin' || !isAuthorizedAdminEmail(bearerUser.email)) {
       res.status(403).json({ error: 'Administrator authorization required.' });
       return;
     }
@@ -519,7 +531,7 @@ export function requireAdminStream(
     return;
   }
   const cookieSession = getAdminUserFromSessionCookie(req);
-  if (!cookieSession || cookieSession.user.role !== 'admin') {
+  if (!cookieSession || cookieSession.user.role !== 'admin' || !isAuthorizedAdminEmail(cookieSession.user.email)) {
     res.status(401).json({ error: 'Administrator authentication required.' });
     return;
   }
@@ -777,7 +789,7 @@ export function getCustomerUserFromSessionCookie(req: Request): { token: string;
 
 // TEMPORARY DEV-ONLY BYPASS: Set to false to restore the Admin login screen in development.
 // Production (NODE_ENV === 'production' or non-development environments) ALWAYS rejects bypass.
-export const TEMP_DEV_ADMIN_BYPASS_ENABLED = true;
+export const TEMP_DEV_ADMIN_BYPASS_ENABLED = false;
 
 export function isDevAdminBypassAllowed(): boolean {
   if (!TEMP_DEV_ADMIN_BYPASS_ENABLED) return false;
@@ -790,8 +802,7 @@ export function isDevAdminBypassAllowed(): boolean {
 
 function buildDevEphemeralAdminProfile(emailOverride?: string): UserProfile {
   const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  const email =
-    emailOverride || (envEmail.includes('@') ? envEmail : 'dev-admin@zenze.local');
+  const email = emailOverride || envEmail;
   return {
     id: 0,
     email,
@@ -828,7 +839,7 @@ export function loadActiveAdminProfileById(adminId: number): UserProfile | null 
         created_at: string;
       }
     | undefined;
-  if (!row) return null;
+  if (!row || !isAuthorizedAdminEmail(row.email)) return null;
   const prefSection =
     row.preferred_fashion_section === 'Mens' || row.preferred_fashion_section === 'Womens'
       ? row.preferred_fashion_section
@@ -900,8 +911,8 @@ export function getAdminSetupState(): {
   const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
   const hasEnvAdmin = envPass.length > 0;
   const claimedRow = db
-    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1`)
-    .get() as { id: number } | undefined;
+    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND LOWER(email) = ? LIMIT 1`)
+    .get(getAuthorizedAdminEmail()) as { id: number } | undefined;
   const isClaimed = Boolean(claimedRow);
   return {
     hasEnvAdmin,

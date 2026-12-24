@@ -4,6 +4,9 @@ import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
@@ -175,6 +178,7 @@ export function AdminProductEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
 
   const numericSellingPrice = Math.max(0, Number(sellingPriceInput) || 0);
   const numericDressPrice = Math.max(0, Number(dressPriceInput) || 0);
@@ -189,20 +193,17 @@ export function AdminProductEditor({
     setUploadingTarget(targetKey);
     setError(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Failed to read image file'));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-        method: 'POST',
+      const res = await uploadMediaFile({
+        file,
         token: adminToken,
-        body: { dataUrl, fileName: file.name },
+        endpoint: '/api/admin/upload-image',
+        purpose: 'admin_media',
+        allowedKind: 'image_or_video',
+        onProgress: (state) => setUploadState(state),
       });
       onUrl(res.url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Image upload failed');
+      setError(err instanceof Error ? err.message : 'Media upload failed');
     } finally {
       setUploadingTarget(null);
     }
@@ -459,9 +460,15 @@ export function AdminProductEditor({
               1. Upload Pictures *
             </h3>
             <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-              Main dress images (JPG, PNG, WEBP)
+              Photos &amp; videos (JPG, PNG, WEBP, GIF, MP4, WebM, MOV · Max 500 MB)
             </span>
           </div>
+          {uploadState && (
+            <UploadStatusIndicator
+              state={uploadState}
+              onDismiss={() => setUploadState(null)}
+            />
+          )}
 
           <div className="flex flex-wrap items-center gap-3">
             {mainImages.map((imgUrl, imgIdx) => (
@@ -497,7 +504,7 @@ export function AdminProductEditor({
                   <RefreshCw className="w-2.5 h-2.5" />
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept={ALLOWED_MEDIA_ACCEPT}
                     className="hidden"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
@@ -540,7 +547,7 @@ export function AdminProductEditor({
               <input
                 type="file"
                 multiple
-                accept="image/jpeg,image/png,image/webp"
+                accept={ALLOWED_MEDIA_ACCEPT}
                 className="hidden"
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);
@@ -824,7 +831,7 @@ export function AdminProductEditor({
               <input
                 type="file"
                 multiple
-                accept="image/jpeg,image/png,image/webp"
+                accept={ALLOWED_MEDIA_ACCEPT}
                 className="hidden"
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);

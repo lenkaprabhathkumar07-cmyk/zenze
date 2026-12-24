@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_IMAGE_ACCEPT } from '../../shared/mediaUpload';
 import {
   Check,
   Image as ImageIcon,
@@ -133,21 +136,21 @@ export function AdminBrandIdentity({
     flash('Restored factory ZENZE Brand Identity defaults in preview. Click Save to apply.');
   };
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const handleSlotUpload = async (slot: LogoSlotKey, file?: File) => {
     if (!file) return;
     setErrorMsg(null);
     setUploadingSlot(slot);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error(`Unable to read ${file.name}.`));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-        method: 'POST',
+      const res = await uploadMediaFile({
+        file,
         token: adminToken,
-        body: { dataUrl, fileName: `brand-${slot}-${file.name}` },
+        endpoint: '/api/admin/upload-image',
+        purpose: 'admin_media',
+        allowedKind: 'image',
+        fileNameOverride: `brand-${slot}-${file.name}`,
+        onProgress: (state) => setUploadState(state),
       });
       setDraft((prev) => ({
         ...prev,
@@ -156,7 +159,7 @@ export function AdminBrandIdentity({
       }));
       flash(`Uploaded new artwork for ${slot}. Click Save Brand Identity to publish.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Logo upload failed. Use PNG, JPEG, or WebP.');
+      setErrorMsg(err instanceof Error ? err.message : 'Logo upload failed. Use PNG, JPEG, WebP, or GIF.');
     } finally {
       setUploadingSlot(null);
     }
@@ -235,6 +238,9 @@ export function AdminBrandIdentity({
         </div>
       )}
 
+      {uploadState && (
+        <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+      )}
       {errorMsg && (
         <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium">
           {errorMsg}
@@ -517,7 +523,7 @@ export function AdminBrandIdentity({
                 <span>{uploadingSlot === 'faviconUrl' ? '...' : 'PNG'}</span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept={ALLOWED_IMAGE_ACCEPT}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     e.target.value = '';
@@ -585,7 +591,7 @@ export function AdminBrandIdentity({
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept={ALLOWED_IMAGE_ACCEPT}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       e.target.value = '';
@@ -634,7 +640,7 @@ export function AdminBrandIdentity({
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept={ALLOWED_IMAGE_ACCEPT}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       e.target.value = '';

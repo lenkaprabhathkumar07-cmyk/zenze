@@ -100,7 +100,7 @@ async function startServer(): Promise<void> {
         path: req.path,
         status: 413,
       });
-      res.status(413).json({ error: 'Request payload is too large.' });
+      res.status(413).json({ error: 'Maximum file size allowed is 500 MB.' });
       return;
     }
     if (err?.type === 'entity.parse.failed') {
@@ -120,6 +120,10 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
+  // Allow large 500 MB media uploads on slower connections without timing out mid-stream
+  server.requestTimeout = 30 * 60 * 1000;
+  server.headersTimeout = 60 * 1000;
+  server.keepAliveTimeout = 65 * 1000;
   let viteInstance: { close: () => Promise<void> } | null = null;
 
   if (!isProd) {

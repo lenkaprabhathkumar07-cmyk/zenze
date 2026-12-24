@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   ArrowDown,
   ArrowUp,
@@ -262,17 +265,17 @@ export function AdminFashionManagement({
     loadAll().catch(() => {});
   }, [loadAll]);
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const uploadAdminImage = async (file: File): Promise<string> => {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Failed to read image file.'));
-      reader.readAsDataURL(file);
-    });
-    const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-      method: 'POST',
+    const res = await uploadMediaFile({
+      file,
       token: adminToken,
-      body: { dataUrl, fileName: `fashion-${file.name}` },
+      endpoint: '/api/admin/upload-image',
+      purpose: 'admin_media',
+      allowedKind: 'image_or_video',
+      fileNameOverride: `fashion-${file.name}`,
+      onProgress: (state) => setUploadState(state),
     });
     return res.url;
   };
@@ -654,6 +657,9 @@ export function AdminFashionManagement({
         </div>
       )}
 
+      {uploadState && (
+        <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+      )}
       {errorMsg && (
         <div className="px-4 py-3 rounded-lg bg-[#FEF2F2] dark:bg-[#2A0E12] border border-[#FECACA] dark:border-[#7F1D1D] text-[#B91C1C] dark:text-[#FCA5A5] text-xs flex items-center gap-2">
           <X className="w-4 h-4 shrink-0" />
@@ -716,7 +722,7 @@ export function AdminFashionManagement({
                           <span>{uploadingField === 'boyImage' ? 'Uploading...' : 'Upload Boy Card Photo'}</span>
                           <input
                             type="file"
-                            accept="image/*"
+                            accept={ALLOWED_MEDIA_ACCEPT}
                             onChange={(e) => handleConfigImageUpload('boyImage', e)}
                             className="hidden"
                           />
@@ -767,7 +773,7 @@ export function AdminFashionManagement({
                           <span>{uploadingField === 'girlImage' ? 'Uploading...' : 'Upload Girl Card Photo'}</span>
                           <input
                             type="file"
-                            accept="image/*"
+                            accept={ALLOWED_MEDIA_ACCEPT}
                             onChange={(e) => handleConfigImageUpload('girlImage', e)}
                             className="hidden"
                           />
@@ -853,7 +859,7 @@ export function AdminFashionManagement({
                           <span>{uploadingField === item.imgKey ? 'Uploading...' : 'Change Image'}</span>
                           <input
                             type="file"
-                            accept="image/*"
+                            accept={ALLOWED_MEDIA_ACCEPT}
                             onChange={(e) => handleConfigImageUpload(item.imgKey, e)}
                             className="hidden"
                           />
@@ -917,7 +923,7 @@ export function AdminFashionManagement({
                     </span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={ALLOWED_MEDIA_ACCEPT}
                       onChange={(e) => handleConfigImageUpload('stitchCoutureBannerImage', e)}
                       className="hidden"
                     />
@@ -1545,7 +1551,7 @@ export function AdminFashionManagement({
                       </span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept={ALLOWED_MEDIA_ACCEPT}
                         multiple
                         onChange={handleTailorImageUpload}
                         className="hidden"

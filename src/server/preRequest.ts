@@ -8,6 +8,11 @@ import { slugify } from './catalog.ts';
 import { generateUniqueProductCode, logBusinessAudit } from './business.ts';
 import { buildManualWhatsAppUrl, getWhatsAppConfigStatus } from './whatsapp.ts';
 import {
+  handleDirectBinaryUpload,
+  handleLegacyBase64ImageUpload,
+  recordMediaAttachmentSafe,
+} from './mediaUploadEngine.ts';
+import {
   PRE_REQUEST_STATUS_LABELS,
   type AdminPreRequest,
   type CustomerPreRequest,
@@ -572,6 +577,19 @@ function handleBase64Upload(req: Request, res: Response, prefix: string): void {
     return;
   }
   fs.writeFileSync(resolved, buffer);
+  const authReq = req as AuthenticatedRequest;
+  recordMediaAttachmentSafe({
+    userId: authReq.user?.id ?? null,
+    uploaderRole: authReq.user?.role ?? 'guest',
+    category: prefix === 'prereq-admin' ? 'pre_request_admin' : 'pre_request_reference',
+    storageBucket: prefix === 'prereq-admin' ? 'product-media' : 'customer-attachments',
+    storagePath: targetName,
+    url: `/uploads/${targetName}`,
+    originalName: String(fileName || 'photo'),
+    mimeType: mime,
+    mediaType: 'image',
+    fileSize: buffer.length,
+  });
   res.status(201).json({ url: `/uploads/${targetName}` });
 }
 
@@ -798,8 +816,63 @@ export function registerPreRequestRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/admin/pre-request/upload-photo', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    handleBase64Upload(req, res, 'prereq-admin');
+  app.post('/api/admin/pre-request/upload-photo', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const saved = handleLegacyBase64ImageUpload(req, res, {
+        prefix: 'prereq-admin',
+        defaultFileName: 'prereq-admin',
+        allowedKind: 'image_or_video',
+      });
+      if (saved) {
+        recordMediaAttachmentSafe({
+          userId: req.user!.id,
+          uploaderRole: req.user!.role,
+          category: 'pre_request_admin',
+          storageBucket: 'product-media',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json({
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+      }
+      return;
+    }
+    const saved = await handleDirectBinaryUpload(req, res, {
+      allowedKind: 'image_or_video',
+      prefix: 'prereq-admin',
+      defaultFileName: 'prereq-admin',
+    });
+    if (saved) {
+      recordMediaAttachmentSafe({
+        userId: req.user!.id,
+        uploaderRole: req.user!.role,
+        category: 'pre_request_admin',
+        storageBucket: 'product-media',
+        storagePath: saved.storedFilename,
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+      res.status(201).json({
+        url: saved.url,
+        originalName: saved.originalName,
+        mimeType: saved.mimeType,
+        mediaType: saved.mediaType,
+        fileSize: saved.fileSize,
+      });
+    }
   });
 
   // Categories CRUD

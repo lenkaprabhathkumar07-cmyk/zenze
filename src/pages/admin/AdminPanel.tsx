@@ -6,12 +6,14 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  EyeOff,
   Gamepad2,
   Headphones,
   Images,
   KeyRound,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Package,
   Plus,
@@ -22,6 +24,7 @@ import {
   Star,
   Sun,
   Trash2,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -39,12 +42,14 @@ import type { Category, Product, TailorDesignRecord, UserProfile } from '../../s
 import { AdminPreRequestManager } from '../../components/admin/AdminPreRequestManager';
 import { AdminStitchingDesignsManager } from '../../components/admin/AdminStitchingDesignsManager';
 import { AdminAdvertisements } from './AdminAdvertisements';
+import { AdminCustomers } from './AdminCustomers';
 import { AdminInventoryPanel } from './AdminInventoryPanel';
 import { AdminIpTutorialVideo } from './AdminIpTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
 import { AdminStitchRequests } from './AdminStitchRequests';
+import { AdminSupportManagement } from './AdminSupportManagement';
 import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminSystemHealth } from './AdminSystemHealth';
 import { AdminTasksGames } from './AdminTasksGames';
@@ -62,6 +67,8 @@ type AdminNavId =
   | 'stitch_requests'
   | 'tasks_games'
   | 'orders'
+  | 'customers'
+  | 'support_tickets'
   | 'reviews'
   | 'ip_tutorial_video'
   | 'advertisements'
@@ -82,6 +89,8 @@ const NAV_ITEMS: Array<{
   { id: 'inventory', label: 'Stock & Inventory', section: 'Catalog & Orders', icon: Boxes },
   { id: 'stitch_requests', label: 'Stitching Order Requests', section: 'Catalog & Orders', icon: Scissors },
   { id: 'orders', label: 'Orders', section: 'Catalog & Orders', icon: Package },
+  { id: 'customers', label: 'Customers & Uploads', section: 'Catalog & Orders', icon: Users },
+  { id: 'support_tickets', label: 'Support Tickets', section: 'Catalog & Orders', icon: MessageSquare },
   { id: 'reviews', label: 'Dress Feedback / Reviews', section: 'Catalog & Orders', icon: Star },
   { id: 'advertisements', label: 'Advertisement Management', section: 'Website Content & Settings', icon: Images },
   { id: 'ip_tutorial_video', label: 'IP Address Tutorial Video', section: 'Website Content & Settings', icon: Video },
@@ -113,6 +122,8 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'stitch_requests',
   'tasks_games',
   'orders',
+  'customers',
+  'support_tickets',
   'reviews',
   'advertisements',
   'ip_tutorial_video',
@@ -182,6 +193,7 @@ export function AdminPanel() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [ownerName, setOwnerName] = useState('ZENZE Owner');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
@@ -265,6 +277,13 @@ export function AdminPanel() {
     };
   }, [adminToken, setAdminAuth]);
 
+  // Redirect unauthenticated visits to any /admin/* sub-route cleanly back to /admin login
+  useEffect(() => {
+    if (!sessionChecking && (!adminUser || !adminToken) && subSlug) {
+      navigate('/admin', { replace: true });
+    }
+  }, [sessionChecking, adminUser, adminToken, subSlug, navigate]);
+
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
     const [ov, pr, ca, td] = await Promise.all([
@@ -330,12 +349,16 @@ export function AdminPanel() {
       if (res.token && res.user) {
         setAdminAuth(res.user, res.token);
         setPassword('');
+        setShowPassword(false);
         setMfaChallengeToken(null);
         setMfaCode('');
         setSetupState({ requiresSetup: false, hasEnvAdmin: Boolean(setupState?.hasEnvAdmin) });
+        if (pathPart !== '/admin') {
+          navigate('/admin', { replace: true });
+        }
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+      setAuthError(err instanceof Error ? err.message : 'Invalid email or password.');
     } finally {
       setAuthLoading(false);
     }
@@ -371,9 +394,12 @@ export function AdminPanel() {
     setOverview(null);
     setAdminProducts([]);
     setAdminAuth(null, null);
+    setPassword('');
+    setShowPassword(false);
     setMfaChallengeToken(null);
     setMfaCode('');
     setAuthError(null);
+    navigate('/admin', { replace: true });
   };
 
   const handleAdminPasswordChange = async (e: React.FormEvent) => {
@@ -440,18 +466,21 @@ export function AdminPanel() {
                 <span>ZENZE Private Administration</span>
               </div>
               <h1 className="font-display text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                {setupState?.requiresSetup ? 'Claim Owner Admin Access' : 'Owner Sign In'}
+                {setupState?.requiresSetup ? 'Claim Owner Admin Access' : 'Admin Login'}
               </h1>
               <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
                 {setupState?.requiresSetup
                   ? 'Set your private administrator email and password to lock and initialize the ZENZE Owner Console.'
-                  : 'Restricted to the sole ZENZE owner and administrator.'}
+                  : 'Authorized ZENZE administrators only.'}
               </p>
             </div>
           </div>
 
           {authError && (
-            <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs">
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs"
+            >
               {authError}
             </div>
           )}
@@ -463,8 +492,11 @@ export function AdminPanel() {
                 <strong className="text-[#141413] dark:text-[#F5F3EE]">{mfaEmail}</strong>.
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1">Authenticator or Recovery Code</label>
+                <label htmlFor="admin-mfa-code" className="block text-xs font-medium mb-1">
+                  Authenticator or Recovery Code
+                </label>
                 <input
+                  id="admin-mfa-code"
                   type="text"
                   required
                   autoFocus
@@ -480,7 +512,7 @@ export function AdminPanel() {
                 disabled={authLoading}
                 className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
-                {authLoading ? 'Verifying...' : 'Verify & Enter Admin Panel'}
+                {authLoading ? 'Verifying...' : 'Verify & Login'}
               </button>
               <button
                 type="button"
@@ -498,8 +530,11 @@ export function AdminPanel() {
             <form onSubmit={handleAdminAuthSubmit} className="space-y-4">
               {setupState?.requiresSetup && (
                 <div>
-                  <label className="block text-xs font-medium mb-1">Owner Display Name</label>
+                  <label htmlFor="admin-owner-name" className="block text-xs font-medium mb-1">
+                    Owner Display Name
+                  </label>
                   <input
+                    id="admin-owner-name"
                     type="text"
                     required
                     value={ownerName}
@@ -509,31 +544,49 @@ export function AdminPanel() {
                 </div>
               )}
               <div>
-                <label className="block text-xs font-medium mb-1">Admin Email</label>
+                <label htmlFor="admin-login-email" className="block text-xs font-medium mb-1">
+                  Admin Email Address
+                </label>
                 <input
+                  id="admin-login-email"
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="owner@zenze.fashion"
+                  placeholder="Enter admin email address"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1">Admin Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={setupState?.requiresSetup ? 12 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    setupState?.requiresSetup
-                      ? 'Min 12 chars (upper, lower, number, symbol)'
-                      : 'Enter password'
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
-                />
+                <label htmlFor="admin-login-password" className="block text-xs font-medium mb-1">
+                  Admin Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete={setupState?.requiresSetup ? 'new-password' : 'current-password'}
+                    minLength={setupState?.requiresSetup ? 12 : 1}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      setupState?.requiresSetup
+                        ? 'Min 12 chars (upper, lower, number, symbol)'
+                        : 'Enter password'
+                    }
+                    className="w-full pl-3.5 pr-11 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6B6862] hover:text-[#141413] dark:text-[#A39F97] dark:hover:text-[#F5F3EE] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               <button
                 type="submit"
@@ -541,10 +594,10 @@ export function AdminPanel() {
                 className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
                 {authLoading
-                  ? 'Authenticating...'
+                  ? 'Logging in...'
                   : setupState?.requiresSetup
                     ? 'Initialize Admin Account'
-                    : 'Enter Admin Panel'}
+                    : 'Login'}
               </button>
             </form>
           )}
@@ -1201,6 +1254,17 @@ export function AdminPanel() {
 
             {activeNav === 'orders' && (
               <AdminSimpleOrders token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'customers' && (
+              <AdminCustomers
+                token={adminToken}
+                onOpenSupportTickets={() => navigate('/admin/support_tickets')}
+              />
+            )}
+
+            {activeNav === 'support_tickets' && (
+              <AdminSupportManagement token={adminToken} />
             )}
 
             {activeNav === 'reviews' && (

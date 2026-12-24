@@ -1,0 +1,644 @@
+-- =============================================================================
+-- ZENZE — Supabase PostgreSQL Schema, Row Level Security (RLS) & Storage Setup
+-- =============================================================================
+-- Status: READY TO APPLY (NOT connected or executed yet).
+-- Run this SQL inside your Supabase Dashboard -> SQL Editor when connecting a
+-- real Supabase project.
+--
+-- Security model:
+--   * Never expose SUPABASE_SERVICE_ROLE_KEY in frontend code or VITE_* vars.
+--   * Customers can ONLY read/write their own rows (auth.uid() = user_id).
+--   * Authorized Admin users (public.is_admin()) can read/manage all records.
+--   * Guest support enquiries / pre-requests allow validated INSERT only.
+-- =============================================================================
+
+create extension if not exists "pgcrypto";
+
+-- -----------------------------------------------------------------------------
+-- 1. Helper Functions (updated_at trigger + Admin role check)
+-- -----------------------------------------------------------------------------
+create or replace function public.handle_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 2. Profiles & Customer Extended Profile
+-- -----------------------------------------------------------------------------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null unique,
+  name text not null default '',
+  phone text not null default '',
+  role text not null default 'customer' check (role in ('customer', 'admin', 'staff', 'driver')),
+  is_active boolean not null default true,
+  email_verified boolean not null default false,
+  preferred_fashion_section text not null default '',
+  preferred_language text not null default 'en',
+  last_login_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+drop trigger if exists trg_profiles_updated_at on public.profiles;
+create trigger trg_profiles_updated_at
+  before update on public.profiles
+  for each row execute function public.handle_updated_at();
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid()
+      and role = 'admin'
+      and is_active = true
+      and lower(email) = 'lenkaprabhathkumar@gmail.com'
+  );
+$$;
+
+create table if not exists public.customers (
+  id bigserial primary key,
+  user_id uuid not null unique references public.profiles(id) on delete cascade,
+  full_name text not null default '',
+  phone text not null default '',
+  whatsapp_number text not null default '',
+  default_city text not null default 'Hyderabad',
+  notes text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+drop trigger if exists trg_customers_updated_at on public.customers;
+create trigger trg_customers_updated_at
+  before update on public.customers
+  for each row execute function public.handle_updated_at();
+
+-- Auto-create profile + customer row on Supabase Auth signup (role locked to 'customer')
+create or replace function public.handle_new_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.profiles (id, email, name, phone, role)
+  values (
+    new.id,
+    coalesce(new.email, ''),
+    coalesce(new.raw_user_meta_data->>'name', ''),
+    coalesce(new.raw_user_meta_data->>'phone', ''),
+    'customer'
+  )
+  on conflict (id) do nothing;
+
+  insert into public.customers (user_id, full_name, phone, whatsapp_number)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data->>'name', ''),
+    coalesce(new.raw_user_meta_data->>'phone', ''),
+    coalesce(new.raw_user_meta_data->>'phone', '')
+  )
+  on conflict (user_id) do nothing;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_auth_user();
+
+-- -----------------------------------------------------------------------------
+-- 3. Delivery Addresses & PIN Codes
+-- -----------------------------------------------------------------------------
+create table if not exists public.addresses (
+  id bigserial primary key,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  label text not null default 'Home',
+  full_name text not null,
+  phone text not null,
+  line1 text not null,
+  line2 text not null default '',
+  city text not null default 'Hyderabad',
+  state text not null default 'Telangana',
+  postal_code text not null,
+  country text not null default 'India',
+  distance_km numeric(8,2) not null default 12,
+  is_default boolean not null default false,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_addresses_user on public.addresses(user_id);
+
+drop trigger if exists trg_addresses_updated_at on public.addresses;
+create trigger trg_addresses_updated_at
+  before update on public.addresses
+  for each row execute function public.handle_updated_at();
+
+-- -----------------------------------------------------------------------------
+-- 4. Persistent Cart & Wishlist (no duplicates)
+-- -----------------------------------------------------------------------------
+create table if not exists public.cart_items (
+  id bigserial primary key,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  product_id bigint not null,
+  variant_id bigint not null,
+  size_code text not null default 'M',
+  quantity integer not null default 1 check (quantity >= 1 and quantity <= 99),
+  fabric_selected text not null default '',
+  urgent_stitching boolean not null default false,
+  premium_packaging boolean not null default false,
+  customization_notes text not null default '',
+  task_session_key text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (user_id, product_id, variant_id, size_code, urgent_stitching, premium_packaging, task_session_key)
+);
+create index if not exists idx_cart_items_user on public.cart_items(user_id, updated_at desc);
+
+drop trigger if exists trg_cart_items_updated_at on public.cart_items;
+create trigger trg_cart_items_updated_at
+  before update on public.cart_items
+  for each row execute function public.handle_updated_at();
+
+create table if not exists public.wishlist (
+  id bigserial primary key,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  product_id bigint not null,
+  created_at timestamptz not null default timezone('utc', now()),
+  unique (user_id, product_id)
+);
+create index if not exists idx_wishlist_user on public.wishlist(user_id, created_at desc);
+
+-- -----------------------------------------------------------------------------
+-- 5. Orders, Items, Payments & Status History
+-- -----------------------------------------------------------------------------
+create table if not exists public.orders (
+  id bigserial primary key,
+  order_number text not null unique check (order_number ~ '^[0-9]{7}$'),
+  user_id uuid not null references public.profiles(id) on delete restrict,
+  customer_name text not null,
+  customer_email text not null default '',
+  customer_phone text not null default '',
+  delivery_address_json jsonb not null default '{}'::jsonb,
+  delivery_ip_address text not null default '',
+  customer_ip_address text not null default '',
+  subtotal numeric(12,2) not null default 0,
+  discount_amount numeric(12,2) not null default 0,
+  delivery_charge numeric(12,2) not null default 0,
+  packaging_charge numeric(12,2) not null default 0,
+  total_amount numeric(12,2) not null default 0,
+  amount_paid numeric(12,2) not null default 0,
+  remaining_balance numeric(12,2) not null default 0,
+  payment_method text not null default 'COD',
+  payment_status text not null default 'pending' check (payment_status in ('pending', 'advance_paid', 'paid', 'partially_refunded', 'refunded', 'failed')),
+  order_status text not null default 'Order Received',
+  delivery_mode text not null default 'standard' check (delivery_mode in ('standard', 'express')),
+  delivered_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_orders_user on public.orders(user_id, created_at desc);
+create index if not exists idx_orders_number on public.orders(order_number);
+
+drop trigger if exists trg_orders_updated_at on public.orders;
+create trigger trg_orders_updated_at
+  before update on public.orders
+  for each row execute function public.handle_updated_at();
+
+create table if not exists public.order_items (
+  id bigserial primary key,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  product_id bigint,
+  variant_id bigint,
+  product_name text not null,
+  product_type text not null check (product_type in ('ready_to_ship', 'custom_stitching')),
+  color_name text not null default '',
+  color_hex text not null default '',
+  color_image_url text not null default '',
+  size_code text not null default '',
+  fabric_selected text not null default '',
+  quantity integer not null default 1 check (quantity >= 1),
+  unit_price numeric(12,2) not null default 0,
+  line_total numeric(12,2) not null default 0,
+  created_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_order_items_order on public.order_items(order_id);
+
+create table if not exists public.payments (
+  id bigserial primary key,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete restrict,
+  gateway text not null default 'demo_verified',
+  gateway_order_id text not null default '',
+  gateway_payment_id text not null default '',
+  method text not null default 'cod',
+  payment_stage text not null default 'full',
+  amount numeric(12,2) not null default 0,
+  currency text not null default 'INR',
+  status text not null default 'created' check (status in ('created', 'verified', 'failed')),
+  verified_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+-- -----------------------------------------------------------------------------
+-- 6. Measurements, Customizations, Bespoke Designs, Tailor Bookings & Pre-Requests
+-- -----------------------------------------------------------------------------
+create table if not exists public.measurements (
+  id bigserial primary key,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  order_item_id bigint not null references public.order_items(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  size_mode text not null default 'custom' check (size_mode in ('standard', 'custom')),
+  standard_size text not null default '',
+  chest text not null default '',
+  waist text not null default '',
+  hips text not null default '',
+  shoulder text not null default '',
+  sleeve_length text not null default '',
+  dress_length text not null default '',
+  neck_depth text not null default '',
+  armhole text not null default '',
+  other_measurements text not null default '',
+  custom_notes text not null default '',
+  status text not null default 'pending' check (status in ('pending', 'submitted', 'reviewed', 'approved')),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_measurements_user on public.measurements(user_id, created_at desc);
+
+create table if not exists public.customization_requests (
+  id bigserial primary key,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  order_item_id bigint not null references public.order_items(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  neck_change text not null default '',
+  sleeve_change text not null default '',
+  length_change text not null default '',
+  fabric_preference text not null default '',
+  special_instructions text not null default '',
+  extra_charge numeric(12,2) not null default 0,
+  status text not null default 'requested',
+  admin_notes text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.custom_design_requests (
+  id bigserial primary key,
+  request_number text not null unique,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  customer_name text not null,
+  customer_email text not null default '',
+  customer_phone text not null default '',
+  dress_type text not null,
+  fabric_preference text not null default '',
+  color_preference text not null default '',
+  description text not null default '',
+  reference_images_json jsonb not null default '[]'::jsonb,
+  measurements_json jsonb not null default '{}'::jsonb,
+  special_instructions text not null default '',
+  quoted_price numeric(12,2),
+  status text not null default 'Pending Review',
+  admin_notes text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.tailor_design_bookings (
+  id bigserial primary key,
+  booking_number text not null unique,
+  tailor_design_id bigint,
+  design_title_snapshot text not null default '',
+  tailor_name_snapshot text not null default '',
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  customer_name text not null,
+  customer_email text not null default '',
+  customer_phone text not null default '',
+  selected_size text not null default '',
+  color_preference text not null default '',
+  fabric_preference text not null default '',
+  measurements_json jsonb not null default '{}'::jsonb,
+  delivery_address_json jsonb not null default '{}'::jsonb,
+  special_instructions text not null default '',
+  required_date text not null default '',
+  total_price numeric(12,2) not null default 0,
+  agreed_price numeric(12,2),
+  status text not null default 'New Request',
+  admin_notes text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.pre_request_submissions (
+  id bigserial primary key,
+  request_code text not null unique,
+  user_id uuid references public.profiles(id) on delete set null,
+  gender text not null check (gender in ('girls', 'boys')),
+  request_type text not null check (request_type in ('catalog', 'custom_upload')),
+  customer_name text not null,
+  customer_phone text not null,
+  dress_name text not null,
+  message text not null default '',
+  reference_images_json jsonb not null default '[]'::jsonb,
+  status text not null default 'pending' check (status in ('pending', 'sourcing', 'available', 'not_available')),
+  admin_notes text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- -----------------------------------------------------------------------------
+-- 7. Reviews, Returns & Return Evidence
+-- -----------------------------------------------------------------------------
+create table if not exists public.product_reviews (
+  id bigserial primary key,
+  product_id bigint not null,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  order_item_id bigint not null unique references public.order_items(id) on delete cascade,
+  rating integer not null check (rating >= 1 and rating <= 5),
+  title text not null default '',
+  comment text not null default '',
+  photo_urls_json jsonb not null default '[]'::jsonb,
+  verified_purchase boolean not null default true,
+  moderation_status text not null default 'approved' check (moderation_status in ('approved', 'pending', 'rejected', 'hidden')),
+  admin_note text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_product_reviews_product on public.product_reviews(product_id, moderation_status);
+
+create table if not exists public.return_requests (
+  id bigserial primary key,
+  return_number text not null unique,
+  order_id bigint not null references public.orders(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  request_type text not null default 'return' check (request_type in ('return', 'exchange')),
+  reason_code text not null,
+  reason_label text not null,
+  customer_explanation text not null default '',
+  customer_comment text not null default '',
+  delivered_at_snapshot timestamptz not null,
+  return_deadline_at timestamptz not null,
+  status text not null default 'Return Requested',
+  admin_notes text not null default '',
+  rejection_reason text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_return_requests_user on public.return_requests(user_id, created_at desc);
+
+create table if not exists public.return_images (
+  id bigserial primary key,
+  return_request_id bigint not null references public.return_requests(id) on delete cascade,
+  image_url text not null,
+  caption text not null default '',
+  uploaded_by_user_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+-- -----------------------------------------------------------------------------
+-- 8. Support Tickets / Enquiries & Uploaded Media Attachments Metadata
+-- -----------------------------------------------------------------------------
+create table if not exists public.customer_support_tickets (
+  id bigserial primary key,
+  ticket_number text not null unique,
+  user_id uuid references public.profiles(id) on delete set null,
+  customer_name text not null,
+  customer_email text not null default '',
+  customer_phone text not null default '',
+  order_id bigint references public.orders(id) on delete set null,
+  order_number text not null default '',
+  category text not null default 'query' check (category in ('query', 'complaint', 'cancellation', 'return_help', 'refund_escalation')),
+  subject text not null,
+  message text not null,
+  status text not null default 'Open' check (status in ('Open', 'In Progress', 'Resolved', 'Escalated to Admin', 'Closed')),
+  staff_reply text not null default '',
+  escalated_to_admin boolean not null default false,
+  resolved_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_support_tickets_user on public.customer_support_tickets(user_id, created_at desc);
+
+create table if not exists public.media_attachments (
+  id bigserial primary key,
+  user_id uuid references public.profiles(id) on delete set null,
+  uploader_role text not null default 'customer',
+  category text not null default 'general',
+  entity_type text not null default '',
+  entity_id text not null default '',
+  storage_provider text not null default 'supabase',
+  storage_bucket text not null default 'customer-attachments',
+  storage_path text not null default '',
+  url text not null,
+  original_name text not null default '',
+  mime_type text not null default '',
+  media_type text not null default 'image' check (media_type in ('image', 'video', 'document', 'other')),
+  file_size bigint not null default 0 check (file_size >= 0 and file_size <= 524288000),
+  created_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_media_attachments_user on public.media_attachments(user_id, created_at desc);
+
+-- =============================================================================
+-- 9. Enable Row Level Security (RLS) on ALL Customer Tables
+-- =============================================================================
+alter table public.profiles enable row level security;
+alter table public.customers enable row level security;
+alter table public.addresses enable row level security;
+alter table public.cart_items enable row level security;
+alter table public.wishlist enable row level security;
+alter table public.orders enable row level security;
+alter table public.order_items enable row level security;
+alter table public.payments enable row level security;
+alter table public.measurements enable row level security;
+alter table public.customization_requests enable row level security;
+alter table public.custom_design_requests enable row level security;
+alter table public.tailor_design_bookings enable row level security;
+alter table public.pre_request_submissions enable row level security;
+alter table public.product_reviews enable row level security;
+alter table public.return_requests enable row level security;
+alter table public.return_images enable row level security;
+alter table public.customer_support_tickets enable row level security;
+alter table public.media_attachments enable row level security;
+
+-- Profiles: own read/update (cannot escalate own role) + admin full access
+create policy "profiles_select_own_or_admin" on public.profiles
+  for select using (id = auth.uid() or public.is_admin());
+create policy "profiles_update_own_safe" on public.profiles
+  for update using (id = auth.uid() or public.is_admin())
+  with check (
+    public.is_admin()
+    or (id = auth.uid() and role = 'customer')
+  );
+
+-- Customers extended profile
+create policy "customers_select_own_or_admin" on public.customers
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "customers_update_admin_only" on public.customers
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- Addresses: strictly own + admin
+create policy "addresses_own_or_admin" on public.addresses
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+-- Cart & Wishlist: strictly own + admin
+create policy "cart_own_or_admin" on public.cart_items
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+create policy "wishlist_own_or_admin" on public.wishlist
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+-- Orders / Items / Payments: customer reads own; admin full management; server/RPC inserts
+create policy "orders_select_own_or_admin" on public.orders
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "orders_insert_own" on public.orders
+  for insert with check (user_id = auth.uid() or public.is_admin());
+create policy "orders_update_admin_only" on public.orders
+  for update using (public.is_admin()) with check (public.is_admin());
+
+create policy "order_items_select_own_or_admin" on public.order_items
+  for select using (
+    public.is_admin()
+    or exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
+  );
+
+create policy "payments_select_own_or_admin" on public.payments
+  for select using (user_id = auth.uid() or public.is_admin());
+
+-- Measurements, Customizations, Bespoke Designs, Tailor Bookings
+create policy "measurements_own_or_admin" on public.measurements
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+create policy "customizations_own_or_admin" on public.customization_requests
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+create policy "custom_designs_own_or_admin" on public.custom_design_requests
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+create policy "tailor_bookings_own_or_admin" on public.tailor_design_bookings
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+-- Pre-requests (allow guest insert with user_id = null; reads restricted to owner/admin)
+create policy "pre_requests_insert_any" on public.pre_request_submissions
+  for insert with check (user_id is null or user_id = auth.uid() or public.is_admin());
+create policy "pre_requests_select_own_or_admin" on public.pre_request_submissions
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "pre_requests_admin_update" on public.pre_request_submissions
+  for update using (public.is_admin()) with check (public.is_admin());
+
+-- Reviews: public read of approved reviews; owners read/insert own (enforce delivered-order check in trigger/RPC!)
+create policy "reviews_select_approved_or_own" on public.product_reviews
+  for select using (moderation_status = 'approved' or user_id = auth.uid() or public.is_admin());
+create policy "reviews_insert_delivered_only" on public.product_reviews
+  for insert with check (
+    user_id = auth.uid()
+    and exists (
+      select 1 from public.orders o
+      where o.id = order_id and o.user_id = auth.uid() and o.delivered_at is not null
+    )
+  );
+create policy "reviews_admin_update" on public.product_reviews
+  for update using (public.is_admin()) with check (public.is_admin());
+
+-- Returns & Return Images (strictly owner + admin; 3-day window enforced server-side)
+create policy "returns_select_own_or_admin" on public.return_requests
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "returns_insert_own" on public.return_requests
+  for insert with check (user_id = auth.uid() or public.is_admin());
+create policy "returns_admin_update" on public.return_requests
+  for update using (public.is_admin()) with check (public.is_admin());
+
+create policy "return_images_own_or_admin" on public.return_images
+  for all using (
+    public.is_admin()
+    or exists (select 1 from public.return_requests r where r.id = return_request_id and r.user_id = auth.uid())
+  )
+  with check (
+    uploaded_by_user_id = auth.uid() or public.is_admin()
+  );
+
+-- Support Tickets / Enquiries (guests can insert with user_id null; reads restricted to owner/admin)
+create policy "support_insert_any" on public.customer_support_tickets
+  for insert with check (user_id is null or user_id = auth.uid() or public.is_admin());
+create policy "support_select_own_or_admin" on public.customer_support_tickets
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "support_admin_update" on public.customer_support_tickets
+  for update using (public.is_admin()) with check (public.is_admin());
+
+-- Uploaded Media Attachments metadata
+create policy "attachments_select_own_or_admin" on public.media_attachments
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "attachments_insert_own_or_admin" on public.media_attachments
+  for insert with check (user_id = auth.uid() or user_id is null or public.is_admin());
+create policy "attachments_admin_manage" on public.media_attachments
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- =============================================================================
+-- 10. Supabase Storage Buckets (up to 500 MB per file with TUS resumable upload)
+-- =============================================================================
+insert into storage.buckets (id, name, public, file_size_limit)
+values
+  ('product-media', 'product-media', true, 524288000),
+  ('tutorial-videos', 'tutorial-videos', false, 524288000),
+  ('return-evidence', 'return-evidence', false, 524288000),
+  ('review-photos', 'review-photos', true, 524288000),
+  ('customer-attachments', 'customer-attachments', false, 524288000)
+on conflict (id) do update set file_size_limit = excluded.file_size_limit;
+
+-- Storage RLS policies (folder prefix convention: <auth.uid()>/<filename>)
+create policy "storage_product_media_public_read" on storage.objects
+  for select using (bucket_id = 'product-media');
+create policy "storage_product_media_admin_write" on storage.objects
+  for all using (bucket_id = 'product-media' and public.is_admin())
+  with check (bucket_id = 'product-media' and public.is_admin());
+
+create policy "storage_tutorial_admin_write" on storage.objects
+  for all using (bucket_id = 'tutorial-videos' and public.is_admin())
+  with check (bucket_id = 'tutorial-videos' and public.is_admin());
+
+create policy "storage_return_evidence_owner_or_admin" on storage.objects
+  for all using (
+    bucket_id = 'return-evidence'
+    and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
+  )
+  with check (
+    bucket_id = 'return-evidence'
+    and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
+  );
+
+create policy "storage_customer_attachments_owner_or_admin" on storage.objects
+  for all using (
+    bucket_id = 'customer-attachments'
+    and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
+  )
+  with check (
+    bucket_id = 'customer-attachments'
+    and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
+  );
+
+create policy "storage_review_photos_public_read" on storage.objects
+  for select using (bucket_id = 'review-photos');
+create policy "storage_review_photos_owner_upload" on storage.objects
+  for insert with check (
+    bucket_id = 'review-photos'
+    and (auth.uid() is not null and (storage.foldername(name))[1] = auth.uid()::text)
+  );

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { type Express, type Request, type Response } from 'express';
+import { type Express, type Request, type Response } from 'express';
 import {
   requireAdmin,
   requireAdminStream,
@@ -9,9 +9,16 @@ import {
 } from './auth.ts';
 import { db, UPLOAD_ROOT } from './db.ts';
 import { logBusinessAudit } from './business.ts';
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_SIZE_ERROR } from '../shared/mediaUpload.ts';
+import {
+  handleDirectBinaryUpload,
+  recordMediaAttachmentSafe,
+  registerMultipartFinalizer,
+  type SavedMediaFileInfo,
+} from './mediaUploadEngine.ts';
 
 const IP_TUTORIAL_VIDEO_SETTING_KEY = 'ip_tutorial_video';
-const MAX_IP_TUTORIAL_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_IP_TUTORIAL_VIDEO_BYTES = MAX_UPLOAD_FILE_BYTES; // 500 MB
 
 const DEFAULT_IP_TUTORIAL_VIDEO_TITLE = 'How to Copy & Paste Your IP Address';
 
@@ -92,7 +99,7 @@ function detectValidatedVideoUpload(
     return { error: 'Please select a non-empty video file to upload.' };
   }
   if (buffer.length > MAX_IP_TUTORIAL_VIDEO_BYTES) {
-    return { error: 'Video file exceeds the 100 MB maximum upload size.' };
+    return { error: MAX_UPLOAD_SIZE_ERROR };
   }
 
   let decodedName = 'ip-tutorial.mp4';
@@ -317,99 +324,130 @@ export function registerIpTutorialVideoRoutes(app: Express): void {
     }
   );
 
-  // Admin: upload or replace video
+  const commitIpTutorialVideo = (
+    saved: SavedMediaFileInfo,
+    options: { publishNow: boolean; rawTitle?: unknown; actorEmail: string }
+  ) => {
+    let decodedTitle = '';
+    if (options.rawTitle !== undefined && options.rawTitle !== null) {
+      try {
+        decodedTitle = decodeURIComponent(String(options.rawTitle));
+      } catch {
+        decodedTitle = String(options.rawTitle);
+      }
+    }
+    const previous = getIpTutorialVideoConfig();
+    const resolvedTitle = decodedTitle.trim()
+      ? sanitizeVideoTitle(decodedTitle)
+      : previous?.config.title || DEFAULT_IP_TUTORIAL_VIDEO_TITLE;
+
+    const newConfig: IpTutorialVideoConfig = {
+      title: resolvedTitle,
+      storedFilename: saved.storedFilename,
+      originalName: saved.originalName,
+      mimeType: saved.mimeType,
+      fileSize: saved.fileSize,
+      isPublished: options.publishNow,
+      updatedAt: new Date().toISOString(),
+      updatedBy: options.actorEmail,
+    };
+
+    try {
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
+      ).run(IP_TUTORIAL_VIDEO_SETTING_KEY, JSON.stringify(newConfig));
+    } catch (err) {
+      try {
+        if (fs.existsSync(saved.targetPath)) fs.unlinkSync(saved.targetPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
+
+    // Delete replaced video file only AFTER DB commit succeeds
+    if (previous && previous.config.storedFilename !== saved.storedFilename) {
+      const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
+      if (oldPath) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup failure on replaced file
+        }
+      }
+    }
+
+    logBusinessAudit({
+      entityType: 'ip_tutorial_video',
+      entityId: IP_TUTORIAL_VIDEO_SETTING_KEY,
+      action: previous ? 'replace' : 'upload',
+      summary: `${previous ? 'Replaced' : 'Uploaded'} IP Address Tutorial Video (${newConfig.originalName}, ${(newConfig.fileSize / (1024 * 1024)).toFixed(2)} MB, ${options.publishNow ? 'Published' : 'Draft'})`,
+      after: {
+        originalName: newConfig.originalName,
+        mimeType: newConfig.mimeType,
+        fileSize: newConfig.fileSize,
+        isPublished: newConfig.isPublished,
+        updatedAt: newConfig.updatedAt,
+      },
+      actorEmail: options.actorEmail,
+    });
+
+    const resolved = getIpTutorialVideoConfig();
+    return { video: buildAdminPayload(resolved) };
+  };
+
+  registerMultipartFinalizer('ip_tutorial_video', ({ saved, metadata, user }) => {
+    const publishNow = metadata.publishNow === true || metadata.publishNow === 'true' || metadata.publishNow === '1';
+    return commitIpTutorialVideo(saved, {
+      publishNow,
+      rawTitle: metadata.title,
+      actorEmail: user.email,
+    });
+  });
+
+  // Admin: upload or replace video (streaming disk write up to 500 MB — zero RAM buffering)
   app.post(
     '/api/admin/ip-tutorial-video',
     requireAdmin,
-    express.raw({
-      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
-      limit: '100mb',
-    }),
-    (req: AuthenticatedRequest, res: Response) => {
-      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const rawFileName = String(req.headers['x-file-name'] || 'ip-tutorial.mp4');
-      const rawContentType = String(req.headers['content-type'] || '');
-      const validated = detectValidatedVideoUpload(buffer, rawFileName, rawContentType);
-      if ('error' in validated) {
-        res.status(400).json({ error: validated.error });
-        return;
-      }
-
-      const publishNow = parsePublishFlag(req);
-      let decodedTitle = '';
-      if (req.headers['x-video-title'] !== undefined) {
-        try {
-          decodedTitle = decodeURIComponent(String(req.headers['x-video-title'] || ''));
-        } catch {
-          decodedTitle = String(req.headers['x-video-title'] || '');
-        }
-      }
-      const previous = getIpTutorialVideoConfig();
-      const resolvedTitle = decodedTitle.trim()
-        ? sanitizeVideoTitle(decodedTitle)
-        : previous?.config.title || DEFAULT_IP_TUTORIAL_VIDEO_TITLE;
-      const storedFilename = `ip-tutorial-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${validated.ext}`;
-      const targetPath = path.resolve(UPLOAD_ROOT, storedFilename);
-      if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
-        res.status(400).json({ error: 'Invalid upload storage path.' });
-        return;
-      }
-
-      fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-      fs.writeFileSync(targetPath, buffer);
-
-      const newConfig: IpTutorialVideoConfig = {
-        title: resolvedTitle,
-        storedFilename,
-        originalName: validated.originalName,
-        mimeType: validated.mimeType,
-        fileSize: buffer.length,
-        isPublished: publishNow,
-        updatedAt: new Date().toISOString(),
-        updatedBy: req.user!.email,
-      };
+    async (req: AuthenticatedRequest, res: Response) => {
+      const saved = await handleDirectBinaryUpload(req, res, {
+        allowedKind: 'video',
+        prefix: `ip-tutorial-${Date.now()}`,
+        defaultFileName: 'ip-tutorial.mp4',
+        maxBytes: MAX_IP_TUTORIAL_VIDEO_BYTES,
+      });
+      if (!saved) return;
 
       try {
-        db.prepare(
-          `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
-        ).run(IP_TUTORIAL_VIDEO_SETTING_KEY, JSON.stringify(newConfig));
+        const publishNow = parsePublishFlag(req);
+        const payload = commitIpTutorialVideo(saved, {
+          publishNow,
+          rawTitle: req.headers['x-video-title'],
+          actorEmail: req.user!.email,
+        });
+        recordMediaAttachmentSafe({
+          userId: req.user!.id,
+          uploaderRole: req.user!.role,
+          category: 'ip_tutorial_video',
+          storageBucket: 'tutorial-videos',
+          storagePath: saved.storedFilename,
+          url: saved.url,
+          originalName: saved.originalName,
+          mimeType: saved.mimeType,
+          mediaType: saved.mediaType,
+          fileSize: saved.fileSize,
+        });
+        res.status(201).json(payload);
       } catch (err) {
         try {
-          if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+          if (fs.existsSync(saved.targetPath)) fs.unlinkSync(saved.targetPath);
         } catch {
-          // ignore cleanup failure
+          // ignore
         }
-        throw err;
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to save IP Address tutorial video.',
+        });
       }
-
-      if (previous && previous.config.storedFilename !== storedFilename) {
-        const oldPath = resolveSafeUploadFile(previous.config.storedFilename);
-        if (oldPath) {
-          try {
-            fs.unlinkSync(oldPath);
-          } catch {
-            // ignore cleanup failure on replaced file
-          }
-        }
-      }
-
-      logBusinessAudit({
-        entityType: 'ip_tutorial_video',
-        entityId: IP_TUTORIAL_VIDEO_SETTING_KEY,
-        action: previous ? 'replace' : 'upload',
-        summary: `${previous ? 'Replaced' : 'Uploaded'} IP Address Tutorial Video (${newConfig.originalName}, ${(newConfig.fileSize / (1024 * 1024)).toFixed(2)} MB, ${publishNow ? 'Published' : 'Draft'})`,
-        after: {
-          originalName: newConfig.originalName,
-          mimeType: newConfig.mimeType,
-          fileSize: newConfig.fileSize,
-          isPublished: newConfig.isPublished,
-          updatedAt: newConfig.updatedAt,
-        },
-        actorEmail: req.user!.email,
-      });
-
-      const resolved = getIpTutorialVideoConfig();
-      res.status(201).json({ video: buildAdminPayload(resolved) });
     }
   );
 

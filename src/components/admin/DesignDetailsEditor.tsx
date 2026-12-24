@@ -1,4 +1,7 @@
 import React, { useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from './UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   FileText,
   Palette,
@@ -144,6 +147,8 @@ export function DesignDetailsEditor({
     });
   };
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const handleUploadColorImage = async (
     index: number,
     e: React.ChangeEvent<HTMLInputElement>
@@ -152,21 +157,18 @@ export function DesignDetailsEditor({
     if (!file) return;
     setUploadingIdx(index);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read colour reference image.'));
-        reader.readAsDataURL(file);
-      });
-      const uploaded = await apiRequest<{ url: string }>('/api/tailor/upload-image', {
-        method: 'POST',
+      const uploaded = await uploadMediaFile({
+        file,
         token,
-        body: { dataUrl, fileName: file.name },
+        endpoint: '/api/tailor/upload-image',
+        purpose: 'tailor_media',
+        allowedKind: 'image_or_video',
+        onProgress: (state) => setUploadState(state),
       });
       updateColorRow(index, { imageUrl: uploaded.url });
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Failed to upload colour reference image.';
+        err instanceof Error ? err.message : 'Failed to upload colour reference media.';
       if (onError) onError(msg);
     } finally {
       setUploadingIdx(null);
@@ -283,14 +285,17 @@ export function DesignDetailsEditor({
                   ) : (
                     <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px] font-medium cursor-pointer">
                       <Upload className="w-3 h-3" />
-                      <span>{uploadingIdx === idx ? 'Uploading...' : 'Ref Photo'}</span>
+                      <span>{uploadingIdx === idx ? 'Uploading...' : 'Ref Photo / Video'}</span>
                       <input
                         type="file"
-                        accept="image/jpeg,image/png,image/webp"
+                        accept={ALLOWED_MEDIA_ACCEPT}
                         onChange={(e) => handleUploadColorImage(idx, e)}
                         className="hidden"
                       />
                     </label>
+                  )}
+                  {uploadState && uploadingIdx === idx && (
+                    <UploadStatusIndicator state={uploadState} className="mt-1 w-full" />
                   )}
 
                   <button

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { sanitizeImageUrl } from '../lib/format';
+import { isVideoMediaUrl } from '../shared/mediaUpload';
 
 interface SmartImageProps {
   src?: string;
@@ -10,6 +11,7 @@ interface SmartImageProps {
 export function SmartImage({ src, alt, className = '' }: SmartImageProps) {
   const [failed, setFailed] = useState(false);
   const cleanSrc = sanitizeImageUrl(src);
+  const isVideo = isVideoMediaUrl(cleanSrc);
 
   useEffect(() => {
     setFailed(false);
@@ -33,6 +35,20 @@ export function SmartImage({ src, alt, className = '' }: SmartImageProps) {
         </svg>
         <span className="font-display text-sm tracking-wide line-clamp-2">{alt || 'ZENZE'}</span>
       </div>
+    );
+  }
+
+  if (isVideo) {
+    return (
+      <video
+        key={cleanSrc}
+        src={cleanSrc}
+        controls
+        playsInline
+        preload="metadata"
+        onError={() => setFailed(true)}
+        className={className}
+      />
     );
   }
 

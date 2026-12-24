@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
   AlertCircle,
   ArrowDown,
@@ -256,17 +259,17 @@ export function AdminHeroBannerManagement({
     setShowForm(true);
   };
 
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+
   const uploadSingleFileToServer = async (file: File): Promise<string> => {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error(`Failed to read ${file.name}.`));
-      reader.readAsDataURL(file);
-    });
-    const res = await apiRequest<{ url: string }>('/api/admin/upload-image', {
-      method: 'POST',
+    const res = await uploadMediaFile({
+      file,
       token: adminToken,
-      body: { dataUrl, fileName: `hero-banner-${file.name}` },
+      endpoint: '/api/admin/upload-image',
+      purpose: 'admin_media',
+      allowedKind: 'image_or_video',
+      fileNameOverride: `hero-banner-${file.name}`,
+      onProgress: (state) => setUploadState(state),
     });
     return res.url;
   };
@@ -498,7 +501,7 @@ export function AdminHeroBannerManagement({
             <input
               type="file"
               multiple
-              accept="image/jpeg,image/png,image/webp"
+              accept={ALLOWED_MEDIA_ACCEPT}
               disabled={Boolean(bulkProgress)}
               onChange={handleBulkMultiImageUpload}
               className="hidden"
@@ -545,6 +548,9 @@ export function AdminHeroBannerManagement({
         </div>
       )}
 
+      {uploadState && (
+        <UploadStatusIndicator state={uploadState} onDismiss={() => setUploadState(null)} />
+      )}
       {errorMsg && (
         <div className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-xs font-medium flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -754,7 +760,7 @@ export function AdminHeroBannerManagement({
                     <span>{uploadingSingle ? 'Uploading...' : 'Upload Image'}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept={ALLOWED_MEDIA_ACCEPT}
                       onChange={handleSingleImageUpload}
                       className="hidden"
                     />
@@ -849,7 +855,7 @@ export function AdminHeroBannerManagement({
                   <input
                     type="file"
                     multiple
-                    accept="image/jpeg,image/png,image/webp"
+                    accept={ALLOWED_MEDIA_ACCEPT}
                     onChange={handleBulkMultiImageUpload}
                     className="hidden"
                   />
