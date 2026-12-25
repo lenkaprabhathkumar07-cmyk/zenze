@@ -3,7 +3,6 @@ import { Heart, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import type { Product } from '../shared/types';
-import { DirectReadyMadeOrderModal } from './DirectReadyMadeOrderModal';
 import { SmartImage } from './SmartImage';
 
 export function ProductCard({
@@ -13,8 +12,7 @@ export function ProductCard({
   product: Product;
   showDescription?: boolean;
 }) {
-  const { navigate, wishlistIds, toggleWishlist } = useStore();
-  const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const { navigate, wishlistIds, toggleWishlist, addToCart } = useStore();
   const isVariantAvailable = (v: Product['variants'][number] | undefined) =>
     Boolean(
       v &&
@@ -49,24 +47,9 @@ export function ProductCard({
     baseDisplayPrice,
     (product.priceBreakdown.originalUnitPrice ?? product.priceBreakdown.unitTotal) + variantDelta
   );
-  const isTaskSpecialApplied = Boolean(
-    product.priceBreakdown.taskSpecialPriceApplied || product.specialPriceUnlocked
-  );
-  const rawSpecialBase =
-    product.taskCompletionPrice != null ? Math.round(Number(product.taskCompletionPrice)) : 0;
-  const specialDisplayPrice =
-    rawSpecialBase > 0
-      ? Math.max(0, rawSpecialBase + (activeVariant?.priceAdjustment ?? 0))
-      : null;
   const normalDisplayPrice = Math.max(
     baseDisplayPrice,
     originalDisplayPrice
-  );
-  const hasTasksPriceOption = Boolean(
-    product.tasksEnabled &&
-      specialDisplayPrice !== null &&
-      specialDisplayPrice > 0 &&
-      specialDisplayPrice < normalDisplayPrice
   );
 
   const activeVariantAvailable = isVariantAvailable(activeVariant);
@@ -101,12 +84,6 @@ export function ProductCard({
             className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
           />
         </button>
-
-        {isTaskSpecialApplied && (
-          <span className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 px-2 py-0.5 rounded bg-[#166534] text-white text-[10px] sm:text-[11px] font-semibold tracking-wide">
-            ZENZE UNLOCKED
-          </span>
-        )}
 
         <button
           type="button"
@@ -248,74 +225,45 @@ export function ProductCard({
         </div>
 
         <div className="space-y-2 pt-1.5 min-w-0">
-          {hasTasksPriceOption && specialDisplayPrice !== null ? (
-            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-1.5 min-[420px]:gap-2 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
-              <div className="min-w-0">
-                <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] truncate">
-                  Total Price
-                </span>
-                <span
-                  className={`text-sm font-semibold font-mono-tabular ${
-                    isTaskSpecialApplied
-                      ? 'line-through text-[#8E8980]'
-                      : 'text-[#141413] dark:text-[#F5F3EE]'
-                  }`}
-                >
-                  {formatINR(normalDisplayPrice)}
-                </span>
-              </div>
-              <div className="min-w-0 min-[420px]:text-right">
-                <span
-                  className={`block text-[10px] uppercase tracking-wider font-semibold truncate ${
-                    isTaskSpecialApplied
-                      ? 'text-[#15803D] dark:text-[#86EFAC]'
-                      : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                  }`}
-                >
-                  ZENZE UNLOCK
-                </span>
-                <span
-                  className={`text-xs min-[420px]:text-sm font-bold font-mono-tabular break-words ${
-                    isTaskSpecialApplied
-                      ? 'text-[#15803D] dark:text-[#86EFAC]'
-                      : 'text-[#6B6862] dark:text-[#A39F97]'
-                  }`}
-                >
-                  {formatINR(specialDisplayPrice)} {isTaskSpecialApplied ? '· Unlocked' : '· Locked'}
-                </span>
-              </div>
-              <span className="min-[420px]:col-span-2 text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
-                Cash on Delivery Available
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
+            <div className="min-w-0">
+              <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                Total Price
+              </span>
+              <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                {formatINR(normalDisplayPrice)}
               </span>
             </div>
-          ) : (
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 pt-1 border-t border-[#E8E4DC] dark:border-[#27272C]">
-              <div className="min-w-0">
-                <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                  Total Price
-                </span>
-                <span className="text-sm sm:text-[15px] font-semibold font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
-                  {formatINR(normalDisplayPrice)}
-                </span>
-              </div>
-              <span className="text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
-                Cash on Delivery Available
-              </span>
-            </div>
-          )}
+            <span className="text-[11px] sm:text-xs text-[#15803D] dark:text-[#86EFAC] font-medium">
+              Cash on Delivery Available
+            </span>
+          </div>
 
           <div className="flex flex-col min-[420px]:flex-row items-stretch min-[420px]:items-center gap-1.5 min-[420px]:gap-2">
-            {product.productType === 'ready_to_ship' && (
-              <button
-                type="button"
-                disabled={!activeVariantAvailable || availableSizes.length === 0}
-                onClick={() => setOrderModalOpen(true)}
-                className="min-h-[40px] px-3 py-2 rounded-md bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 min-[420px]:shrink-0"
-              >
-                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                <span>Order</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={!activeVariantAvailable || availableSizes.length === 0 || !activeVariant}
+              onClick={() => {
+                if (!activeVariant || !selectedSize) return;
+                addToCart({
+                  product,
+                  variantId: activeVariant.id,
+                  colorName: activeVariant.colorName || 'Signature',
+                  colorHex: activeVariant.colorHex,
+                  colorImage: displayImage,
+                  sizeCode: selectedSize,
+                  quantity: 1,
+                  fabricSelected: product.fabricName || 'Standard',
+                  urgentStitching: false,
+                  premiumPackaging: false,
+                  customizationNotes: '',
+                });
+              }}
+              className="min-h-[40px] px-3 py-2 rounded-md bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 min-[420px]:shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span>ADD TO CART</span>
+            </button>
             <button
               type="button"
               onClick={() => navigate(`/product/${product.slug}`)}
@@ -326,15 +274,6 @@ export function ProductCard({
           </div>
         </div>
       </div>
-
-      {orderModalOpen && (
-        <DirectReadyMadeOrderModal
-          product={product}
-          initialVariantId={activeVariant?.id}
-          initialSize={selectedSize}
-          onClose={() => setOrderModalOpen(false)}
-        />
-      )}
     </article>
   );
 }

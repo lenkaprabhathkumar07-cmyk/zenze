@@ -104,6 +104,40 @@ export function getUnlockedProductIdsForCustomerOrSession(params: {
     for (const r of legacySessRows) ids.add(Number(r.product_id));
   }
 
+  const nowIso = new Date().toISOString();
+  if (userId) {
+    const cartRewardUserRows = db
+      .prepare(
+        `SELECT DISTINCT r.product_id
+         FROM zenze_cart_unlock_rewards r
+         JOIN products p ON p.id = r.product_id
+         WHERE r.user_id = ?
+           AND r.status = 'active'
+           AND (r.expires_at IS NULL OR r.expires_at > ?)
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(userId, nowIso) as Array<{ product_id: number }>;
+    for (const r of cartRewardUserRows) ids.add(Number(r.product_id));
+  } else if (cleanKey) {
+    const cartRewardSessRows = db
+      .prepare(
+        `SELECT DISTINCT r.product_id
+         FROM zenze_cart_unlock_rewards r
+         JOIN products p ON p.id = r.product_id
+         WHERE r.session_key = ?
+           AND r.user_id IS NULL
+           AND r.status = 'active'
+           AND (r.expires_at IS NULL OR r.expires_at > ?)
+           AND p.tasks_enabled = 1
+           AND p.task_completion_price IS NOT NULL
+           AND p.task_completion_price > 0`
+      )
+      .all(cleanKey, nowIso) as Array<{ product_id: number }>;
+    for (const r of cartRewardSessRows) ids.add(Number(r.product_id));
+  }
+
   return ids;
 }
 
@@ -337,6 +371,13 @@ export function hydrateProduct(
     generatedViews,
     tasksEnabled,
     taskCompletionPrice,
+    unlockDiscounts: {
+      under2m: Math.max(0, Number(productRow.unlock_discount_under_2m || 0)),
+      between2And5m: Math.max(0, Number(productRow.unlock_discount_2_to_5m || 0)),
+      between5And6m: Math.max(0, Number(productRow.unlock_discount_5_to_6m || 0)),
+      between6And7m: Math.max(0, Number(productRow.unlock_discount_6_to_7m || 0)),
+      after7m: Math.max(0, Number(productRow.unlock_discount_after_7m || 0)),
+    },
     specialPriceUnlocked: isSpecialUnlocked,
     isPublished: Boolean(productRow.is_published),
     isTrending: Boolean(productRow.is_trending),

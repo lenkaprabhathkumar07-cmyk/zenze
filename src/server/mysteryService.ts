@@ -593,6 +593,18 @@ function hydrateSlotPublicConfig(params: {
 export function bindGuestMysterySessionToUser(sessionKey: string | undefined, userId: number): void {
   const cleanKey = String(sessionKey || '').trim();
   if (!cleanKey || !Number.isFinite(userId) || userId <= 0) return;
+  if (cleanKey.startsWith('zk_cu_')) {
+    db.prepare(
+      `UPDATE customer_mystery_assignments SET user_id = ?, updated_at = datetime('now') WHERE session_key = ? AND user_id IS NULL`
+    ).run(userId, cleanKey);
+    db.prepare(
+      `UPDATE customer_mystery_level_states SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+    ).run(userId, cleanKey);
+    db.prepare(
+      `UPDATE customer_mystery_journals SET user_id = ? WHERE session_key = ? AND user_id IS NULL`
+    ).run(userId, cleanKey);
+    return;
+  }
 
   const guestAssignments = db
     .prepare(
@@ -681,7 +693,8 @@ function getOrCreateMysteryAssignment(params: {
     cleanKey = `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
   }
 
-  if (params.userId) {
+  // Cart-unlock challenge runs (zk_cu_*) always keep an isolated 5-level 3D session
+  if (params.userId && !cleanKey.startsWith('zk_cu_')) {
     const existingUserRow = db
       .prepare(
         `SELECT * FROM customer_mystery_assignments
@@ -942,7 +955,7 @@ export function buildCustomerMysterySessionResponse(params: {
   const allCompleted = slotItems.length === 5 && completedCount === 5;
   const currentlyUnlocked = Boolean(assignmentRow.unlocked_special_price);
 
-  if (allCompleted !== currentlyUnlocked) {
+  if (!cleanKey.startsWith('zk_cu_') && allCompleted !== currentlyUnlocked) {
     db.prepare(
       `UPDATE customer_mystery_assignments
        SET unlocked_special_price = ?,

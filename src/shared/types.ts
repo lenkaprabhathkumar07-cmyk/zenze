@@ -222,6 +222,13 @@ export interface Product {
   generatedViews?: ProductViewMedia[];
   tasksEnabled: boolean;
   taskCompletionPrice?: number | null;
+  unlockDiscounts?: {
+    under2m: number;
+    between2And5m: number;
+    between5And6m: number;
+    between6And7m: number;
+    after7m: number;
+  };
   specialPriceUnlocked?: boolean;
   isPublished: boolean;
   isTrending: boolean;

@@ -1,9 +1,11 @@
 import React, { useEffect } from 'react';
+import { Plus, ShoppingBag, X } from 'lucide-react';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { CustomerFooter } from './components/CustomerFooter';
 import { CustomerHeader } from './components/CustomerHeader';
 import { InnerPageBackBar } from './components/InnerPageBackBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { PausedGameResumeHost } from './components/PausedGameResumeHost';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { AdminPanel } from './pages/admin/AdminPanel';
 import { AboutPage } from './pages/AboutPage';
@@ -151,7 +153,18 @@ function NotFoundPage({ path }: { path: string }) {
 }
 
 function RouterView() {
-  const { route, toast, customerUser, customerToken, authSessionChecked, navigate, preferredStyleHint } = useStore();
+  const {
+    route,
+    toast,
+    customerUser,
+    customerToken,
+    authSessionChecked,
+    navigate,
+    preferredStyleHint,
+    duplicateCartNotice,
+    dismissDuplicateCartNotice,
+    incrementDuplicateCartItem,
+  } = useStore();
   const [pathOnly = '/', searchQuery = ''] = (route || '/').split('?');
   const path = pathOnly.length > 1 ? pathOnly.replace(/\/+$/, '') || '/' : pathOnly || '/';
 
@@ -297,7 +310,70 @@ function RouterView() {
       <CustomerFooter />
       {showBottomNav && <MobileBottomNav />}
       <CustomerAuthModal />
-      {toast && (
+      <PausedGameResumeHost offsetBottomNav={showBottomNav} />
+      {duplicateCartNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="duplicate-cart-notice"
+          className={`fixed left-3 right-3 sm:left-auto sm:right-5 sm:w-[360px] z-50 rounded-xl bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE] border-2 border-[#C6A769] shadow-2xl p-4 space-y-3 ${
+            showBottomNav ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))]' : 'bottom-5'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-[#8C1D2F]/12 text-[#8C1D2F] dark:text-[#E06D7E] flex items-center justify-center shrink-0 mt-0.5">
+                <ShoppingBag className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold leading-snug">
+                  You already have this dress in your cart!
+                </p>
+                <p className="text-xs text-[#6B6862] dark:text-[#A39F97] mt-0.5 leading-snug">
+                  Want more? Press +1 to increase the quantity.
+                </p>
+                <p className="text-[11px] font-mono-tabular text-[#8E8980] mt-1 truncate">
+                  {duplicateCartNotice.productName}
+                  {duplicateCartNotice.colorName ? ` · ${duplicateCartNotice.colorName}` : ''}
+                  {duplicateCartNotice.sizeCode ? ` · Size ${duplicateCartNotice.sizeCode}` : ''}
+                  {` · Qty ${duplicateCartNotice.quantity}`}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissDuplicateCartNotice}
+              aria-label="Close message"
+              className="p-1 text-[#6B6862] hover:text-[#141413] dark:text-[#A39F97] dark:hover:text-[#F5F3EE] cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={incrementDuplicateCartItem}
+              data-testid="duplicate-cart-plus-one-btn"
+              className="flex-1 min-h-[40px] px-4 py-2 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>+1</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                dismissDuplicateCartNotice();
+                navigate('/cart');
+              }}
+              data-testid="duplicate-cart-view-btn"
+              className="flex-1 min-h-[40px] px-4 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#2E2E35] bg-[#FAF9F7] dark:bg-[#0E0E10] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              View Cart
+            </button>
+          </div>
+        </div>
+      )}
+      {toast && !duplicateCartNotice && (
         <div
           className={`fixed left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 px-4 py-2.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] text-xs font-medium shadow-lg break-words ${
             showBottomNav ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))]' : 'bottom-5'

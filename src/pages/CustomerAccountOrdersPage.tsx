@@ -59,6 +59,8 @@ import {
   formatGuaranteeDateTime,
   type DeliveryGuaranteeSummary,
 } from '../shared/deliveryGuarantee';
+import { getOrCreateCartUnlockSessionKey } from '../components/CartZenzeUnlockSection';
+import type { CartUnlockStatusResponse } from '../shared/cartUnlock';
 import {
   CUSTOMER_RETURN_POLICY_PARAGRAPHS,
   POLICY_RETURN_STATUSES,
@@ -346,6 +348,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   // Account overview state
   const [overview, setOverview] = useState<CustomerAccountOverview | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
+  const [unlockStatus, setUnlockStatus] = useState<CartUnlockStatusResponse | null>(null);
 
   // Profile edit drawer/modal state
   const [editingProfile, setEditingProfile] = useState(false);
@@ -406,6 +409,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       setOverview(data);
       if (data.preferences?.preferredLanguage) {
         setLanguage(data.preferences.preferredLanguage);
+      }
+      try {
+        const sk = getOrCreateCartUnlockSessionKey();
+        const cu = await apiRequest<CartUnlockStatusResponse>(
+          `/api/cart-unlock/status?sessionKey=${encodeURIComponent(sk)}`,
+          { token: customerToken, headers: { 'X-Zenze-Task-Session': sk } }
+        );
+        setUnlockStatus(cu);
+      } catch {
+        // non-blocking
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to load account details.');
@@ -1006,6 +1019,54 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         {/* Main Account Hub vs Active Sub-View */}
         {activeSection === 'menu' ? (
           <>
+            {/* ZENZE UNLOCK DAILY LIMIT Card */}
+            {unlockStatus && (
+              <div className="p-4 sm:p-5 rounded-2xl border border-[#C6A769]/55 bg-[#FFFFFF] dark:bg-[#16161A] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                    <Sparkles className="w-4 h-4 text-[#C6A769]" />
+                    <span>ZENZE UNLOCK DAILY LIMIT</span>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                    Resets 12:00 AM IST
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Total</div>
+                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.dailyLimit}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Used</div>
+                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.usedToday}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Remaining</div>
+                    <div
+                      className={`font-mono-tabular text-lg font-bold ${
+                        unlockStatus.remainingToday > 0
+                          ? 'text-[#15803D] dark:text-[#86EFAC]'
+                          : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                      }`}
+                    >
+                      {unlockStatus.remainingToday}
+                    </div>
+                  </div>
+                </div>
+                {unlockStatus.remainingToday <= 0 && unlockStatus.exhaustedMessage && (
+                  <p className="text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5]">
+                    {unlockStatus.exhaustedMessage}
+                  </p>
+                )}
+                {unlockStatus.activeRewards.length > 0 && (
+                  <p className="text-[11px] text-[#15803D] dark:text-[#86EFAC] font-medium">
+                    {unlockStatus.activeRewards.length} active unlocked product{' '}
+                    {unlockStatus.activeRewards.length === 1 ? 'offer' : 'offers'} ready in your cart.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* 2. Admin-Manageable Promotional Banner Carousel */}
             {accountBanners.length > 0 && activeBanner && (
               <div className="relative rounded-2xl overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-white shadow-xs">

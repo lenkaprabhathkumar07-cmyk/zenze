@@ -175,6 +175,26 @@ export function AdminProductEditor({
       }));
   });
 
+  // 6. ZENZE UNLOCK DISCOUNT SETTINGS (5 time bands per product)
+  const [unlockEnabled, setUnlockEnabled] = useState<boolean>(
+    isEditing ? Boolean(initialProduct?.tasksEnabled ?? false) : false
+  );
+  const [udUnder2m, setUdUnder2m] = useState<string>(
+    String(initialProduct?.unlockDiscounts?.under2m ?? 0)
+  );
+  const [ud2To5m, setUd2To5m] = useState<string>(
+    String(initialProduct?.unlockDiscounts?.between2And5m ?? 0)
+  );
+  const [ud5To6m, setUd5To6m] = useState<string>(
+    String(initialProduct?.unlockDiscounts?.between5And6m ?? 0)
+  );
+  const [ud6To7m, setUd6To7m] = useState<string>(
+    String(initialProduct?.unlockDiscounts?.between6And7m ?? 0)
+  );
+  const [udAfter7m, setUdAfter7m] = useState<string>(
+    String(initialProduct?.unlockDiscounts?.after7m ?? 0)
+  );
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
@@ -253,14 +273,47 @@ export function AdminProductEditor({
         }
       }
 
-      const preservedTasksEnabled = isEditing ? Boolean(initialProduct?.tasksEnabled ?? false) : false;
+      const parsedUnlockDiscounts = {
+        under2m: Math.round(Number(udUnder2m || 0)),
+        between2And5m: Math.round(Number(ud2To5m || 0)),
+        between5And6m: Math.round(Number(ud5To6m || 0)),
+        between6And7m: Math.round(Number(ud6To7m || 0)),
+        after7m: Math.round(Number(udAfter7m || 0)),
+      };
+      const bandEntries: Array<[string, number]> = [
+        ['0 to <2 minutes', parsedUnlockDiscounts.under2m],
+        ['2 to <5 minutes', parsedUnlockDiscounts.between2And5m],
+        ['5 to <6 minutes', parsedUnlockDiscounts.between5And6m],
+        ['6 to 7 minutes', parsedUnlockDiscounts.between6And7m],
+        ['After 7 minutes / not completed', parsedUnlockDiscounts.after7m],
+      ];
+      for (const [label, val] of bandEntries) {
+        if (!Number.isFinite(val) || val < 0) {
+          setError(`ZENZE UNLOCK discount for "${label}" cannot be negative.`);
+          setSaving(false);
+          return;
+        }
+        if (val > finalCustomerPrice) {
+          setError(
+            `ZENZE UNLOCK discount for "${label}" (₹${val}) cannot exceed the selling price (${formatINR(finalCustomerPrice)}).`
+          );
+          setSaving(false);
+          return;
+        }
+      }
+      const hasAnyBand = bandEntries.some(([, v]) => v > 0);
       const preservedTaskPrice =
-        preservedTasksEnabled &&
         initialProduct?.taskCompletionPrice != null &&
+        initialProduct.taskCompletionPrice > 0 &&
         initialProduct.taskCompletionPrice < finalCustomerPrice
           ? initialProduct.taskCompletionPrice
           : null;
-      const effectiveTasksEnabled = preservedTasksEnabled && preservedTaskPrice !== null;
+      if (unlockEnabled && !hasAnyBand && preservedTaskPrice === null) {
+        setError('Enter at least one ZENZE UNLOCK time-band discount greater than ₹0 when enabled.');
+        setSaving(false);
+        return;
+      }
+      const effectiveTasksEnabled = unlockEnabled;
 
       const mainVariantPayload = {
         id: primaryVariant?.id,
@@ -356,6 +409,7 @@ export function AdminProductEditor({
         customCharges: isEditing ? undefined : [],
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
+        unlockDiscounts: parsedUnlockDiscounts,
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
@@ -855,6 +909,76 @@ export function AdminProductEditor({
               />
             </label>
           </div>
+        </section>
+
+        <section className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                ZENZE UNLOCK DISCOUNT SETTINGS
+              </h3>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                Configure product-specific ₹ discounts earned when a customer completes the 5-level cart game within each time band. Price can never go below ₹0.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={unlockEnabled}
+                onChange={(e) => setUnlockEnabled(e.target.checked)}
+                className="accent-[#8C1D2F] w-4 h-4"
+              />
+              <span>{unlockEnabled ? 'Enabled for this product' : 'Disabled'}</span>
+            </label>
+          </div>
+
+          {unlockEnabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {(
+                [
+                  { label: '0 to <2 min (₹)', val: udUnder2m, set: setUdUnder2m },
+                  { label: '2 to <5 min (₹)', val: ud2To5m, set: setUd2To5m },
+                  { label: '5 to <6 min (₹)', val: ud5To6m, set: setUd5To6m },
+                  { label: '6 to 7 min (₹)', val: ud6To7m, set: setUd6To7m },
+                  { label: 'After 7m / Incomplete (₹)', val: udAfter7m, set: setUdAfter7m },
+                ] as const
+              ).map((band) => {
+                const maxP = priceDisplayMode === 'selling_price' ? numericSellingPrice : breakdownTotal;
+                const num = Number(band.val || 0);
+                const over = maxP > 0 && num > maxP;
+                return (
+                  <label key={band.label} className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8]">
+                      {band.label}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={maxP > 0 ? maxP : undefined}
+                      value={band.val}
+                      onChange={(e) => band.set(e.target.value)}
+                      placeholder="0"
+                      className={`w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border bg-white dark:bg-[#16161A] ${
+                        over
+                          ? 'border-[#DC2626] text-[#DC2626]'
+                          : 'border-[#E8E4DC] dark:border-[#2E2E36]'
+                      }`}
+                    />
+                    {maxP > 0 && !over && num > 0 && (
+                      <span className="text-[10px] text-[#15803D] dark:text-[#86EFAC]">
+                        Final: {formatINR(Math.max(0, maxP - num))}
+                      </span>
+                    )}
+                    {over && (
+                      <span className="text-[10px] text-[#DC2626]">
+                        Max {formatINR(maxP)}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </section>
       </div>
 

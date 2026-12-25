@@ -4449,6 +4449,55 @@ function seedInitialData(): void {
     CREATE INDEX IF NOT EXISTS idx_cmj_lookup ON customer_mystery_journals(session_key, game_id);
     CREATE INDEX IF NOT EXISTS idx_cmj_user ON customer_mystery_journals(user_id, game_id);
 
+    CREATE TABLE IF NOT EXISTS zenze_cart_unlock_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_token TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      session_key TEXT NOT NULL,
+      day_key TEXT NOT NULL,
+      primary_product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      primary_product_slug TEXT NOT NULL,
+      eligible_product_ids_json TEXT NOT NULL DEFAULT '[]',
+      mystery_session_key TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'expired', 'abandoned')) DEFAULT 'active',
+      duration_limit_sec INTEGER NOT NULL DEFAULT 420,
+      started_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      completed_at TEXT,
+      completion_duration_sec INTEGER,
+      discount_tier TEXT NOT NULL DEFAULT '',
+      reward_multiplier REAL NOT NULL DEFAULT 0,
+      rewards_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_zcur_user_day ON zenze_cart_unlock_runs(user_id, day_key);
+    CREATE INDEX IF NOT EXISTS idx_zcur_session_day ON zenze_cart_unlock_runs(session_key, day_key);
+    CREATE INDEX IF NOT EXISTS idx_zcur_mystery_key ON zenze_cart_unlock_runs(mystery_session_key);
+
+    CREATE TABLE IF NOT EXISTS zenze_cart_unlock_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id INTEGER NOT NULL REFERENCES zenze_cart_unlock_runs(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      session_key TEXT NOT NULL,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      normal_price REAL NOT NULL,
+      admin_special_price REAL NOT NULL,
+      unlocked_price REAL NOT NULL,
+      discount_amount REAL NOT NULL,
+      reward_multiplier REAL NOT NULL,
+      discount_tier TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'redeemed')) DEFAULT 'active',
+      expires_at TEXT,
+      unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+      redeemed_order_id INTEGER,
+      UNIQUE(run_id, product_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_zcuw_user_product ON zenze_cart_unlock_rewards(user_id, product_id, status);
+    CREATE INDEX IF NOT EXISTS idx_zcuw_session_product ON zenze_cart_unlock_rewards(session_key, product_id, status);
+
     CREATE TABLE IF NOT EXISTS landing_advertisements (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       image_url TEXT NOT NULL,
@@ -4461,6 +4510,35 @@ function seedInitialData(): void {
 
     CREATE INDEX IF NOT EXISTS idx_landing_ads_active_order ON landing_advertisements(is_active, display_order, id);
   `);
+
+  const safeAddColumn = (table: string, colDef: string) => {
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${colDef}`);
+    } catch {
+      // Column already exists
+    }
+  };
+  safeAddColumn('products', 'unlock_discount_under_2m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('products', 'unlock_discount_2_to_5m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('products', 'unlock_discount_5_to_6m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('products', 'unlock_discount_6_to_7m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('products', 'unlock_discount_after_7m REAL NOT NULL DEFAULT 0');
+
+  safeAddColumn('zenze_cart_unlock_runs', "cart_snapshot_json TEXT NOT NULL DEFAULT '[]'");
+  safeAddColumn('zenze_cart_unlock_runs', 'is_paused INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'paused_remaining_sec INTEGER');
+  safeAddColumn('zenze_cart_unlock_runs', 'paused_at TEXT');
+  safeAddColumn('zenze_cart_unlock_runs', 'current_level INTEGER NOT NULL DEFAULT 1');
+  safeAddColumn('zenze_cart_unlock_runs', 'current_slot_index INTEGER NOT NULL DEFAULT 1');
+  safeAddColumn('zenze_cart_unlock_runs', "completed_levels_json TEXT NOT NULL DEFAULT '[]'");
+  safeAddColumn('zenze_cart_unlock_runs', "saved_state_json TEXT NOT NULL DEFAULT '{}'");
+  safeAddColumn('zenze_cart_unlock_rewards', 'quantity_allocated INTEGER NOT NULL DEFAULT 1');
+  safeAddColumn('zenze_cart_unlock_rewards', 'quantity_redeemed INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_rewards', 'discount_per_unit REAL NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_rewards', 'variant_id INTEGER');
+  safeAddColumn('zenze_cart_unlock_rewards', "size_code TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('zenze_cart_unlock_rewards', "color_name TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('zenze_cart_unlock_rewards', "reward_source TEXT NOT NULL DEFAULT 'completion'");
 
   const upsertMysteryGame = db.prepare(`
     INSERT INTO mystery_games (id, slug, title, category, mechanic, variant_key, tagline, rules_summary, is_active)

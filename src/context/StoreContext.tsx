@@ -107,6 +107,17 @@ interface StoreContextValue {
   removeFromCart: (key: string) => void;
   clearCart: () => void;
   cartCount: number;
+  duplicateCartNotice: {
+    key: string;
+    productId: number;
+    productName: string;
+    colorName: string;
+    sizeCode: string;
+    quantity: number;
+    maxStock: number;
+  } | null;
+  dismissDuplicateCartNotice: () => void;
+  incrementDuplicateCartItem: () => void;
   wishlistIds: number[];
   toggleWishlist: (productId: number) => Promise<void>;
   authModalOpen: boolean;
@@ -344,6 +355,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [duplicateCartNotice, setDuplicateCartNotice] = useState<{
+    key: string;
+    productId: number;
+    productName: string;
+    colorName: string;
+    sizeCode: string;
+    quantity: number;
+    maxStock: number;
+  } | null>(null);
+  const duplicateNoticeTimerRef = useRef<number | null>(null);
   const [authSessionChecked, setAuthSessionChecked] = useState<boolean>(false);
   const [introCompleted, setIntroCompleted] = useState<boolean>(() => {
     try {
@@ -397,6 +418,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3400);
   }, []);
+
+  const dismissDuplicateCartNotice = useCallback(() => {
+    if (duplicateNoticeTimerRef.current !== null) {
+      window.clearTimeout(duplicateNoticeTimerRef.current);
+      duplicateNoticeTimerRef.current = null;
+    }
+    setDuplicateCartNotice(null);
+  }, []);
+
+  const openDuplicateCartNotice = useCallback(
+    (payload: {
+      key: string;
+      productId: number;
+      productName: string;
+      colorName: string;
+      sizeCode: string;
+      quantity: number;
+      maxStock: number;
+    }) => {
+      if (duplicateNoticeTimerRef.current !== null) {
+        window.clearTimeout(duplicateNoticeTimerRef.current);
+      }
+      setDuplicateCartNotice(payload);
+      duplicateNoticeTimerRef.current = window.setTimeout(() => {
+        setDuplicateCartNotice((prev) => (prev?.key === payload.key ? null : prev));
+        duplicateNoticeTimerRef.current = null;
+      }, 7500);
+    },
+    []
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1024,37 +1075,54 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       const maxStock = isReady && matchedInv ? matchedInv.stockQty : 99;
       const key = `${item.product.id}-${item.variantId}-${item.sizeCode}-${item.urgentStitching ? 1 : 0}-${item.premiumPackaging ? 1 : 0}-${item.taskSessionKey ? 1 : 0}`;
+      const existingInCart = cartRef.current.find(
+        (c) =>
+          c.key === key ||
+          (c.product.id === item.product.id &&
+            c.variantId === item.variantId &&
+            c.sizeCode === item.sizeCode &&
+            Boolean(c.urgentStitching) === Boolean(item.urgentStitching) &&
+            Boolean(c.premiumPackaging) === Boolean(item.premiumPackaging) &&
+            (c.taskSessionKey || '') === (item.taskSessionKey || ''))
+      );
+      if (existingInCart) {
+        openDuplicateCartNotice({
+          key: existingInCart.key,
+          productId: item.product.id,
+          productName: item.product.name,
+          colorName: displayColor,
+          sizeCode: item.sizeCode,
+          quantity: existingInCart.quantity,
+          maxStock,
+        });
+        return;
+      }
+
+      dismissDuplicateCartNotice();
+      const initialQty = Math.min(maxStock, Math.max(1, item.quantity));
       setCart((prev) => {
         const idx = prev.findIndex((c) => c.key === key);
-        if (idx >= 0) {
-          const updated = [...prev];
-          const nextQty = Math.min(maxStock, updated[idx].quantity + item.quantity);
-          updated[idx] = {
-            ...updated[idx],
-            colorHex: item.colorHex ?? matchedVariant?.colorHex ?? updated[idx].colorHex,
-            quantity: nextQty,
-          };
-          return updated;
-        }
+        if (idx >= 0) return prev;
         return [
           ...prev,
           {
             ...item,
             colorHex: item.colorHex ?? matchedVariant?.colorHex ?? '#141413',
-            quantity: Math.min(maxStock, Math.max(1, item.quantity)),
+            quantity: initialQty,
             key,
           },
         ];
       });
       if (customerToken) {
-        apiRequest<{ items: CartItem[] }>('/api/cart/items', {
+        apiRequest<{ duplicate?: boolean; existingQuantity?: number; items: CartItem[] }>('/api/cart/items', {
           method: 'POST',
           token: customerToken,
           body: {
             productId: item.product.id,
             variantId: item.variantId,
             sizeCode: item.sizeCode,
-            quantity: Math.min(maxStock, Math.max(1, item.quantity)),
+            quantity: initialQty,
+            ifNotExists: true,
             fabricSelected: item.fabricSelected,
             urgentStitching: item.urgentStitching,
             premiumPackaging: item.premiumPackaging,
@@ -1063,12 +1131,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         })
           .then((res) => {
-            setCart(Array.isArray(res.items) ? res.items : []);
-            showToast(
-              displayColor
-                ? `Added ${item.product.name} (${displayColor}) to your Cart.`
-                : `Added ${item.product.name} to your Cart.`
-            );
+            const nextItems = Array.isArray(res.items) ? res.items : [];
+            setCart(nextItems);
+            if (res.duplicate) {
+              const dupRow = nextItems.find(
+                (c) =>
+                  c.product.id === item.product.id &&
+                  c.variantId === item.variantId &&
+                  c.sizeCode === item.sizeCode
+              );
+              openDuplicateCartNotice({
+                key: dupRow?.key || key,
+                productId: item.product.id,
+                productName: item.product.name,
+                colorName: displayColor,
+                sizeCode: item.sizeCode,
+                quantity: dupRow?.quantity ?? res.existingQuantity ?? 1,
+                maxStock,
+              });
+              return;
+            }
+            showToast('Added to your cart successfully!');
           })
           .catch((err) => {
             apiRequest<{ items: CartItem[] }>('/api/cart', { token: customerToken })
@@ -1079,13 +1162,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      showToast(
-        displayColor
-          ? `Added ${item.product.name} (${displayColor}) to your Cart.`
-          : `Added ${item.product.name} to your Cart.`
-      );
+      showToast('Added to your cart successfully!');
     },
-    [customerToken, showToast]
+    [customerToken, showToast, openDuplicateCartNotice, dismissDuplicateCartNotice]
   );
 
   const updateCartQty = useCallback(
@@ -1137,6 +1216,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     },
     [customerToken, showToast]
   );
+
+  const incrementDuplicateCartItem = useCallback(() => {
+    if (!duplicateCartNotice) return;
+    const target = cartRef.current.find((c) => c.key === duplicateCartNotice.key);
+    const currentQty = target ? target.quantity : duplicateCartNotice.quantity;
+    if (currentQty >= duplicateCartNotice.maxStock) {
+      showToast(
+        `Only ${duplicateCartNotice.maxStock} left in stock for ${duplicateCartNotice.productName} (Size ${duplicateCartNotice.sizeCode}).`
+      );
+      dismissDuplicateCartNotice();
+      return;
+    }
+    const nextQty = currentQty + 1;
+    updateCartQty(duplicateCartNotice.key, nextQty);
+    dismissDuplicateCartNotice();
+    showToast(`Quantity updated to ${nextQty}.`);
+  }, [duplicateCartNotice, updateCartQty, dismissDuplicateCartNotice, showToast]);
 
   const removeFromCart = useCallback(
     (key: string) => {
@@ -1243,6 +1339,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         removeFromCart,
         clearCart,
         cartCount,
+        duplicateCartNotice,
+        dismissDuplicateCartNotice,
+        incrementDuplicateCartItem,
         wishlistIds,
         toggleWishlist,
         authModalOpen,

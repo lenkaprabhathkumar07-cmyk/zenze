@@ -328,6 +328,7 @@ export interface PriceCalculationOptions {
   offerOverride?: OfferPriceOverride;
   userId?: number | null;
   taskUnlockedSpecialPrice?: boolean;
+  overrideTaskUnlockedPrice?: number | null;
 }
 
 function parseDateMs(raw: string): number {
@@ -441,7 +442,15 @@ export function calculateCustomerPriceBreakdown(opts: PriceCalculationOptions): 
     const isTasksEnabled = Boolean(prodSpecialRow?.tasks_enabled);
     const rawSpecialBase = prodSpecialRow?.task_completion_price;
     if (isTasksEnabled && rawSpecialBase !== null && rawSpecialBase !== undefined && Number(rawSpecialBase) > 0) {
-      const specialTotal = Math.max(0, Math.round(Number(rawSpecialBase)) + variantAdj);
+      const adminSpecialTotal = Math.max(0, Math.round(Number(rawSpecialBase)) + variantAdj);
+      const hasOverride =
+        opts.overrideTaskUnlockedPrice !== undefined &&
+        opts.overrideTaskUnlockedPrice !== null &&
+        Number.isFinite(Number(opts.overrideTaskUnlockedPrice)) &&
+        Number(opts.overrideTaskUnlockedPrice) > 0;
+      const specialTotal = hasOverride
+        ? Math.min(rawSelling, Math.max(adminSpecialTotal, Math.round(Number(opts.overrideTaskUnlockedPrice)) + variantAdj))
+        : adminSpecialTotal;
       if (specialTotal <= rawSelling) {
         unitTotal = specialTotal;
         taskSpecialPriceApplied = specialTotal < rawSelling;

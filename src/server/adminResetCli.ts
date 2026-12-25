@@ -1,12 +1,12 @@
 import dotenv from 'dotenv';
 import { db, initDatabase } from './db.ts';
 import {
-  getAuthorizedAdminEmail,
   hashEnvSecretFingerprint,
   hashPassword,
-  isAuthorizedAdminEmail,
+  normalizeEnvEmail,
   normalizeEnvSecret,
   revokeAllAdminSessions,
+  setAuthorizedAdminEmail,
 } from './auth.ts';
 
 dotenv.config({ quiet: true });
@@ -33,15 +33,17 @@ function main(): void {
     process.exit(1);
   }
 
-  if (!isAuthorizedAdminEmail(email)) {
+  const envAdminEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+  if (envAdminEmail.includes('@') && email !== envAdminEmail) {
     console.error(
-      `Error: Only the authorized admin email (${getAuthorizedAdminEmail()}) can be configured via admin:reset.`
+      `Error: ADMIN_EMAIL is set in environment. Only ${envAdminEmail} can be configured via admin:reset.`
     );
     process.exit(1);
   }
 
   initDatabase();
   revokeAllAdminSessions('admin_credentials_rotated');
+  setAuthorizedAdminEmail(email);
 
   const conflict = db
     .prepare(`SELECT id, role FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)

@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import { StarRatingDisplay } from '../components/AnimatedStarRating';
-import { CustomerTaskUnlockPanel } from '../components/CustomerTaskUnlockPanel';
 import { DirectReadyMadeOrderModal } from '../components/DirectReadyMadeOrderModal';
 import { DressReviewForm } from '../components/DressReviewForm';
 import { ProductCard } from '../components/ProductCard';
@@ -736,104 +735,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
                 {/* 4. Price (follows admin Price Model: Selling Price vs Bill Breakdown) */}
                 <div className="pt-1">
-                  {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
-                        <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                          Normal Price
-                        </span>
-                        {!isSpecialUnlocked && !isSellingPriceMode && (
-                          <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
-                            <div className="flex items-center justify-between gap-2">
-                              <span>Dress Price</span>
-                              <span>{formatINR(activeDressCostDisplay)}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span>Delivery Charges</span>
-                              <span>{formatINR(activeDeliveryDisplay)}</span>
-                            </div>
-                          </div>
-                        )}
-                        <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                            {isSellingPriceMode ? 'SELLING PRICE' : 'TOTAL PRICE'}
-                          </span>
-                          <span
-                            className={`text-xl font-semibold font-mono-tabular ${
-                              isSpecialUnlocked
-                                ? 'line-through text-[#8E8980]'
-                                : 'text-[#141413] dark:text-[#F5F3EE]'
-                            }`}
-                          >
-                            {formatINR(normalUnitTotalDisplay)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div
-                        className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
-                          isSpecialUnlocked
-                            ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
-                            : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
-                        }`}
-                      >
-                        <span
-                          className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
-                            isSpecialUnlocked
-                              ? 'text-[#15803D] dark:text-[#86EFAC]'
-                              : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                          }`}
-                        >
-                          ZENZE UNLOCK Price
-                        </span>
-                        {isSpecialUnlocked && !isSellingPriceMode && (
-                          <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
-                            <div className="flex items-center justify-between gap-2">
-                              <span>Dress Price</span>
-                              <span>{formatINR(activeDressCostDisplay)}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span>Delivery Charges</span>
-                              <span>{formatINR(activeDeliveryDisplay)}</span>
-                            </div>
-                          </div>
-                        )}
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                            TOTAL PRICE
-                          </span>
-                          <span
-                            className={`text-xl font-bold font-mono-tabular ${
-                              isSpecialUnlocked
-                                ? 'text-[#15803D] dark:text-[#86EFAC]'
-                                : 'text-[#6B6862] dark:text-[#A39F97]'
-                            }`}
-                          >
-                            {formatINR(zenzeUnlockTotalDisplay)}
-                          </span>
-                        </div>
-                        <div
-                          className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                            isSpecialUnlocked
-                              ? 'text-[#15803D] dark:text-[#86EFAC]'
-                              : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                          }`}
-                        >
-                          {isSpecialUnlocked ? (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>Unlocked</span>
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3 h-3 shrink-0" />
-                              <span>Locked · Complete 5 Mystery Levels</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ) : isSellingPriceMode ? (
+                  {isSellingPriceMode ? (
                     <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] flex items-baseline justify-between gap-2">
                       <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
                         Selling Price
@@ -887,18 +789,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
               <ProductReturnPolicyCard />
 
-              {/* ONE ZENZE UNLOCK Challenge Section */}
-              {hasTasksOffer && effectiveSpecialUnitPrice != null && (
-                <CustomerTaskUnlockPanel
-                  slug={product.slug}
-                  productId={product.id}
-                  customerToken={customerToken}
-                  hidePriceComparison
-                  completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
-                  onUnlockStateChange={handleTaskUnlockChange}
-                />
-              )}
-
               {product.description?.trim() && (
                 <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
                   {product.description}
@@ -935,104 +825,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   {DELIVERY_POLICY_INLINE_NOTE}
                 </p>
 
-                {hasTasksOffer && effectiveSpecialUnitPrice != null ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                    <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1.5">
-                      <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6B6862] dark:text-[#A39F97]">
-                        Normal Price
-                      </span>
-                      {!isSpecialUnlocked && !isSellingPriceMode && (
-                        <div className="space-y-0.5 text-xs text-[#57544F] dark:text-[#B5B0A8] font-mono-tabular">
-                          <div className="flex items-center justify-between gap-2">
-                            <span>Dress Price</span>
-                            <span>{formatINR(activeDressCostDisplay)}</span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span>Delivery Charges</span>
-                            <span>{formatINR(activeDeliveryDisplay)}</span>
-                          </div>
-                        </div>
-                      )}
-                      <div className="pt-1 border-t border-[#E8E4DC] dark:border-[#27272C] flex items-baseline justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                          {isSellingPriceMode ? 'SELLING PRICE' : 'TOTAL PRICE'}
-                        </span>
-                        <span
-                          className={`text-xl font-semibold font-mono-tabular ${
-                            isSpecialUnlocked
-                              ? 'line-through text-[#8E8980]'
-                              : 'text-[#141413] dark:text-[#F5F3EE]'
-                          }`}
-                        >
-                          {formatINR(normalUnitTotalDisplay)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div
-                      className={`p-3.5 rounded-xl border space-y-1.5 transition-colors ${
-                        isSpecialUnlocked
-                          ? 'border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#10261A]'
-                          : 'border-[#8C1D2F]/35 bg-[#FAF9F7] dark:bg-[#121216]'
-                      }`}
-                    >
-                      <span
-                        className={`block text-[10px] font-semibold uppercase tracking-[0.16em] ${
-                          isSpecialUnlocked
-                            ? 'text-[#15803D] dark:text-[#86EFAC]'
-                            : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                        }`}
-                      >
-                        ZENZE UNLOCK Price
-                      </span>
-                      {isSpecialUnlocked && !isSellingPriceMode && (
-                        <div className="space-y-0.5 text-xs text-[#15803D] dark:text-[#86EFAC] font-mono-tabular">
-                          <div className="flex items-center justify-between gap-2">
-                            <span>Dress Price</span>
-                            <span>{formatINR(activeDressCostDisplay)}</span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span>Delivery Charges</span>
-                            <span>{formatINR(activeDeliveryDisplay)}</span>
-                          </div>
-                        </div>
-                      )}
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                          TOTAL PRICE
-                        </span>
-                        <span
-                          className={`text-xl font-bold font-mono-tabular ${
-                            isSpecialUnlocked
-                              ? 'text-[#15803D] dark:text-[#86EFAC]'
-                              : 'text-[#6B6862] dark:text-[#A39F97]'
-                          }`}
-                        >
-                          {formatINR(zenzeUnlockTotalDisplay)}
-                        </span>
-                      </div>
-                      <div
-                        className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                          isSpecialUnlocked
-                            ? 'text-[#15803D] dark:text-[#86EFAC]'
-                            : 'text-[#8C1D2F] dark:text-[#E06D7E]'
-                        }`}
-                      >
-                        {isSpecialUnlocked ? (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>Unlocked</span>
-                          </>
-                        ) : (
-                          <>
-                            <Lock className="w-3 h-3 shrink-0" />
-                            <span>Locked · Complete 5 Mystery Levels</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ) : isSellingPriceMode ? (
+                {isSellingPriceMode ? (
                   <div className="mt-2 p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] flex items-baseline justify-between gap-2">
                     <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]">
                       Selling Price
@@ -1068,18 +861,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
 
               <ProductReturnPolicyCard />
-
-              {/* ONE ZENZE UNLOCK Challenge Section directly under the two-price section */}
-              {hasTasksOffer && effectiveSpecialUnitPrice != null && (
-                <CustomerTaskUnlockPanel
-                  slug={product.slug}
-                  productId={product.id}
-                  customerToken={customerToken}
-                  hidePriceComparison
-                  completionMessage="All 5 Mystery Levels verified. Select your size below and add to cart at your unlocked ZENZE UNLOCK price."
-                  onUnlockStateChange={handleTaskUnlockChange}
-                />
-              )}
 
               {product.description?.trim() && (
                 <p className="text-sm text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
@@ -1383,24 +1164,17 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 type="button"
                 disabled={isOutOfStock}
                 onClick={() => handleAdd(false)}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg border border-[#141413] dark:border-[#F5F3EE] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] transition-colors disabled:opacity-40 cursor-pointer"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold rounded-lg bg-[#8C1D2F] text-white hover:bg-[#701625] transition-colors disabled:opacity-40 cursor-pointer"
               >
                 <ShoppingBag className="w-4 h-4 shrink-0" />
-                <span>{isOutOfStock ? 'Out of Stock' : isSpecialUnlocked ? 'Add Unlocked Price' : 'Add to Cart'}</span>
+                <span>{isOutOfStock ? 'Out of Stock' : 'ADD TO CART'}</span>
               </button>
               <button
                 type="button"
-                disabled={isOutOfStock}
-                onClick={() => handleAdd(true)}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg bg-[#8C1D2F] text-white hover:bg-[#701625] transition-colors disabled:opacity-40 cursor-pointer text-center"
+                onClick={() => navigate('/cart')}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-medium rounded-lg border border-[#141413] dark:border-[#F5F3EE] text-[#141413] dark:text-[#F5F3EE] hover:bg-[#EFECE6] dark:hover:bg-[#1E1E24] transition-colors cursor-pointer text-center"
               >
-                <span>
-                  {hasTasksOffer
-                    ? isSpecialUnlocked
-                      ? 'BUY AT UNLOCKED PRICE'
-                      : 'ORDER NOW'
-                    : `ORDER AT ${formatINR(breakdown.lineTotal)}`}
-                </span>
+                <span>View Cart</span>
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5">

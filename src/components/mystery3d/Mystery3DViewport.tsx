@@ -69,6 +69,7 @@ import { MissionJournalIcon } from './MissionJournalIcon';
 import { createProceduralFloorPbr, createProceduralWallPbr } from './textures';
 import { Mystery3DVfxEngine } from './vfx';
 import { computeMissionSteps } from '../../shared/missionTracker';
+import type { CartUnlockSavedGameState } from '../../shared/cartUnlock';
 
 type QualityPreset = 'low' | 'medium' | 'high';
 type BagTab = 'objects' | 'keys' | 'clues' | 'journal';
@@ -87,6 +88,25 @@ interface Props {
   onNextSlot?: () => void;
   exitConfirmSignal?: number;
   onClose: () => void;
+  challengeTimer?: {
+    expiresAt: string;
+    serverNowOffsetMs?: number;
+    label?: string;
+  } | null;
+  onChallengeTimerExpire?: () => void;
+  completionActionLabel?: string;
+  onAllLevelsComplete?: () => void;
+  initialSavedState?: CartUnlockSavedGameState | null;
+  completedLevelSlots?: number[];
+  onPauseRequest?: (
+    snapshot: {
+      currentLevel: number;
+      currentSlotIndex: number;
+      completedLevels: number[];
+      savedState: CartUnlockSavedGameState;
+    },
+    options?: { keepalive?: boolean; silent?: boolean }
+  ) => Promise<void> | void;
 }
 
 interface ColliderBox {
@@ -203,11 +223,52 @@ export function Mystery3DViewport({
   onNextSlot,
   exitConfirmSignal = 0,
   onClose,
+  challengeTimer = null,
+  onChallengeTimerExpire,
+  completionActionLabel,
+  onAllLevelsComplete,
+  initialSavedState = null,
+  completedLevelSlots = [],
+  onPauseRequest,
 }: Props) {
   const mysteryBase = useMemo(
     () => apiBasePath.replace(/\/(tasks|mystery)$/, '/mystery'),
     [apiBasePath]
   );
+
+  const [challengeRemainingSec, setChallengeRemainingSec] = useState<number | null>(() => {
+    if (!challengeTimer?.expiresAt) return null;
+    const expMs = Date.parse(challengeTimer.expiresAt);
+    if (!Number.isFinite(expMs)) return null;
+    const offset = challengeTimer.serverNowOffsetMs || 0;
+    return Math.max(0, Math.ceil((expMs - (Date.now() + offset)) / 1000));
+  });
+  const timerExpireFiredRef = useRef(false);
+
+  useEffect(() => {
+    timerExpireFiredRef.current = false;
+    if (!challengeTimer?.expiresAt) {
+      setChallengeRemainingSec(null);
+      return;
+    }
+    const expMs = Date.parse(challengeTimer.expiresAt);
+    if (!Number.isFinite(expMs)) {
+      setChallengeRemainingSec(null);
+      return;
+    }
+    const offset = challengeTimer.serverNowOffsetMs || 0;
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((expMs - (Date.now() + offset)) / 1000));
+      setChallengeRemainingSec(rem);
+      if (rem <= 0 && !timerExpireFiredRef.current) {
+        timerExpireFiredRef.current = true;
+        onChallengeTimerExpire?.();
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [challengeTimer?.expiresAt, challengeTimer?.serverNowOffsetMs, onChallengeTimerExpire]);
 
   const cfg = slot.publicConfig;
   const sceneCfg = cfg.scene3d as Mystery3DSceneConfig;
@@ -291,8 +352,38 @@ export function Mystery3DViewport({
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [showHints, setShowHints] = useState(false);
   const lastExitSignalRef = useRef<number>(exitConfirmSignal);
+  const pauseHandledOnExitRef = useRef(false);
+  const buildPauseSnapshotRef = useRef<() => {
+    currentLevel: number;
+    currentSlotIndex: number;
+    completedLevels: number[];
+    savedState: CartUnlockSavedGameState;
+  }>(() => ({
+    currentLevel: slot.slotIndex,
+    currentSlotIndex: slot.slotIndex,
+    completedLevels: completedLevelSlots,
+    savedState: { currentSlotIndex: slot.slotIndex, currentLevel: slot.slotIndex },
+  }));
+  const onPauseRequestRef = useRef(onPauseRequest);
+  onPauseRequestRef.current = onPauseRequest;
+  const isCompletedRef = useRef(isCompleted);
+  isCompletedRef.current = isCompleted;
+  const initialSavedStateRef = useRef<CartUnlockSavedGameState | null>(initialSavedState);
+  const appliedSavedPuzzleRef = useRef(false);
+  const livePlayerPosRef = useRef<{ x: number; y: number; z: number } | null>(null);
 
-  const handleExitViewport = useCallback(() => {
+  const handleExitViewport = useCallback(async () => {
+    if (onPauseRequestRef.current && !isCompletedRef.current && !pauseHandledOnExitRef.current) {
+      pauseHandledOnExitRef.current = true;
+      try {
+        await Promise.race([
+          Promise.resolve(onPauseRequestRef.current(buildPauseSnapshotRef.current(), { keepalive: true })),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // Never block exit if pause network request fails
+      }
+    }
     exitLandscapeMode();
     onClose();
   }, [exitLandscapeMode, onClose]);
@@ -602,6 +693,121 @@ export function Mystery3DViewport({
       activeId: nextActiveId,
     };
   }, [missionSteps, activeMissionStep, slot.gameId, slot.levelNumber, slot.slotIndex]);
+
+  useEffect(() => {
+    buildPauseSnapshotRef.current = () => {
+      const s = stateRef.current;
+      const doneStepIds = missionSteps.filter((st) => st.done).map((st) => st.id);
+      const completedSet = new Set<number>(completedLevelSlots || []);
+      if (slot.status === 'Completed' || s.completed) {
+        completedSet.add(slot.slotIndex);
+      }
+      return {
+        currentLevel: slot.slotIndex,
+        currentSlotIndex: slot.slotIndex,
+        completedLevels: Array.from(completedSet).sort((a, b) => a - b),
+        savedState: {
+          playerPosition: livePlayerPosRef.current
+            ? {
+                x: Number(livePlayerPosRef.current.x.toFixed(3)),
+                y: Number(livePlayerPosRef.current.y.toFixed(3)),
+                z: Number(livePlayerPosRef.current.z.toFixed(3)),
+              }
+            : null,
+          cameraYaw: Number(targetYawRef.current.toFixed(4)),
+          cameraPitch: Number(targetPitchRef.current.toFixed(4)),
+          collectedObjects: Array.from(s.collected),
+          heldObjects: Array.from(s.held),
+          openedContainers: Array.from(s.openedContainers),
+          openedDoors: Array.from(s.openedDoors),
+          inspectedDocs: Array.from(s.inspectedDocs),
+          talkedNpcs: Array.from(s.talkedNpcs),
+          toggledSwitches: Array.from(s.toggledSwitches),
+          disarmedTraps: Array.from(s.disarmedTraps),
+          missionProgress: {
+            completedStepsCount,
+            totalStepsCount: missionSteps.length,
+            activeStepId: activeMissionStep?.id ?? null,
+            doneStepIds,
+          },
+          puzzleState: {
+            mechanismSolved: Boolean(s.mechanismSolved),
+            mechanismInput,
+            selectedOptionId,
+          },
+          currentSlotIndex: slot.slotIndex,
+          currentLevel: slot.slotIndex,
+        },
+      };
+    };
+  }, [
+    missionSteps,
+    completedStepsCount,
+    activeMissionStep,
+    completedLevelSlots,
+    slot.slotIndex,
+    slot.status,
+    mechanismInput,
+    selectedOptionId,
+  ]);
+
+  // Restore saved puzzle input once when resuming the same level
+  useEffect(() => {
+    if (appliedSavedPuzzleRef.current) return;
+    const saved = initialSavedStateRef.current;
+    if (!saved) return;
+    if (saved.currentSlotIndex && saved.currentSlotIndex !== slot.slotIndex) return;
+    appliedSavedPuzzleRef.current = true;
+    if (saved.puzzleState?.mechanismInput) {
+      setMechanismInput(saved.puzzleState.mechanismInput);
+    }
+    if (saved.puzzleState?.selectedOptionId) {
+      setSelectedOptionId(saved.puzzleState.selectedOptionId);
+    }
+  }, [slot.slotIndex]);
+
+  // Reset exit pause guard whenever player switches to another level slot
+  useEffect(() => {
+    pauseHandledOnExitRef.current = false;
+  }, [slot.slotIndex]);
+
+  // Automatically pause and save game state on browser navigation, refresh, tab close, or hiding tab
+  useEffect(() => {
+    if (!onPauseRequest) return;
+    const sendSilentPause = () => {
+      if (isCompletedRef.current || pauseHandledOnExitRef.current) return;
+      if (sessionProgress.completedCount >= sessionProgress.totalRequired) return;
+      try {
+        void onPauseRequestRef.current?.(buildPauseSnapshotRef.current(), {
+          keepalive: true,
+          silent: true,
+        });
+      } catch {
+        // ignore silent pause error
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        sendSilentPause();
+      }
+    };
+    const onPageHide = () => sendSilentPause();
+    const onBeforeUnload = () => sendSilentPause();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [onPauseRequest, sessionProgress.completedCount, sessionProgress.totalRequired]);
+
+  // Update mission ref tracking before continuing
+  useEffect(() => {
+    if (!sceneCfg || sceneCfg.items.length === 0) return;
+  }, [sceneCfg]);
 
   // Reset loading state whenever level changes
   useEffect(() => {
@@ -1137,14 +1343,38 @@ export function Mystery3DViewport({
       0.08,
       95
     );
-    const playerPos = new THREE.Vector3(sceneCfg.spawn.x, 1.65, sceneCfg.spawn.z);
-    targetYawRef.current = sceneCfg.spawn.yaw || 0;
-    targetPitchRef.current = 0;
+    const savedForSlot =
+      initialSavedStateRef.current &&
+      (!initialSavedStateRef.current.currentSlotIndex ||
+        initialSavedStateRef.current.currentSlotIndex === slot.slotIndex)
+        ? initialSavedStateRef.current
+        : null;
+    const savedPos = savedForSlot?.playerPosition;
+    const hasValidSavedPos =
+      Boolean(
+        savedPos &&
+          Number.isFinite(savedPos.x) &&
+          Number.isFinite(savedPos.z) &&
+          Math.abs(savedPos.x) < 150 &&
+          Math.abs(savedPos.z) < 150
+      );
+    const playerPos = hasValidSavedPos && savedPos
+      ? new THREE.Vector3(savedPos.x, Number.isFinite(savedPos.y) && savedPos.y > 0.5 && savedPos.y < 6 ? savedPos.y : 1.65, savedPos.z)
+      : new THREE.Vector3(sceneCfg.spawn.x, 1.65, sceneCfg.spawn.z);
+    livePlayerPosRef.current = { x: playerPos.x, y: playerPos.y, z: playerPos.z };
+    targetYawRef.current =
+      typeof savedForSlot?.cameraYaw === 'number' && Number.isFinite(savedForSlot.cameraYaw)
+        ? savedForSlot.cameraYaw
+        : sceneCfg.spawn.yaw || 0;
+    targetPitchRef.current =
+      typeof savedForSlot?.cameraPitch === 'number' && Number.isFinite(savedForSlot.cameraPitch)
+        ? THREE.MathUtils.clamp(savedForSlot.cameraPitch, -1.35, 1.35)
+        : 0;
     let smoothYaw = targetYawRef.current;
-    let smoothPitch = 0;
+    let smoothPitch = targetPitchRef.current;
 
-    // Smooth cinematic 1.65s level intro dolly glide (starts cleanly once PLAY is clicked)
-    let introTimer = 1.65;
+    // Skip intro dolly glide when resuming from a saved position so player continues right where they left off
+    let introTimer = hasValidSavedPos ? 0 : 1.65;
     const introCardTimeout = 0;
 
     // Three-point + architectural rim lighting rig for crisp depth & silhouette separation
@@ -2234,6 +2464,7 @@ export function Mystery3DViewport({
         bobOffset += (0 - bobOffset) * Math.min(1, dt * 10);
       }
 
+      livePlayerPosRef.current = { x: playerPos.x, y: playerPos.y, z: playerPos.z };
       if (introTimer > 0) {
         if (moving) {
           introTimer = 0;
@@ -2791,6 +3022,20 @@ export function Mystery3DViewport({
             <span>Slot {slot.slotIndex}/5</span>
             <span>Clues {inspectedDocsList.length}/{sceneCfg.documents.length}</span>
             <span>Case {sessionProgress.completedCount}/{sessionProgress.totalRequired}</span>
+            {challengeRemainingSec !== null && (
+              <span
+                className={`px-1.5 py-0.5 border font-bold tracking-wider ${
+                  challengeRemainingSec <= 45
+                    ? 'border-[#F87171] bg-[#7F1D1D]/80 text-[#FECACA]'
+                    : challengeRemainingSec <= 90
+                      ? 'border-[#FBBF24] bg-[#78350F]/80 text-[#FDE68A]'
+                      : 'border-[#D8BA73]/70 bg-[#1B1914] text-[#D8BA73]'
+                }`}
+                aria-label="Continuous 7-minute challenge timer"
+              >
+                {`${Math.floor(challengeRemainingSec / 60)}:${String(challengeRemainingSec % 60).padStart(2, '0')}`}
+              </span>
+            )}
           </div>
         </div>
 
@@ -4936,7 +5181,7 @@ export function Mystery3DViewport({
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-white/80 leading-relaxed">
-              Your completed missions, collected items &amp; keys, discovered clues, hints, and journal entries are automatically saved. You can resume this chapter anytime from the level screen.
+              Your timer will pause right here, and your current level, exact position, collected items &amp; keys, completed missions, and puzzle progress will be saved so you can resume later.
             </p>
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
               <button
@@ -4950,11 +5195,11 @@ export function Mystery3DViewport({
                 type="button"
                 onClick={() => {
                   setShowExitConfirm(false);
-                  handleExitViewport();
+                  void handleExitViewport();
                 }}
                 className="px-4 py-2.5 border border-[#8C1D2F] bg-[#8C1D2F]/20 hover:bg-[#8C1D2F] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
               >
-                Save &amp; Exit to Levels
+                Pause &amp; Exit Game
               </button>
             </div>
           </div>
@@ -5010,10 +5255,20 @@ export function Mystery3DViewport({
               ) : (
                 <button
                   type="button"
-                  onClick={handleExitViewport}
+                  onClick={() => {
+                    if (
+                      sessionProgress.completedCount >= sessionProgress.totalRequired &&
+                      onAllLevelsComplete
+                    ) {
+                      setEndingBanner(null);
+                      onAllLevelsComplete();
+                      return;
+                    }
+                    handleExitViewport();
+                  }}
                   className="px-5 py-2 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
-                  Return to Dress Page
+                  {completionActionLabel || 'Return to Dress Page'}
                 </button>
               )}
             </div>

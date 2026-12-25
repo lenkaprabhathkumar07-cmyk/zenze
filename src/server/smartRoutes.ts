@@ -58,6 +58,19 @@ import {
   updateAdminMysteryGame,
   updateAdminMysteryLevelOverride,
 } from './mysteryService.ts';
+import {
+  abandonCartUnlockRun,
+  assertCartUnlockMysteryRunActive,
+  completeCartUnlockRun,
+  getAdminCartUnlockOverview,
+  getCartUnlockRunByToken,
+  getCartUnlockSettings,
+  getCartUnlockStatus,
+  pauseCartUnlockRun,
+  resumeCartUnlockRun,
+  saveCartUnlockSettings,
+  startCartUnlockRun,
+} from './cartUnlockService.ts';
 import { getLevelDifficultyTier, MYSTERY_GAME_MAP, MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
 import type {
@@ -1164,6 +1177,231 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
   app.get('/api/mystery-games/hub', optionalAuth, handleMysteryHub);
   app.get('/api/challenges/hub', optionalAuth, handleMysteryHub);
 
+  // -------------------- Cart ZENZE UNLOCK 5-Level 7-Min Challenge Endpoints --------------------
+
+  const readCartUnlockSessionKey = (req: AuthenticatedRequest): string => {
+    const headerKey = req.headers['x-zenze-task-session'];
+    const bodyKey = typeof (req.body as { sessionKey?: string })?.sessionKey === 'string'
+      ? (req.body as { sessionKey?: string }).sessionKey!.trim()
+      : '';
+    const queryKey = typeof req.query.sessionKey === 'string' ? req.query.sessionKey.trim() : '';
+    return bodyKey || queryKey || (typeof headerKey === 'string' && headerKey.trim()) || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+  };
+
+  app.get('/api/cart-unlock/status', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const productIds = typeof req.query.productIds === 'string' ? req.query.productIds : '';
+    let cartSnapshot: unknown = undefined;
+    if (typeof req.query.cartSnapshot === 'string' && req.query.cartSnapshot.trim()) {
+      try {
+        cartSnapshot = JSON.parse(req.query.cartSnapshot);
+      } catch {
+        cartSnapshot = undefined;
+      }
+    }
+    const status = getCartUnlockStatus({
+      userId: req.user?.id ?? null,
+      sessionKey,
+      productIds,
+      cartSnapshot,
+    });
+    res.json({ sessionKey, ...status });
+  });
+
+  app.post('/api/cart-unlock/start', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { productIds?: unknown; cartSnapshot?: unknown };
+    const result = startCartUnlockRun({
+      userId: req.user?.id ?? null,
+      sessionKey,
+      productIds: body.productIds ?? [],
+      cartSnapshot: body.cartSnapshot,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to start ZENZE UNLOCK challenge.',
+        status: result.status,
+      });
+      return;
+    }
+    res.json({
+      resumed: Boolean(result.resumed),
+      run: result.run,
+      session: result.session,
+      status: result.status,
+    });
+  });
+
+  // Admin Cart Unlock Monitoring & Settings
+  app.get('/api/admin/cart-unlock/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getAdminCartUnlockOverview());
+  });
+
+  app.get('/api/admin/cart-unlock/settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: getCartUnlockSettings() });
+  });
+
+  app.put('/api/admin/cart-unlock/settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as { offerValidityHours?: number; applyDiscountToDelivery?: boolean };
+    if (body.offerValidityHours !== undefined) {
+      const h = Number(body.offerValidityHours);
+      if (!Number.isFinite(h) || h < 1 || h > 720) {
+        res.status(400).json({ error: 'Offer validity must be between 1 and 720 hours.' });
+        return;
+      }
+    }
+    const settings = saveCartUnlockSettings(body);
+    logBusinessAudit({
+      entityType: 'cart_unlock_settings',
+      entityId: 'zenze_cart_unlock_settings',
+      action: 'update',
+      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
+      after: settings,
+      actorEmail: req.user!.email,
+    });
+    res.json({ settings });
+  });
+
+  app.put('/api/admin/products/:id/unlock-discounts', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown> | undefined;
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const priceRow = db.prepare(`SELECT selling_price FROM product_pricing WHERE product_id = ?`).get(productId) as
+      | { selling_price: number }
+      | undefined;
+    const sellingPrice = Math.max(0, Math.round(Number(priceRow?.selling_price ?? 0)));
+    const b = (req.body || {}) as {
+      tasksEnabled?: boolean;
+      under2m?: number;
+      between2And5m?: number;
+      between5And6m?: number;
+      between6And7m?: number;
+      after7m?: number;
+    };
+    const nextEnabled = b.tasksEnabled !== undefined ? (b.tasksEnabled ? 1 : 0) : Number(prod.tasks_enabled || 0);
+    const sanitizeBand = (raw: unknown, label: string, fallback: number): { val: number; err?: string } => {
+      if (raw === undefined || raw === null || raw === '') return { val: fallback };
+      const num = Math.round(Number(raw));
+      if (!Number.isFinite(num) || num < 0) return { val: 0, err: `${label} cannot be negative.` };
+      if (sellingPrice > 0 && num > sellingPrice) {
+        return { val: 0, err: `${label} (₹${num}) cannot exceed the product selling price (₹${sellingPrice}).` };
+      }
+      return { val: num };
+    };
+    const u2 = sanitizeBand(b.under2m, '0 to <2 min discount', Number(prod.unlock_discount_under_2m || 0));
+    if (u2.err) { res.status(400).json({ error: u2.err }); return; }
+    const b25 = sanitizeBand(b.between2And5m, '2 to <5 min discount', Number(prod.unlock_discount_2_to_5m || 0));
+    if (b25.err) { res.status(400).json({ error: b25.err }); return; }
+    const b56 = sanitizeBand(b.between5And6m, '5 to <6 min discount', Number(prod.unlock_discount_5_to_6m || 0));
+    if (b56.err) { res.status(400).json({ error: b56.err }); return; }
+    const b67 = sanitizeBand(b.between6And7m, '6 to 7 min discount', Number(prod.unlock_discount_6_to_7m || 0));
+    if (b67.err) { res.status(400).json({ error: b67.err }); return; }
+    const a7 = sanitizeBand(b.after7m, 'After 7 min / incomplete discount', Number(prod.unlock_discount_after_7m || 0));
+    if (a7.err) { res.status(400).json({ error: a7.err }); return; }
+
+    db.prepare(
+      `UPDATE products
+       SET tasks_enabled = ?,
+           unlock_discount_under_2m = ?,
+           unlock_discount_2_to_5m = ?,
+           unlock_discount_5_to_6m = ?,
+           unlock_discount_6_to_7m = ?,
+           unlock_discount_after_7m = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextEnabled, u2.val, b25.val, b56.val, b67.val, a7.val, productId);
+
+    const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
+    res.json({ product: hydrateProduct(updated, true) });
+  });
+
+  app.get('/api/cart-unlock/run/:runToken', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const result = getCartUnlockRunByToken({
+      runToken: String(req.params.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 404).json({ error: result.error || 'Game session not found.' });
+      return;
+    }
+    res.json({ run: result.run, session: result.session });
+  });
+
+  app.post('/api/cart-unlock/pause', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as {
+      runToken?: string;
+      currentLevel?: unknown;
+      currentSlotIndex?: unknown;
+      completedLevels?: unknown;
+      savedState?: unknown;
+    };
+    const result = pauseCartUnlockRun({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+      currentLevel: body.currentLevel,
+      currentSlotIndex: body.currentSlotIndex,
+      completedLevels: body.completedLevels,
+      savedState: body.savedState,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to pause game session.' });
+      return;
+    }
+    res.json({ run: result.run, status: result.status });
+  });
+
+  app.post('/api/cart-unlock/resume', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string };
+    const result = resumeCartUnlockRun({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to resume game session.' });
+      return;
+    }
+    res.json({ run: result.run, session: result.session, status: result.status });
+  });
+
+  app.post('/api/cart-unlock/abandon', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string };
+    const result = abandonCartUnlockRun({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to abandon game session.' });
+      return;
+    }
+    res.json({ run: result.run, status: result.status });
+  });
+
+  app.post('/api/cart-unlock/complete', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string };
+    const result = completeCartUnlockRun({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to complete game session.' });
+      return;
+    }
+    res.json({ run: result.run, status: result.status });
+  });
+
   // -------------------- Product Mystery Game Session Endpoints --------------------
 
   const resolveProductMysteryRequest = (req: AuthenticatedRequest) => {
@@ -1214,6 +1452,11 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     const slotIndex = Number(req.params.slotIndex);
     if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const timerCheck = assertCartUnlockMysteryRunActive(ctx.sessionKey);
+    if (!timerCheck.ok) {
+      res.status(timerCheck.statusCode || 403).json({ error: timerCheck.error, timerExpired: true });
       return;
     }
     const startRes = startMysterySlot({
@@ -1276,6 +1519,11 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
       return;
     }
+    const timerCheck = assertCartUnlockMysteryRunActive(ctx.sessionKey);
+    if (!timerCheck.ok) {
+      res.status(timerCheck.statusCode || 403).json({ error: timerCheck.error, timerExpired: true });
+      return;
+    }
     const body = (req.body || {}) as { action?: string; payload?: Record<string, unknown> };
     const actionRes = performMysterySlotAction({
       sessionKey: ctx.sessionKey,
@@ -1311,6 +1559,11 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     const slotIndex = Number(req.params.slotIndex);
     if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
       res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const timerCheck = assertCartUnlockMysteryRunActive(ctx.sessionKey);
+    if (!timerCheck.ok) {
+      res.status(timerCheck.statusCode || 403).json({ error: timerCheck.error, timerExpired: true });
       return;
     }
     const result = submitMysterySlotAnswer({

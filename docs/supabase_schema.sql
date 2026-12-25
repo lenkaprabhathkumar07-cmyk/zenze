@@ -62,7 +62,6 @@ as $$
     where id = auth.uid()
       and role = 'admin'
       and is_active = true
-      and lower(email) = 'lenkaprabhathkumar@gmail.com'
   );
 $$;
 
@@ -642,3 +641,82 @@ create policy "storage_review_photos_owner_upload" on storage.objects
     bucket_id = 'review-photos'
     and (auth.uid() is not null and (storage.foldername(name))[1] = auth.uid()::text)
   );
+
+-- -----------------------------------------------------------------------------
+-- 10. ZENZE UNLOCK Cart Challenge (5-Level / 7-Min / Daily 5-Attempt Limit)
+-- -----------------------------------------------------------------------------
+alter table if exists public.products
+  add column if not exists unlock_discount_under_2m numeric(12,2) not null default 0,
+  add column if not exists unlock_discount_2_to_5m numeric(12,2) not null default 0,
+  add column if not exists unlock_discount_5_to_6m numeric(12,2) not null default 0,
+  add column if not exists unlock_discount_6_to_7m numeric(12,2) not null default 0,
+  add column if not exists unlock_discount_after_7m numeric(12,2) not null default 0;
+
+create table if not exists public.zenze_cart_unlock_runs (
+  id bigserial primary key,
+  run_token text not null unique,
+  user_id uuid references public.profiles(id) on delete set null,
+  session_key text not null,
+  day_key text not null,
+  primary_product_id bigint not null,
+  primary_product_slug text not null,
+  eligible_product_ids_json jsonb not null default '[]'::jsonb,
+  cart_snapshot_json jsonb not null default '[]'::jsonb,
+  mystery_session_key text not null unique,
+  status text not null default 'active' check (status in ('active', 'paused', 'completed', 'expired', 'abandoned', 'failed')),
+  is_paused boolean not null default false,
+  paused_remaining_sec integer,
+  paused_at timestamptz,
+  current_level integer not null default 1,
+  current_slot_index integer not null default 1,
+  completed_levels_json jsonb not null default '[]'::jsonb,
+  saved_state_json jsonb not null default '{}'::jsonb,
+  duration_limit_sec integer not null default 420,
+  started_at timestamptz not null default timezone('utc', now()),
+  expires_at timestamptz not null,
+  completed_at timestamptz,
+  completion_duration_sec integer,
+  discount_tier text not null default '',
+  reward_multiplier numeric(5,2) not null default 0,
+  rewards_json jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create index if not exists idx_zcur_user_day on public.zenze_cart_unlock_runs(user_id, day_key);
+
+create table if not exists public.zenze_cart_unlock_rewards (
+  id bigserial primary key,
+  run_id bigint not null references public.zenze_cart_unlock_runs(id) on delete cascade,
+  user_id uuid references public.profiles(id) on delete set null,
+  session_key text not null,
+  product_id bigint not null,
+  variant_id bigint,
+  size_code text not null default '',
+  color_name text not null default '',
+  normal_price numeric(12,2) not null,
+  admin_special_price numeric(12,2) not null,
+  unlocked_price numeric(12,2) not null,
+  discount_per_unit numeric(12,2) not null default 0,
+  discount_amount numeric(12,2) not null,
+  quantity_allocated integer not null default 1,
+  quantity_redeemed integer not null default 0,
+  reward_multiplier numeric(5,2) not null,
+  discount_tier text not null,
+  reward_source text not null default 'completion' check (reward_source in ('completion', 'after_7m')),
+  status text not null default 'active' check (status in ('active', 'expired', 'redeemed')),
+  expires_at timestamptz,
+  unlocked_at timestamptz not null default timezone('utc', now()),
+  redeemed_order_id bigint,
+  unique(run_id, product_id)
+);
+create index if not exists idx_zcuw_user_product on public.zenze_cart_unlock_rewards(user_id, product_id, status);
+
+alter table public.zenze_cart_unlock_runs enable row level security;
+alter table public.zenze_cart_unlock_rewards enable row level security;
+
+create policy "cart_unlock_runs_owner_or_admin" on public.zenze_cart_unlock_runs
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy "cart_unlock_rewards_owner_or_admin" on public.zenze_cart_unlock_rewards
+  for select using (user_id = auth.uid() or public.is_admin());
+
+

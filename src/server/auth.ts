@@ -484,16 +484,44 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
-export const AUTHORIZED_ADMIN_EMAIL_DEFAULT = 'lenkaprabhathkumar@gmail.com';
+const AUTHORIZED_ADMIN_EMAIL_SETTING_KEY = 'authorized_admin_email';
 
 export function getAuthorizedAdminEmail(): string {
   const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  return envEmail.includes('@') ? envEmail : AUTHORIZED_ADMIN_EMAIL_DEFAULT;
+  if (envEmail.includes('@')) return envEmail;
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
+      .get(AUTHORIZED_ADMIN_EMAIL_SETTING_KEY) as { value_json: string } | undefined;
+    if (row?.value_json) {
+      const parsed = JSON.parse(row.value_json) as { email?: string };
+      const stored = normalizeEnvEmail(parsed?.email);
+      if (stored.includes('@')) return stored;
+    }
+  } catch {
+    // ignore malformed setting
+  }
+  return '';
+}
+
+export function setAuthorizedAdminEmail(email: string): void {
+  const normalized = normalizeEnvEmail(email);
+  if (!normalized.includes('@')) return;
+  db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
+    AUTHORIZED_ADMIN_EMAIL_SETTING_KEY,
+    JSON.stringify({ email: normalized, updatedAt: new Date().toISOString() })
+  );
+}
+
+export function clearAuthorizedAdminEmail(): void {
+  db.prepare(`DELETE FROM admin_settings WHERE key = ?`).run(AUTHORIZED_ADMIN_EMAIL_SETTING_KEY);
 }
 
 export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized) && normalized === getAuthorizedAdminEmail();
+  const configured = getAuthorizedAdminEmail();
+  if (!configured) return false;
+  return Boolean(normalized) && normalized === configured;
 }
 
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -909,10 +937,14 @@ export function getAdminSetupState(): {
   devBypassActive: boolean;
 } {
   const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
-  const hasEnvAdmin = envPass.length > 0;
-  const claimedRow = db
-    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND LOWER(email) = ? LIMIT 1`)
-    .get(getAuthorizedAdminEmail()) as { id: number } | undefined;
+  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+  const hasEnvAdmin = envPass.length > 0 && envEmail.includes('@');
+  const authorizedEmail = getAuthorizedAdminEmail();
+  const claimedRow = authorizedEmail
+    ? (db
+        .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND LOWER(email) = ? LIMIT 1`)
+        .get(authorizedEmail) as { id: number } | undefined)
+    : undefined;
   const isClaimed = Boolean(claimedRow);
   return {
     hasEnvAdmin,

@@ -217,32 +217,6 @@ export function ShopPage({
     [categories]
   );
 
-  const girlsCategories = useMemo(() => {
-    const coreSlugsOrder = [
-      'kurtis',
-      'kurta-sets',
-      'co-ord-sets',
-      'western-dresses',
-      'party-wear',
-      'tops-bottom-wear',
-      'maxi-dresses',
-      'lehengas',
-      'sarees',
-      'jumpsuits',
-      'stitching-dresses',
-    ];
-    return categories
-      .filter((c) => c.isActive && isGirlsParentSection(c.parentSection))
-      .sort((a, b) => {
-        const ai = coreSlugsOrder.indexOf(a.slug.toLowerCase());
-        const bi = coreSlugsOrder.indexOf(b.slug.toLowerCase());
-        if (ai !== -1 && bi !== -1) return ai - bi;
-        if (ai !== -1) return -1;
-        if (bi !== -1) return 1;
-        return a.displayOrder - b.displayOrder || a.id - b.id;
-      });
-  }, [categories]);
-
   const approvedGirlsDesignsCount = useMemo(
     () =>
       tailorDesigns.filter(
@@ -634,15 +608,15 @@ export function ShopPage({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                  {exploreGender === 'boys' ? "Boys' Categories" : "Girls' Categories"}
+                  {exploreGender === 'boys' ? "Boys' Categories" : "Girls' Ready-Made"}
                 </h2>
                 <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
                   {exploreGender === 'boys'
                     ? "Showing only Boys' dresses and styles."
-                    : "Showing only Girls' dresses and styles."}
+                    : "Browse all available Girls' ready-made dresses directly."}
                 </p>
               </div>
-              {(categoryFilter !== 'all' || sectionFilter !== 'all') && (
+              {exploreGender === 'boys' && (categoryFilter !== 'all' || sectionFilter !== 'all') && (
                 <button
                   type="button"
                   onClick={() => {
@@ -653,6 +627,24 @@ export function ShopPage({
                 >
                   Show All Categories
                 </button>
+              )}
+              {exploreGender === 'girls' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/womens/instant')}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] text-xs font-medium text-[#141413] dark:text-[#F5F3EE] cursor-pointer transition-colors"
+                  >
+                    Open Girls&apos; Ready-Made
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/girls/category/stitching-dresses')}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] cursor-pointer transition-colors"
+                  >
+                    Custom Stitching ({approvedGirlsDesignsCount})
+                  </button>
+                </div>
               )}
             </div>
 
@@ -718,64 +710,6 @@ export function ShopPage({
               </div>
             )}
 
-            {exploreGender === 'girls' && girlsCategories.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                    Girls&apos; Categories
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/womens')}
-                    className="text-xs font-medium text-[#8C1D2F] dark:text-[#E06D7E] hover:underline cursor-pointer"
-                  >
-                    Enter Girls&apos; Section
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-                  {girlsCategories.map((cat) => {
-                    const isStitching = cat.slug.toLowerCase() === 'stitching-dresses';
-                    const count = isStitching
-                      ? approvedGirlsDesignsCount
-                      : products.filter(
-                          (p) => p.categoryId === cat.id && isGirlsParentSection(p.parentSection)
-                        ).length;
-                    const active =
-                      categoryFilter === String(cat.id) ||
-                      categoryFilter.toLowerCase() === cat.slug.toLowerCase();
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => navigate(`/girls/category/${encodeURIComponent(cat.slug)}`)}
-                        className={`group text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
-                          active
-                            ? 'border-[#8C1D2F] dark:border-[#E06D7E] bg-[#FFFFFF] dark:bg-[#19191F] ring-1 ring-[#8C1D2F]/30'
-                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F]/50'
-                        }`}
-                      >
-                        <div className="aspect-[4/3] w-full bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden">
-                          <SmartImage
-                            src={cat.imageUrl || ''}
-                            alt={cat.name}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                        </div>
-                        <div className="p-3 space-y-0.5">
-                          <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
-                            {isStitching ? 'Girls · Stitching' : 'Girls'} ·{' '}
-                            <span className="font-mono-tabular">{count}</span>
-                          </div>
-                          <h4 className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] line-clamp-1">
-                            {cat.name}
-                          </h4>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
 
             {false && kidsCategories.length > 0 && (
               <div className="space-y-3">

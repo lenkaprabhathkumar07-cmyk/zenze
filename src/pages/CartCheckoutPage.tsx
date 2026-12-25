@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Play, RotateCcw, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import {
+  CartZenzeUnlockSection,
+  getOrCreateCartUnlockSessionKey,
+} from '../components/CartZenzeUnlockSection';
 import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
 import { IpAddressInput } from '../components/IpAddressInput';
 import { IpAddressTutorialBox } from '../components/IpAddressTutorialBox';
@@ -21,6 +25,7 @@ import {
   calculatePromisedDeliveryDeadline,
   type DeliveryGuaranteeSummary,
 } from '../shared/deliveryGuarantee';
+import { formatValidityRemaining } from '../shared/cartUnlock';
 import { CUSTOMER_RETURN_POLICY_PARAGRAPHS } from '../shared/types';
 
 interface PricingPreviewResponse {
@@ -29,6 +34,12 @@ interface PricingPreviewResponse {
     variantId: number;
     sizeCode: string;
     quantity: number;
+    taskUnlocked?: boolean;
+    normalLineTotal?: number;
+    cartUnlockDiscount?: number;
+    cartUnlockUnitsDiscounted?: number;
+    cartUnlockTier?: string | null;
+    cartUnlockExpiresAt?: string | null;
     breakdown: {
       baseDressPrice?: number;
       unitDeliveryCharge?: number;
@@ -41,6 +52,7 @@ interface PricingPreviewResponse {
   }>;
   subtotal: number;
   discountTotal: number;
+  cartUnlockDiscountTotal?: number;
   couponDiscountTotal?: number;
   couponCode?: string;
   couponTitle?: string;
@@ -108,6 +120,7 @@ export function CartCheckoutPage() {
 
   const [deliveryMode, setDeliveryMode] = useState<'standard' | 'express'>('standard');
   const [preview, setPreview] = useState<PricingPreviewResponse | null>(null);
+  const [pricingRefreshTick, setPricingRefreshTick] = useState(0);
 
   const [fullName, setFullName] = useState(customerUser?.name || '');
   const [phone, setPhone] = useState(customerUser?.phone || '');
@@ -183,9 +196,11 @@ export function CartCheckoutPage() {
       setPreview(null);
       return;
     }
+    const unlockSessionKey = getOrCreateCartUnlockSessionKey();
     apiRequest<PricingPreviewResponse>('/api/pricing/preview', {
       method: 'POST',
       token: customerToken || undefined,
+      headers: { 'X-Zenze-Task-Session': unlockSessionKey },
       body: {
         items: cart.map((c) => ({
           productId: c.product.id,
@@ -204,7 +219,7 @@ export function CartCheckoutPage() {
         setPreview(res);
       })
       .catch(() => {});
-  }, [cart, deliveryMode, distanceKm, customerToken]);
+  }, [cart, deliveryMode, distanceKm, customerToken, pricingRefreshTick]);
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -295,6 +310,7 @@ export function CartCheckoutPage() {
       }>('/api/orders/checkout', {
         method: 'POST',
         token: customerToken,
+        headers: { 'X-Zenze-Task-Session': getOrCreateCartUnlockSessionKey() },
         body: {
           idempotencyKey: checkoutKeyRef.current,
           items: cart.map((c) => ({
@@ -584,11 +600,17 @@ export function CartCheckoutPage() {
               const displayLineTotal =
                 previewItem?.breakdown?.lineTotal ?? item.product.priceBreakdown.unitTotal * item.quantity;
               const originalLineTotal =
+                previewItem?.normalLineTotal ??
                 (previewItem?.breakdown?.originalUnitPrice ??
                   item.product.priceBreakdown.originalUnitPrice ??
                   item.product.priceBreakdown.unitTotal) * item.quantity;
+              const lineUnlockDiscount = Math.max(0, Number(previewItem?.cartUnlockDiscount || 0));
+              const lineUnlockUnits = Math.max(0, Number(previewItem?.cartUnlockUnitsDiscounted || 0));
+              const lineUnlockExpiresAt = previewItem?.cartUnlockExpiresAt || null;
               const taskSpecialApplied = Boolean(
-                previewItem?.breakdown?.taskSpecialPriceApplied ||
+                lineUnlockDiscount > 0 ||
+                  previewItem?.taskUnlocked ||
+                  previewItem?.breakdown?.taskSpecialPriceApplied ||
                   item.product.priceBreakdown?.taskSpecialPriceApplied ||
                   item.product.specialPriceUnlocked
               );
@@ -678,21 +700,48 @@ export function CartCheckoutPage() {
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="flex items-baseline gap-2">
-                      {taskSpecialApplied && originalLineTotal > displayLineTotal && (
-                        <span className="text-xs font-mono-tabular text-[#8E8980] line-through">
-                          {formatINR(originalLineTotal)}
+                    <div className="flex flex-col items-end gap-0.5">
+                      <div className="flex items-baseline gap-2">
+                        {taskSpecialApplied && originalLineTotal > displayLineTotal && (
+                          <span className="text-xs font-mono-tabular text-[#8E8980] line-through">
+                            {formatINR(originalLineTotal)}
+                          </span>
+                        )}
+                        <span className="text-sm font-semibold font-mono-tabular">
+                          {formatINR(displayLineTotal)}
+                        </span>
+                      </div>
+                      {lineUnlockDiscount > 0 && (
+                        <span className="text-[10px] font-medium text-[#15803D] dark:text-[#86EFAC]">
+                          Saved {formatINR(lineUnlockDiscount)}
+                          {lineUnlockUnits > 0 ? ` on ${lineUnlockUnits} ${lineUnlockUnits === 1 ? 'unit' : 'units'}` : ''}
+                          {lineUnlockExpiresAt ? ` · ${formatValidityRemaining(lineUnlockExpiresAt)}` : ''}
                         </span>
                       )}
-                      <span className="text-sm font-semibold font-mono-tabular">
-                        {formatINR(displayLineTotal)}
-                      </span>
                     </div>
                   </div>
                 </div>
               </div>
               );
             })}
+
+            {/* Primary ZENZE UNLOCK Game Launch Button inside the Shopping Cart */}
+            <div className="pt-2">
+              <CartZenzeUnlockSection
+                productIds={cart.map((c) => c.product.id)}
+                cartSnapshot={cart.map((c) => ({
+                  productId: c.product.id,
+                  variantId: c.variantId,
+                  sizeCode: c.sizeCode,
+                  colorName: c.colorName,
+                  quantity: c.quantity,
+                }))}
+                onRewardsUpdated={() => {
+                  setPricingRefreshTick((n) => n + 1);
+                  refreshStorefront().catch(() => {});
+                }}
+              />
+            </div>
           </div>
 
           <form id="checkout-form" onSubmit={handleCheckout} className="space-y-6 pt-4 border-t border-[#E8E4DC] dark:border-[#27272C]">
@@ -1043,9 +1092,20 @@ export function CartCheckoutPage() {
             <div className="space-y-3 text-xs">
               <div className="space-y-1.5 pb-2.5 border-b border-[#E8E4DC] dark:border-[#27272C]">
                 <div className="flex justify-between gap-2 text-[#57544F] dark:text-[#B5B0A8]">
-                  <span className="min-w-0">Dress Cost</span>
+                  <span className="min-w-0">Product Subtotal</span>
                   <span className="font-mono-tabular shrink-0">{formatINR(preview.subtotal)}</span>
                 </div>
+                {(preview.cartUnlockDiscountTotal || 0) > 0 ? (
+                  <div className="flex justify-between gap-2 text-[#15803D] dark:text-[#86EFAC] font-medium">
+                    <span className="min-w-0">ZENZE UNLOCK Discount</span>
+                    <span className="font-mono-tabular shrink-0">-{formatINR(preview.cartUnlockDiscountTotal || 0)}</span>
+                  </div>
+                ) : preview.discountTotal > 0 ? (
+                  <div className="flex justify-between gap-2 text-[#15803D] dark:text-[#86EFAC] font-medium">
+                    <span className="min-w-0">Total Discount</span>
+                    <span className="font-mono-tabular shrink-0">-{formatINR(preview.discountTotal)}</span>
+                  </div>
+                ) : null}
                 <div className="flex justify-between gap-2 text-[#57544F] dark:text-[#B5B0A8]">
                   <span className="min-w-0">Delivery Charges</span>
                   <span className="font-mono-tabular shrink-0">{formatINR(preview.deliveryTotal)}</span>
@@ -1053,7 +1113,7 @@ export function CartCheckoutPage() {
               </div>
 
               <div className="pt-0.5 flex justify-between gap-2 text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                <span className="min-w-0">TOTAL PRICE</span>
+                <span className="min-w-0">FINAL PAYABLE AMOUNT</span>
                 <span className="font-mono-tabular shrink-0">{formatINR(preview.grandTotal)}</span>
               </div>
 

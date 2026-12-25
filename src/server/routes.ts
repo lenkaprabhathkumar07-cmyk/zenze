@@ -11,6 +11,7 @@ import {
   extractBearerJti,
   getAdminSetupState,
   getAdminUserFromSessionCookie,
+  getAuthorizedAdminEmail,
   getCustomerUserFromSessionCookie,
   hashEnvSecretFingerprint,
   hashPassword,
@@ -18,6 +19,7 @@ import {
   isDevAdminBypassAllowed,
   isStrongAdminPassword,
   issueDevBypassAdminSession,
+  setAuthorizedAdminEmail,
   normalizeEnvEmail,
   normalizeEnvSecret,
   optionalAuth,
@@ -104,6 +106,10 @@ import {
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
 } from './mysteryService.ts';
+import {
+  calculateCartUnlockDiscountForLine,
+  redeemCartUnlockRewardForOrder,
+} from './cartUnlockService.ts';
 import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
@@ -1184,7 +1190,7 @@ export function registerApiRoutes(app: Express): void {
       const taskKey = prodTasksEnabled
         ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
         : '';
-      const taskUnlocked =
+      const legacyTaskUnlocked =
         prodTasksEnabled &&
         (isProductUnlockedForCustomerOrSession({
           productId: Number(prod.id),
@@ -1194,6 +1200,7 @@ export function registerApiRoutes(app: Express): void {
           sessionKey: taskKey,
         }) ||
           (Boolean(taskKey) &&
+            !taskKey.startsWith('zk_cu_') &&
             Boolean(
               buildCustomerMysterySessionResponse({
                 productRow: prod,
@@ -1201,26 +1208,72 @@ export function registerApiRoutes(app: Express): void {
                 userId: req.user?.id ?? null,
               }).unlockedSpecialPrice
             )));
-
-      const breakdown = calculateCustomerPriceBreakdown({
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const normalBreakdown = calculateCustomerPriceBreakdown({
         productId: Number(prod.id),
         productType: prod.product_type as ProductType,
         categoryId: Number(prod.category_id),
         advancePercentage: Number(prod.advance_percentage),
         variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
-        quantity: Math.max(1, Number(item.quantity) || 1),
+        quantity: qty,
         deliveryMode,
         distanceKm,
         urgentStitching: false,
         premiumPackaging: false,
         includeDelivery: false,
         userId: req.user?.id ?? null,
-        taskUnlockedSpecialPrice: taskUnlocked,
+        taskUnlockedSpecialPrice: false,
       });
 
-      const qty = Math.max(1, Number(item.quantity) || 1);
+      const cartUnlockCalc =
+        prodTasksEnabled && !legacyTaskUnlocked
+          ? calculateCartUnlockDiscountForLine({
+              productId: Number(prod.id),
+              quantity: qty,
+              unitNormalPrice: normalBreakdown.unitTotal,
+              userId: req.user?.id ?? null,
+              sessionKey: String(req.headers['x-zenze-task-session'] || taskKey || '').trim(),
+            })
+          : { discountedUnits: 0, totalDiscount: 0, discountPerUnit: 0, reward: null };
+
+      const taskUnlocked = legacyTaskUnlocked || cartUnlockCalc.totalDiscount > 0;
+      const baseBreakdown = legacyTaskUnlocked
+        ? calculateCustomerPriceBreakdown({
+            productId: Number(prod.id),
+            productType: prod.product_type as ProductType,
+            categoryId: Number(prod.category_id),
+            advancePercentage: Number(prod.advance_percentage),
+            variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
+            quantity: qty,
+            deliveryMode,
+            distanceKm,
+            urgentStitching: false,
+            premiumPackaging: false,
+            includeDelivery: false,
+            userId: req.user?.id ?? null,
+            taskUnlockedSpecialPrice: true,
+          })
+        : normalBreakdown;
+
+      const appliedCartUnlockDiscount =
+        !legacyTaskUnlocked && cartUnlockCalc.totalDiscount > 0
+          ? Math.min(baseBreakdown.lineTotal, Math.round(cartUnlockCalc.totalDiscount))
+          : 0;
+      const breakdown =
+        appliedCartUnlockDiscount > 0
+          ? {
+              ...baseBreakdown,
+              discountAmount: baseBreakdown.discountAmount + cartUnlockCalc.discountPerUnit,
+              lineTotal: Math.max(0, Math.round(baseBreakdown.lineTotal - appliedCartUnlockDiscount)),
+              remainingBalance: Math.max(0, Math.round(baseBreakdown.lineTotal - appliedCartUnlockDiscount)),
+            }
+          : baseBreakdown;
+
       subtotal += (breakdown.baseDressPrice + breakdown.fabricPrice + breakdown.stitchingFee + breakdown.embroideryFee + breakdown.customizationFee) * qty;
-      discountTotal += breakdown.discountAmount * qty;
+      discountTotal +=
+        legacyTaskUnlocked
+          ? breakdown.discountAmount * qty
+          : normalBreakdown.discountAmount * qty + appliedCartUnlockDiscount;
       packagingTotal += breakdown.packagingCharge * qty;
       convenienceTotal += breakdown.convenienceCharge * qty;
       urgentStitchingTotal += breakdown.urgentStitchingCharge * qty;
@@ -1236,9 +1289,16 @@ export function registerApiRoutes(app: Express): void {
         sizeCode: item.sizeCode,
         quantity: qty,
         taskUnlocked,
+        normalLineTotal: normalBreakdown.lineTotal,
+        cartUnlockDiscount: appliedCartUnlockDiscount,
+        cartUnlockUnitsDiscounted: cartUnlockCalc.discountedUnits,
+        cartUnlockTier: cartUnlockCalc.reward?.discountTier || null,
+        cartUnlockExpiresAt: cartUnlockCalc.reward?.expiresAt || null,
         breakdown,
       };
     });
+
+    const cartUnlockDiscountTotal = itemBreakdowns.reduce((s, ib) => s + (ib.cartUnlockDiscount || 0), 0);
 
     const couponDiscountTotal = 0;
     const appliedCouponCode = '';
@@ -1257,6 +1317,7 @@ export function registerApiRoutes(app: Express): void {
       items: itemBreakdowns,
       subtotal,
       discountTotal,
+      cartUnlockDiscountTotal,
       couponDiscountTotal,
       couponCode: appliedCouponCode,
       couponTitle,
@@ -1660,7 +1721,8 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Provide a valid administrator email address.' });
       return;
     }
-    if (!isAuthorizedAdminEmail(cleanEmail)) {
+    const configuredEmail = getAuthorizedAdminEmail();
+    if (configuredEmail && cleanEmail !== configuredEmail) {
       recordSecurityEvent({
         eventType: 'admin_login_failed',
         severity: 'warn',
@@ -1679,17 +1741,45 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const existing = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
-    if (existing) {
+    let adminId = 0;
+    let claimConflict: 'already_claimed' | 'customer_exists' | null = null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingAdmin = db.prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1`).get();
+      if (existingAdmin) {
+        claimConflict = 'already_claimed';
+      } else {
+        const existingUser = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
+        if (existingUser) {
+          claimConflict = 'customer_exists';
+        } else {
+          const hash = hashPassword(rawPass);
+          const info = db
+            .prepare(`INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, ?, '', ?, 'admin', 1)`)
+            .run(cleanEmail, cleanName, hash);
+          adminId = Number(info.lastInsertRowid);
+          setAuthorizedAdminEmail(cleanEmail);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    if (claimConflict === 'already_claimed') {
+      res.status(403).json({ error: 'Admin account is already configured.' });
+      return;
+    }
+    if (claimConflict === 'customer_exists') {
       res.status(409).json({ error: 'Email is already registered as a customer account.' });
       return;
     }
 
-    const hash = hashPassword(rawPass);
-    const info = db
-      .prepare(`INSERT INTO users (email, name, phone, password_hash, role) VALUES (?, ?, '', ?, 'admin')`)
-      .run(cleanEmail, cleanName, hash);
-    const adminId = Number(info.lastInsertRowid);
     const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
     const ua = String(req.headers['user-agent'] || '');
     const token = signAuthToken(
@@ -2858,6 +2948,7 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const ifNotExists = Boolean(b.ifNotExists);
     const existing = db
       .prepare(
         `SELECT id, quantity FROM cart_items
@@ -2867,6 +2958,16 @@ export function registerApiRoutes(app: Express): void {
       .get(req.user!.id, productId, variantId, sizeCode, urgentStitching, premiumPackaging, taskSessionKey) as
       | { id: number; quantity: number }
       | undefined;
+
+    if (existing && ifNotExists) {
+      res.json({
+        duplicate: true,
+        existingItemId: existing.id,
+        existingQuantity: existing.quantity,
+        items: loadHydratedUserCart(req.user!.id),
+      });
+      return;
+    }
 
     const targetQty = existing ? existing.quantity + Math.max(1, Math.floor(quantity || 1)) : Math.max(1, Math.floor(quantity || 1));
     const clampedQty = clampCartItemStock(productId, variantId, sizeCode, targetQty);
@@ -3435,7 +3536,7 @@ export function registerApiRoutes(app: Express): void {
         const taskKey = prodTasksEnabled
           ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
           : '';
-        const taskUnlocked =
+        const legacyTaskUnlocked =
           prodTasksEnabled &&
           (isProductUnlockedForCustomerOrSession({
             productId: Number(prod.id),
@@ -3445,6 +3546,7 @@ export function registerApiRoutes(app: Express): void {
             sessionKey: taskKey,
           }) ||
             (Boolean(taskKey) &&
+              !taskKey.startsWith('zk_cu_') &&
               Boolean(
                 buildCustomerMysterySessionResponse({
                   productRow: prod,
@@ -3452,13 +3554,6 @@ export function registerApiRoutes(app: Express): void {
                   userId: req.user!.id,
                 }).unlockedSpecialPrice
               )));
-        if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
-          res.status(403).json({
-            error: `Complete all 5 ZENZE Mystery Game levels before ordering ${String(prod.name)} at the special price.`,
-          });
-          return;
-        }
-
         const normalBreakdown = calculateCustomerPriceBreakdown({
           productId: Number(prod.id),
           productType: prod.product_type as ProductType,
@@ -3475,7 +3570,30 @@ export function registerApiRoutes(app: Express): void {
           taskUnlockedSpecialPrice: false,
         });
 
-        const breakdown = taskUnlocked
+        const cartUnlockCalc =
+          prodTasksEnabled && !legacyTaskUnlocked
+            ? calculateCartUnlockDiscountForLine({
+                productId: Number(prod.id),
+                quantity: qty,
+                unitNormalPrice: normalBreakdown.unitTotal,
+                userId: req.user!.id,
+                sessionKey: String(req.headers['x-zenze-task-session'] || taskKey || '').trim(),
+              })
+            : { discountedUnits: 0, totalDiscount: 0, discountPerUnit: 0, reward: null };
+
+        const taskUnlocked = legacyTaskUnlocked || cartUnlockCalc.totalDiscount > 0;
+        if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
+          res.status(403).json({
+            error: `Complete all 5 ZENZE Mystery Game levels before ordering ${String(prod.name)} at the special price.`,
+          });
+          return;
+        }
+
+        const appliedCartUnlockDiscount =
+          !legacyTaskUnlocked && cartUnlockCalc.totalDiscount > 0
+            ? Math.min(normalBreakdown.lineTotal, Math.round(cartUnlockCalc.totalDiscount))
+            : 0;
+        const effectiveLineTotal = legacyTaskUnlocked
           ? calculateCustomerPriceBreakdown({
               productId: Number(prod.id),
               productType: prod.product_type as ProductType,
@@ -3491,7 +3609,15 @@ export function registerApiRoutes(app: Express): void {
               userId: req.user!.id,
               taskUnlockedSpecialPrice: true,
             })
-          : normalBreakdown;
+          : appliedCartUnlockDiscount > 0
+            ? {
+                ...normalBreakdown,
+                discountAmount: normalBreakdown.discountAmount + cartUnlockCalc.discountPerUnit,
+                lineTotal: Math.max(0, Math.round(normalBreakdown.lineTotal - appliedCartUnlockDiscount)),
+                remainingBalance: Math.max(0, Math.round(normalBreakdown.lineTotal - appliedCartUnlockDiscount)),
+              }
+            : normalBreakdown;
+        const breakdown = effectiveLineTotal;
 
         subtotal +=
           (breakdown.baseDressPrice +
@@ -3500,7 +3626,9 @@ export function registerApiRoutes(app: Express): void {
             breakdown.embroideryFee +
             breakdown.customizationFee) *
           qty;
-        discountTotal += breakdown.discountAmount * qty;
+        discountTotal += legacyTaskUnlocked
+          ? breakdown.discountAmount * qty
+          : normalBreakdown.discountAmount * qty + appliedCartUnlockDiscount;
         taxTotal += breakdown.taxAmount;
         deliveryCharge += breakdown.deliveryCharge;
         packagingCharge += breakdown.packagingCharge * qty;
@@ -3517,7 +3645,12 @@ export function registerApiRoutes(app: Express): void {
           pricingMode: taskUnlocked ? ('task_completion' as const) : ('normal' as const),
           tasksEnabledSnapshot: prodTasksEnabled ? 1 : 0,
           normalUnitPrice: normalBreakdown.unitTotal,
-          specialUnitPrice: taskUnlocked ? breakdown.unitTotal : null,
+          specialUnitPrice:
+            legacyTaskUnlocked
+              ? breakdown.unitTotal
+              : appliedCartUnlockDiscount > 0
+                ? Math.max(0, Math.round(breakdown.lineTotal / qty))
+                : null,
           taskKey,
         } as unknown as (typeof preparedItems)[number]);
       }
@@ -3746,6 +3879,15 @@ export function registerApiRoutes(app: Express): void {
             item.specialUnitPrice
           );
           const orderItemId = Number(itemRes.lastInsertRowid);
+          if (item.pricingMode === 'task_completion') {
+            redeemCartUnlockRewardForOrder({
+              productId: Number(item.product.id),
+              quantity: Number(item.input.quantity || 1),
+              orderId: createdOrderId,
+              userId: req.user!.id,
+              sessionKey: String(req.headers['x-zenze-task-session'] || item.taskKey || '').trim(),
+            });
+          }
 
           persistedItems.push({
             id: orderItemId,
@@ -5487,10 +5629,35 @@ export function registerApiRoutes(app: Express): void {
           ? Math.round(Number(b.taskCompletionPrice))
           : null;
 
-      if (requestedTasksEnabled) {
+      const rawUnlockDiscounts =
+        b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
+          ? (b.unlockDiscounts as Record<string, unknown>)
+          : null;
+      const cleanBand = (val: unknown, label: string): { n: number; err?: string } => {
+        if (val === undefined || val === null || val === '') return { n: 0 };
+        const n = Math.round(Number(val));
+        if (!Number.isFinite(n) || n < 0) return { n: 0, err: `${label} cannot be negative.` };
+        if (plannedSellingPrice > 0 && n > plannedSellingPrice) {
+          return { n: 0, err: `${label} (₹${n}) cannot exceed the selling price (₹${Math.round(plannedSellingPrice)}).` };
+        }
+        return { n };
+      };
+      const udU2 = cleanBand(rawUnlockDiscounts?.under2m, '0 to <2 min discount');
+      if (udU2.err) { res.status(400).json({ error: udU2.err }); return; }
+      const ud25 = cleanBand(rawUnlockDiscounts?.between2And5m, '2 to <5 min discount');
+      if (ud25.err) { res.status(400).json({ error: ud25.err }); return; }
+      const ud56 = cleanBand(rawUnlockDiscounts?.between5And6m, '5 to <6 min discount');
+      if (ud56.err) { res.status(400).json({ error: ud56.err }); return; }
+      const ud67 = cleanBand(rawUnlockDiscounts?.between6And7m, '6 to 7 min discount');
+      if (ud67.err) { res.status(400).json({ error: ud67.err }); return; }
+      const udA7 = cleanBand(rawUnlockDiscounts?.after7m, 'After 7 min discount');
+      if (udA7.err) { res.status(400).json({ error: udA7.err }); return; }
+      const hasAnyUnlockBand = udU2.n > 0 || ud25.n > 0 || ud56.n > 0 || ud67.n > 0 || udA7.n > 0;
+
+      if (requestedTasksEnabled && !hasAnyUnlockBand) {
         if (rawCreateTaskPrice === null || rawCreateTaskPrice <= 0 || rawCreateTaskPrice >= plannedSellingPrice) {
           res.status(400).json({
-            error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+            error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
           });
           return;
         }
@@ -5531,6 +5698,7 @@ export function registerApiRoutes(app: Express): void {
             slug, product_code, supplier_id, supplier_name, supplier_contact,
             name, product_type, category_id, collection_name, description,
             tasks_enabled, task_completion_price,
+            unlock_discount_under_2m, unlock_discount_2_to_5m, unlock_discount_5_to_6m, unlock_discount_6_to_7m, unlock_discount_after_7m,
             is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
             fabric_name, dress_model, price_display_mode, fabric_composition, fabric_quality, dress_material,
@@ -5538,7 +5706,7 @@ export function registerApiRoutes(app: Express): void {
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -5553,6 +5721,11 @@ export function registerApiRoutes(app: Express): void {
           String(b.description || ''),
           requestedTasksEnabled ? 1 : 0,
           rawCreateTaskPrice,
+          udU2.n,
+          ud25.n,
+          ud56.n,
+          ud67.n,
+          udA7.n,
           effectivePublished,
           b.isTrending ? 1 : 0,
           b.isNewArrival ? 1 : 0,
@@ -5914,25 +6087,51 @@ export function registerApiRoutes(app: Express): void {
           ? Number(existing.task_completion_price)
           : null;
 
-    if (nextTasksEnabled === 1) {
-      const existingPricingRow = db.prepare(`SELECT selling_price, customer_dress_price, company_profit, delivery_charges FROM product_pricing WHERE product_id = ?`).get(productId) as
-        | { selling_price: number; customer_dress_price?: number | null; company_profit?: number | null; delivery_charges?: number | null }
-        | undefined;
-      const incomingPricing = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
-      const hasIncomingSimple =
-        incomingPricing?.customerDressPrice !== undefined &&
-        incomingPricing.customerDressPrice !== null &&
-        incomingPricing.customerDressPrice !== '';
-      const effectiveSelling = hasIncomingSimple
-        ? Math.max(0, Number(incomingPricing!.customerDressPrice) || 0) +
-          Math.max(0, Number(incomingPricing!.companyProfit ?? incomingPricing!.companyCommission ?? 0) || 0) +
-          Math.max(0, Number(incomingPricing!.deliveryCharges ?? incomingPricing!.deliveryExpense ?? 0) || 0)
-        : incomingPricing?.sellingPrice !== undefined && incomingPricing.sellingPrice !== ''
-          ? Number(incomingPricing.sellingPrice)
-          : Number(existingPricingRow?.selling_price ?? 499);
-      if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSelling) {
+    const existingPricingRowForUd = db.prepare(`SELECT selling_price, customer_dress_price, company_profit, delivery_charges FROM product_pricing WHERE product_id = ?`).get(productId) as
+      | { selling_price: number; customer_dress_price?: number | null; company_profit?: number | null; delivery_charges?: number | null }
+      | undefined;
+    const incomingPricingForUd = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
+    const hasIncomingSimpleUd =
+      incomingPricingForUd?.customerDressPrice !== undefined &&
+      incomingPricingForUd.customerDressPrice !== null &&
+      incomingPricingForUd.customerDressPrice !== '';
+    const effectiveSellingForUd = hasIncomingSimpleUd
+      ? Math.max(0, Number(incomingPricingForUd!.customerDressPrice) || 0) +
+        Math.max(0, Number(incomingPricingForUd!.companyProfit ?? incomingPricingForUd!.companyCommission ?? 0) || 0) +
+        Math.max(0, Number(incomingPricingForUd!.deliveryCharges ?? incomingPricingForUd!.deliveryExpense ?? 0) || 0)
+      : incomingPricingForUd?.sellingPrice !== undefined && incomingPricingForUd.sellingPrice !== ''
+        ? Number(incomingPricingForUd.sellingPrice)
+        : Number(existingPricingRowForUd?.selling_price ?? 499);
+
+    const rawUpdUd =
+      b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
+        ? (b.unlockDiscounts as Record<string, unknown>)
+        : null;
+    const cleanUpdBand = (val: unknown, fallback: number, label: string): { n: number; err?: string } => {
+      if (val === undefined || val === null || val === '') return { n: fallback };
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n < 0) return { n: fallback, err: `${label} cannot be negative.` };
+      if (effectiveSellingForUd > 0 && n > effectiveSellingForUd) {
+        return { n: fallback, err: `${label} (₹${n}) cannot exceed the selling price (₹${Math.round(effectiveSellingForUd)}).` };
+      }
+      return { n };
+    };
+    const nextUdU2 = cleanUpdBand(rawUpdUd?.under2m, Number(existing.unlock_discount_under_2m || 0), '0 to <2 min discount');
+    if (nextUdU2.err) { res.status(400).json({ error: nextUdU2.err }); return; }
+    const nextUd25 = cleanUpdBand(rawUpdUd?.between2And5m, Number(existing.unlock_discount_2_to_5m || 0), '2 to <5 min discount');
+    if (nextUd25.err) { res.status(400).json({ error: nextUd25.err }); return; }
+    const nextUd56 = cleanUpdBand(rawUpdUd?.between5And6m, Number(existing.unlock_discount_5_to_6m || 0), '5 to <6 min discount');
+    if (nextUd56.err) { res.status(400).json({ error: nextUd56.err }); return; }
+    const nextUd67 = cleanUpdBand(rawUpdUd?.between6And7m, Number(existing.unlock_discount_6_to_7m || 0), '6 to 7 min discount');
+    if (nextUd67.err) { res.status(400).json({ error: nextUd67.err }); return; }
+    const nextUdA7 = cleanUpdBand(rawUpdUd?.after7m, Number(existing.unlock_discount_after_7m || 0), 'After 7 min discount');
+    if (nextUdA7.err) { res.status(400).json({ error: nextUdA7.err }); return; }
+    const hasAnyUpdBand = nextUdU2.n > 0 || nextUd25.n > 0 || nextUd56.n > 0 || nextUd67.n > 0 || nextUdA7.n > 0;
+
+    if (nextTasksEnabled === 1 && !hasAnyUpdBand) {
+      if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSellingForUd) {
         res.status(400).json({
-          error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+          error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
         });
         return;
       }
@@ -5962,6 +6161,7 @@ export function registerApiRoutes(app: Express): void {
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
         tasks_enabled = ?, task_completion_price = ?,
+        unlock_discount_under_2m = ?, unlock_discount_2_to_5m = ?, unlock_discount_5_to_6m = ?, unlock_discount_6_to_7m = ?, unlock_discount_after_7m = ?,
         supplier_id = ?, supplier_name = ?, supplier_contact = ?,
         is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, four_day_guarantee_enabled = ?, style_tags_json = ?, estimated_stitching_days = ?,
         approval_status = ?,
@@ -5982,6 +6182,11 @@ export function registerApiRoutes(app: Express): void {
       String(b.description ?? existing.description),
       nextTasksEnabled,
       nextTaskCompletionPrice,
+      nextUdU2.n,
+      nextUd25.n,
+      nextUd56.n,
+      nextUd67.n,
+      nextUdA7.n,
       supplierInfo.supplierId,
       supplierInfo.supplierName,
       supplierInfo.supplierContact,
@@ -6297,19 +6502,59 @@ export function registerApiRoutes(app: Express): void {
       : b.sellingPrice !== undefined
         ? Number(b.sellingPrice)
         : Number(prevPricing?.selling_price ?? 499);
-    if (nextTasksEnabled === 1 && (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)) {
+    const rawCostingUd =
+      b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
+        ? (b.unlockDiscounts as Record<string, unknown>)
+        : null;
+    const cleanCostingBand = (val: unknown, fallback: number, label: string): { n: number; err?: string } => {
+      if (val === undefined || val === null || val === '') return { n: fallback };
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n < 0) return { n: fallback, err: `${label} cannot be negative.` };
+      if (effectiveCostingSelling > 0 && n > effectiveCostingSelling) {
+        return { n: fallback, err: `${label} (₹${n}) cannot exceed selling price (₹${Math.round(effectiveCostingSelling)}).` };
+      }
+      return { n };
+    };
+    const cU2 = cleanCostingBand(rawCostingUd?.under2m, Number(existing.unlock_discount_under_2m || 0), '0 to <2 min discount');
+    if (cU2.err) { res.status(400).json({ error: cU2.err }); return; }
+    const c25 = cleanCostingBand(rawCostingUd?.between2And5m, Number(existing.unlock_discount_2_to_5m || 0), '2 to <5 min discount');
+    if (c25.err) { res.status(400).json({ error: c25.err }); return; }
+    const c56 = cleanCostingBand(rawCostingUd?.between5And6m, Number(existing.unlock_discount_5_to_6m || 0), '5 to <6 min discount');
+    if (c56.err) { res.status(400).json({ error: c56.err }); return; }
+    const c67 = cleanCostingBand(rawCostingUd?.between6And7m, Number(existing.unlock_discount_6_to_7m || 0), '6 to 7 min discount');
+    if (c67.err) { res.status(400).json({ error: c67.err }); return; }
+    const cA7 = cleanCostingBand(rawCostingUd?.after7m, Number(existing.unlock_discount_after_7m || 0), 'After 7 min discount');
+    if (cA7.err) { res.status(400).json({ error: cA7.err }); return; }
+    const hasCostingBand = cU2.n > 0 || c25.n > 0 || c56.n > 0 || c67.n > 0 || cA7.n > 0;
+
+    if (
+      nextTasksEnabled === 1 &&
+      !hasCostingBand &&
+      (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)
+    ) {
       res.status(400).json({
-        error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
+        error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
       });
       return;
     }
 
-    if (b.taskCompletionPrice !== undefined || (canControlTasks && b.tasksEnabled !== undefined)) {
-      db.prepare(`UPDATE products SET tasks_enabled = ?, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        nextTasksEnabled,
-        costingTaskPrice,
-        productId
-      );
+    if (
+      b.taskCompletionPrice !== undefined ||
+      rawCostingUd !== null ||
+      (canControlTasks && b.tasksEnabled !== undefined)
+    ) {
+      db.prepare(
+        `UPDATE products
+         SET tasks_enabled = ?,
+             task_completion_price = ?,
+             unlock_discount_under_2m = ?,
+             unlock_discount_2_to_5m = ?,
+             unlock_discount_5_to_6m = ?,
+             unlock_discount_6_to_7m = ?,
+             unlock_discount_after_7m = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextTasksEnabled, costingTaskPrice, cU2.n, c25.n, c56.n, c67.n, cA7.n, productId);
     }
 
     const computed = computeProductCostSummary({
