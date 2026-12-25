@@ -17,9 +17,11 @@ import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
 import {
   CART_UNLOCK_DAILY_LIMIT,
   CART_UNLOCK_DURATION_SECONDS,
+  CART_UNLOCK_EXHAUSTED_MESSAGE,
   CART_UNLOCK_LEVEL_COUNT,
   CART_UNLOCK_RULES,
   CART_UNLOCK_UPDATED_EVENT,
+  GRAND_MERIDIAN_UNLOCK_RULES,
   formatCountdownMMSS,
   formatValidityRemaining,
   type CartUnlockRunSummary,
@@ -32,6 +34,10 @@ import type {
   CustomerMysterySlotItem,
   Mystery3DSceneConfig,
 } from '../shared/types';
+import type { CartAssignedGameOption } from '../shared/gameLibrary';
+import { SmartImage } from './SmartImage';
+import { GrandMeridianGame } from './grandMeridian/GrandMeridianGame';
+import type { GrandMeridianSnapshot } from './grandMeridian/types';
 import { Mystery3DViewport } from './mystery3d/Mystery3DViewport';
 import { prewarmLevelPbrBitmaps } from './mystery3d/textures';
 
@@ -77,12 +83,13 @@ function warmSlotTextures(slot: CustomerMysterySlotItem | undefined): void {
 }
 
 interface Props {
+  cartId?: string;
   productIds: number[];
   cartSnapshot?: CartUnlockSnapshotItem[];
   onRewardsUpdated?: () => void;
 }
 
-export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpdated }: Props) {
+export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRewardsUpdated }: Props) {
   const { customerToken, pushOverlayState, popOverlayState, setPopInterceptor, showToast } = useStore();
   const [sessionKey] = useState<string>(() => getOrCreateCartUnlockSessionKey());
   const [status, setStatus] = useState<CartUnlockStatusResponse | null>(null);
@@ -90,11 +97,13 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
   const [rulesOpen, setRulesOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [selectedGameId, setSelectedGameId] = useState<number | null>(null);
 
   const [activeRun, setActiveRun] = useState<CartUnlockRunSummary | null>(null);
   const [pausedRun, setPausedRun] = useState<CartUnlockRunSummary | null>(null);
   const [mysterySession, setMysterySession] = useState<CustomerMysterySession | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
+  const [gmViewportOpen, setGmViewportOpen] = useState(false);
   const [serverNowOffsetMs, setServerNowOffsetMs] = useState<number>(0);
   const [liveRemainingSec, setLiveRemainingSec] = useState<number>(0);
   const [exitConfirmSignal, setExitConfirmSignal] = useState<number>(0);
@@ -103,6 +112,8 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
   const completingRef = useRef(false);
   const activeSlotIndexRef = useRef<number | null>(null);
   activeSlotIndexRef.current = activeSlotIndex;
+  const gmViewportOpenRef = useRef(false);
+  gmViewportOpenRef.current = gmViewportOpen;
 
   const productIdsKey = useMemo(
     () => Array.from(new Set(productIds.filter((n) => n > 0))).sort((a, b) => a - b).join(','),
@@ -144,13 +155,21 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
         }
       }
       setStatus(res);
+      const gamesList = res.availableGames || [];
+      if (gamesList.length > 0) {
+        setSelectedGameId((prev) =>
+          prev && gamesList.some((g) => g.gameId === prev) ? prev : gamesList[0].gameId
+        );
+      } else {
+        setSelectedGameId(null);
+      }
       if (res.activeRun && res.activeRun.status === 'active' && res.activeRun.remainingSec > 0) {
         setActiveRun(res.activeRun);
         setPausedRun(null);
       } else if (res.pausedRun && res.pausedRun.status === 'paused' && res.pausedRun.remainingSec > 0) {
         setPausedRun(res.pausedRun);
-        if (!activeSlotIndexRef.current) setActiveRun(null);
-      } else if (!activeSlotIndexRef.current) {
+        if (!activeSlotIndexRef.current && !gmViewportOpenRef.current) setActiveRun(null);
+      } else if (!activeSlotIndexRef.current && !gmViewportOpenRef.current) {
         setActiveRun(null);
         setPausedRun(null);
       }
@@ -198,12 +217,16 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
 
   const closeActiveViewport = useCallback(() => {
     setActiveSlotIndex(null);
+    setGmViewportOpen(false);
     setExitConfirmSignal(0);
     popOverlayState();
   }, [popOverlayState]);
 
   const finalizeRun = useCallback(
-    async (runToFinalize: CartUnlockRunSummary) => {
+    async (
+      runToFinalize: CartUnlockRunSummary,
+      grandMeridianResult?: { enemiesDefeated: number; heroHp: number; ammoCollected: number }
+    ) => {
       if (completingRef.current) return;
       completingRef.current = true;
       try {
@@ -217,9 +240,10 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
           body: {
             runToken: runToFinalize.runToken,
             sessionKey,
+            grandMeridianResult: grandMeridianResult || undefined,
           },
         });
-        if (activeSlotIndexRef.current !== null) {
+        if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current) {
           closeActiveViewport();
         }
         setStatus(res.status);
@@ -243,6 +267,71 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
       }
     },
     [customerToken, sessionKey, closeActiveViewport, onRewardsUpdated, showToast]
+  );
+
+  const handleReviveGrandMeridian = useCallback(
+    async (): Promise<{
+      ok: boolean;
+      expired?: boolean;
+      error?: string;
+      expiresAt?: string;
+      reviveCount?: number;
+    }> => {
+      if (!activeRun) {
+        return { ok: false, error: 'No active game session.' };
+      }
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Zenze-Task-Session': sessionKey,
+      };
+      if (customerToken) {
+        headers.Authorization = `Bearer ${customerToken}`;
+      }
+      const resp = await fetch('/api/cart-unlock/revive', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          runToken: activeRun.runToken,
+          sessionKey,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        expired?: boolean;
+        run?: CartUnlockRunSummary;
+        status?: CartUnlockStatusResponse;
+      };
+      if (data.status) {
+        setStatus(data.status);
+        if (data.status.serverNow) {
+          const serverMs = Date.parse(data.status.serverNow);
+          if (Number.isFinite(serverMs)) {
+            setServerNowOffsetMs(serverMs - Date.now());
+          }
+        }
+      }
+      if (!resp.ok) {
+        if (data.expired && data.run) {
+          setActiveRun(null);
+          setPausedRun(null);
+          setResultRun(data.run);
+        }
+        return {
+          ok: false,
+          expired: Boolean(data.expired),
+          error: data.error || 'Unable to revive right now.',
+        };
+      }
+      if (data.run) {
+        setActiveRun(data.run);
+      }
+      return {
+        ok: true,
+        expiresAt: data.run?.expiresAt,
+        reviveCount: data.run?.reviveCount,
+      };
+    },
+    [activeRun, customerToken, sessionKey]
   );
 
   const sendPauseRequest = useCallback(
@@ -342,13 +431,13 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
     try {
       const targetPaused = pausedRun && pausedRun.status === 'paused' ? pausedRun : null;
       let runOut: CartUnlockRunSummary;
-      let sessionOut: CustomerMysterySession;
+      let sessionOut: CustomerMysterySession | undefined;
       let statusOut: CartUnlockStatusResponse;
 
       if (targetPaused) {
         const res = await apiRequest<{
           run: CartUnlockRunSummary;
-          session: CustomerMysterySession;
+          session?: CustomerMysterySession;
           status: CartUnlockStatusResponse;
         }>('/api/cart-unlock/resume', {
           method: 'POST',
@@ -369,10 +458,12 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
               .map((v) => Number(v))
               .filter((n) => Number.isInteger(n) && n > 0)
           : [];
+        const chosenGameId =
+          selectedGameId || (status?.availableGames && status.availableGames[0]?.gameId) || undefined;
         const res = await apiRequest<{
           resumed: boolean;
           run: CartUnlockRunSummary;
-          session: CustomerMysterySession;
+          session?: CustomerMysterySession;
           status: CartUnlockStatusResponse;
         }>('/api/cart-unlock/start', {
           method: 'POST',
@@ -380,6 +471,8 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
           headers: { 'X-Zenze-Task-Session': sessionKey },
           body: {
             sessionKey,
+            cartId: cartId || sessionKey,
+            gameId: chosenGameId,
             productIds: ids,
             cartSnapshot: cartSnapshot && cartSnapshot.length > 0 ? cartSnapshot : undefined,
           },
@@ -398,30 +491,46 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
       setStatus(statusOut);
       setPausedRun(null);
       setActiveRun(runOut);
-      setMysterySession(sessionOut);
       setRulesOpen(false);
 
-      const ordered = getOrderedSlots(sessionOut.slots);
-      const savedSlot = targetPaused
-        ? ordered.find((s) => s.slotIndex === runOut.currentSlotIndex)
-        : undefined;
-      const fallbackSlot =
-        ordered.find((s, i) => {
-          const prevDone = i === 0 || ordered[i - 1]?.status === 'Completed';
-          return s.status !== 'Completed' && prevDone;
-        }) || ordered[0];
-      const nextSlot = savedSlot && savedSlot.status !== 'Completed' ? savedSlot : fallbackSlot;
-
-      if (nextSlot) {
-        warmSlotTextures(nextSlot);
-        setExitConfirmSignal(0);
+      // Launch internal Grand Meridian 3D game directly inside ZENZE Cart
+      if (runOut.selectedGameEngineKey === 'grand_meridian') {
+        setMysterySession(null);
+        setActiveSlotIndex(null);
         pushOverlayState('mystery-3d');
-        setActiveSlotIndex(nextSlot.slotIndex);
+        setGmViewportOpen(true);
         window.dispatchEvent(
           new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
             detail: { source: 'cart-unlock-section', viewportOpen: true, pausedRun: null },
           })
         );
+        return;
+      }
+
+      if (sessionOut) {
+        setMysterySession(sessionOut);
+        const ordered = getOrderedSlots(sessionOut.slots);
+        const savedSlot = targetPaused
+          ? ordered.find((s) => s.slotIndex === runOut.currentSlotIndex)
+          : undefined;
+        const fallbackSlot =
+          ordered.find((s, i) => {
+            const prevDone = i === 0 || ordered[i - 1]?.status === 'Completed';
+            return s.status !== 'Completed' && prevDone;
+          }) || ordered[0];
+        const nextSlot = savedSlot && savedSlot.status !== 'Completed' ? savedSlot : fallbackSlot;
+
+        if (nextSlot) {
+          warmSlotTextures(nextSlot);
+          setExitConfirmSignal(0);
+          pushOverlayState('mystery-3d');
+          setActiveSlotIndex(nextSlot.slotIndex);
+          window.dispatchEvent(
+            new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+              detail: { source: 'cart-unlock-section', viewportOpen: true, pausedRun: null },
+            })
+          );
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to start ZENZE UNLOCK.';
@@ -452,6 +561,9 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
   const remainingToday = status?.remainingToday ?? dailyLimit;
   const hasPausedRun = Boolean(pausedRun && pausedRun.status === 'paused' && (pausedRun.pausedRemainingSec ?? pausedRun.remainingSec) > 0);
   const hasActiveRun = hasPausedRun || Boolean(activeRun && activeRun.status === 'active' && liveRemainingSec > 0);
+  const availableGames: CartAssignedGameOption[] = status?.availableGames || [];
+  const selectedGame =
+    availableGames.find((g) => g.gameId === selectedGameId) || availableGames[0] || null;
   const canLaunchAction = hasActiveRun || Boolean(status?.canStartNewRun);
   const orderedSlots = mysterySession ? getOrderedSlots(mysterySession.slots) : [];
   const activeSlot =
@@ -462,8 +574,114 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
     ? orderedSlots.findIndex((s) => s.slotIndex === activeSlot.slotIndex)
     : -1;
 
+  // Hide ZENZE UNLOCK completely when no assigned products are in the cart and no run is active/paused
+  if (!loadingStatus && !hasActiveRun && availableGames.length === 0) {
+    return null;
+  }
+  if (loadingStatus && !hasActiveRun) {
+    return null;
+  }
+
   return (
-    <div className="w-full">
+    <div className="w-full space-y-3" data-testid="zenze-unlock-section">
+      {/* Assigned Game(s) — auto-selected when 1 game matches; selectable when cart products span multiple games */}
+      {availableGames.length === 1 && selectedGame && !hasActiveRun && (
+        <div
+          data-testid={`cart-assigned-game-${selectedGame.slug}`}
+          className="rounded-xl border border-[#C6A769]/50 bg-[#FFFFFF] dark:bg-[#16161B] p-3.5 flex items-center gap-3.5"
+        >
+          <div className="w-14 h-12 rounded-lg overflow-hidden bg-[#0D111A] shrink-0 flex items-center justify-center border border-[#C6A769]/40">
+            {selectedGame.coverImageUrl ? (
+              <SmartImage
+                src={selectedGame.coverImageUrl}
+                alt={selectedGame.title}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <Gamepad2 className="w-5 h-5 text-[#D8BA73]" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E] truncate">
+                {selectedGame.title}
+              </span>
+              <span className="shrink-0 text-[10px] font-mono-tabular font-semibold text-[#6B6862] dark:text-[#A39F97]">
+                {selectedGame.engineKey === 'grand_meridian'
+                  ? '3D Action Survival'
+                  : '5 Levels · EASY → EXTREME'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] truncate mt-0.5">
+              Applies to: {(selectedGame.unrewardedProductNames.length > 0 ? selectedGame.unrewardedProductNames : selectedGame.productNames).join(', ')}
+            </p>
+            {selectedGame.unrewardedUnits <= 0 && (
+              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mt-0.5">
+                All eligible items already have unlocked offers
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {availableGames.length > 1 && !hasActiveRun && (
+        <div className="rounded-xl border border-[#C6A769]/50 bg-[#FFFFFF] dark:bg-[#16161B] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+              Choose Your Assigned Game
+            </span>
+            <span className="text-[10px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+              {availableGames.length} Games Available
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2">
+            {availableGames.map((game) => {
+              const isSelected = selectedGame?.gameId === game.gameId;
+              const isActionable = game.unrewardedUnits > 0;
+              return (
+                <button
+                  key={game.gameId}
+                  type="button"
+                  onClick={() => {
+                    playTapSound();
+                    setSelectedGameId(game.gameId);
+                  }}
+                  data-testid={`cart-assigned-game-${game.slug}`}
+                  className={`w-full text-left flex items-center gap-3 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-[#C6A769] bg-[#FAF7EE] dark:bg-[#211E17]'
+                      : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111114] hover:border-[#C6A769]/60'
+                  } ${!isActionable ? 'opacity-70' : ''}`}
+                >
+                  <div className="w-14 h-12 rounded-md overflow-hidden bg-[#0D111A] shrink-0 flex items-center justify-center border border-black/10">
+                    {game.coverImageUrl ? (
+                      <SmartImage src={game.coverImageUrl} alt={game.title} className="w-full h-full object-cover" />
+                    ) : (
+                      <Gamepad2 className="w-5 h-5 text-[#D8BA73]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs sm:text-sm font-bold text-[#141413] dark:text-[#F5F3EE] truncate">
+                        {game.title}
+                      </p>
+                      {isSelected && (
+                        <span className="shrink-0 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded bg-[#C6A769] text-[#0B0B0D]">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
+                      {game.engineKey === 'grand_meridian' ? '3D Action Survival' : '5 Levels · EASY → EXTREME'} · Applies to: {(game.unrewardedProductNames.length > 0 ? game.unrewardedProductNames : game.productNames).join(', ')}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Primary Game-Start Button + Compact Daily Limit Line */}
       <div className="flex flex-col items-center sm:items-stretch gap-2">
         <button
@@ -492,15 +710,15 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
           className="text-center text-[11px] font-mono-tabular tracking-wide text-[#6B6862] dark:text-[#A39F97]"
         >
           {loadingStatus
-            ? `Daily Attempts: ${dailyLimit} | Used: — | Remaining: —`
-            : `Daily Attempts: ${dailyLimit} | Used: ${usedToday} | Remaining: ${remainingToday}`}
+            ? `ZENZE UNLOCK · Daily Attempts: —/${dailyLimit}`
+            : `ZENZE UNLOCK · Daily Attempts: ${remainingToday}/${dailyLimit}`}
         </p>
-        {!loadingStatus && remainingToday <= 0 && status?.exhaustedMessage && (
+        {!loadingStatus && remainingToday <= 0 && (
           <p
             role="alert"
             className="text-center text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-2 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
           >
-            {status.exhaustedMessage}
+            {status?.exhaustedMessage || CART_UNLOCK_EXHAUSTED_MESSAGE}
           </p>
         )}
       </div>
@@ -528,7 +746,11 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
                     ZENZE UNLOCK – GAME RULES
                   </h2>
                   <p className="text-[11px] font-mono-tabular text-[#D8BA73]">
-                    {CART_UNLOCK_LEVEL_COUNT} 3D Levels · {Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Continuous Timer
+                    {selectedGame
+                      ? selectedGame.engineKey === 'grand_meridian'
+                        ? `${selectedGame.title} · 3D Action Survival · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer`
+                        : `${selectedGame.title} · 5 Levels (EASY → EXTREME) · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer`
+                      : `${CART_UNLOCK_LEVEL_COUNT} Levels · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Continuous Timer`}
                   </p>
                 </div>
               </div>
@@ -543,15 +765,38 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
             </div>
 
             <div className="p-5 sm:p-7 space-y-5">
+              {/* Selected Game Summary */}
+              {selectedGame && !hasActiveRun && (
+                <div className="flex items-center gap-3.5 p-3.5 rounded-xl border border-[#C6A769]/45 bg-[#0D111A] text-white">
+                  {selectedGame.coverImageUrl ? (
+                    <SmartImage
+                      src={selectedGame.coverImageUrl}
+                      alt={selectedGame.title}
+                      className="w-16 h-14 rounded-lg object-cover shrink-0 border border-[#C6A769]/40"
+                    />
+                  ) : (
+                    <div className="w-16 h-14 rounded-lg bg-[#1A202D] border border-[#C6A769]/40 flex items-center justify-center shrink-0">
+                      <Gamepad2 className="w-6 h-6 text-[#D8BA73]" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#D8BA73]">
+                      {selectedGame.category}
+                    </p>
+                    <p className="text-sm font-bold truncate">{selectedGame.title}</p>
+                    <p className="text-[11px] text-neutral-300 truncate">
+                      Rewards apply to: {(selectedGame.unrewardedProductNames.length > 0 ? selectedGame.unrewardedProductNames : selectedGame.productNames).join(', ')}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Attempts Summary */}
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[#C6A769]/45 bg-[#FFFFFF] dark:bg-[#18181D]">
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-medium">
                   <ShieldCheck className="w-4 h-4 text-[#C6A769] shrink-0" />
                   <span>
-                    Daily Attempts: <strong className="font-mono-tabular">{dailyLimit}</strong>{' '}
-                    <span className="text-[#8E8980]">|</span> Used:{' '}
-                    <strong className="font-mono-tabular">{usedToday}</strong>{' '}
-                    <span className="text-[#8E8980]">|</span> Remaining:{' '}
+                    Daily Attempts:{' '}
                     <strong
                       className={`font-mono-tabular ${
                         remainingToday > 0
@@ -559,8 +804,12 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
                           : 'text-[#DC2626] dark:text-[#FCA5A5]'
                       }`}
                     >
-                      {remainingToday}
-                    </strong>
+                      {remainingToday}/{dailyLimit}
+                    </strong>{' '}
+                    <span className="text-[#8E8980]">·</span>{' '}
+                    <span className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                      Used: <strong className="font-mono-tabular">{usedToday}</strong>
+                    </span>
                   </span>
                 </div>
                 {hasActiveRun && (
@@ -573,9 +822,9 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
                 )}
               </div>
 
-              {/* Exact 11 Rules List */}
+              {/* Rules List */}
               <ul className="space-y-2.5 text-xs sm:text-sm text-[#2E2C29] dark:text-[#E5E2DB]">
-                {CART_UNLOCK_RULES.map((rule, idx) => (
+                {(selectedGame?.engineKey === 'grand_meridian' ? GRAND_MERIDIAN_UNLOCK_RULES : CART_UNLOCK_RULES).map((rule, idx) => (
                   <li
                     key={idx}
                     className="flex items-start gap-3 p-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]"
@@ -712,7 +961,7 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
               )}
 
               <p className="text-center text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-                Daily Attempts: {dailyLimit} | Used: {usedToday} | Remaining: {remainingToday}
+                ZENZE UNLOCK · Daily Attempts: {remainingToday}/{dailyLimit}
               </p>
 
               <button
@@ -731,8 +980,48 @@ export function CartZenzeUnlockSection({ productIds, cartSnapshot, onRewardsUpda
         </div>
       )}
 
+      {/* Embedded Full 3D Action Game: Grand Meridian: Solo Survivor */}
+      {gmViewportOpen && activeRun && activeRun.selectedGameEngineKey === 'grand_meridian' && (
+        <GrandMeridianGame
+          embeddedMode
+          initialExternalSnapshot={
+            (activeRun.savedState?.grandMeridianState as unknown as GrandMeridianSnapshot | null) || null
+          }
+          serverExpiresAt={activeRun.expiresAt}
+          serverNowOffsetMs={serverNowOffsetMs}
+          eligibleProductNames={selectedGame?.unrewardedProductNames || selectedGame?.productNames || []}
+          onPauseSession={(snap) =>
+            void sendPauseRequest({
+              currentLevel: 1,
+              currentSlotIndex: 1,
+              completedLevels: [],
+              savedState: { grandMeridianState: snap as unknown as Record<string, unknown> },
+            })
+          }
+          onCompleteSession={(res) =>
+            void finalizeRun(activeRun, {
+              enemiesDefeated: res.enemiesDefeated,
+              heroHp: res.heroHp,
+              ammoCollected: res.ammoCollected,
+            })
+          }
+          initialReviveCount={activeRun.reviveCount || 0}
+          onReviveSession={handleReviveGrandMeridian}
+          onTimerExpire={() => void finalizeRun(activeRun)}
+          onExit={() => {
+            closeActiveViewport();
+            window.dispatchEvent(
+              new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                detail: { source: 'cart-unlock-section', viewportOpen: false },
+              })
+            );
+            void fetchStatus();
+          }}
+        />
+      )}
+
       {/* Existing First-Person 3D Mystery Viewport (Unchanged Gameplay, Continuous 7:00 Timer) */}
-      {activeRun && mysterySession && activeSlot && (() => {
+      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && (() => {
         const isCurrentCompleted = activeSlot.status === 'Completed';
         const nextSequentialSlot =
           isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length

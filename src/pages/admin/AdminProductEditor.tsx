@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { RefreshCw, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Gamepad2, RefreshCw, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
@@ -7,6 +7,7 @@ import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import type { GameLibraryRecord } from '../../shared/gameLibrary';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
@@ -194,6 +195,31 @@ export function AdminProductEditor({
   const [udAfter7m, setUdAfter7m] = useState<string>(
     String(initialProduct?.unlockDiscounts?.after7m ?? 0)
   );
+  const [assignedGameId, setAssignedGameId] = useState<string>(
+    initialProduct?.assignedGameId ? String(initialProduct.assignedGameId) : ''
+  );
+  const [availableGames, setAvailableGames] = useState<GameLibraryRecord[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ games: GameLibraryRecord[] }>('/api/admin/game-library', {
+      token: adminToken || undefined,
+    })
+      .then((res) => {
+        if (!active) return;
+        const list = res.games || [];
+        setAvailableGames(list);
+        if (unlockEnabled && !assignedGameId && list[0]) {
+          setAssignedGameId(String(list[0].id));
+        }
+      })
+      .catch(() => {
+        if (active) setAvailableGames([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminToken, unlockEnabled, assignedGameId]);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,6 +436,11 @@ export function AdminProductEditor({
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
         unlockDiscounts: parsedUnlockDiscounts,
+        assignedGameId: effectiveTasksEnabled
+          ? assignedGameId
+            ? Number(assignedGameId)
+            : availableGames[0]?.id ?? null
+          : null,
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
@@ -933,7 +964,62 @@ export function AdminProductEditor({
           </div>
 
           {unlockEnabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="space-y-4">
+              {/* ASSIGN ZENZE UNLOCK GAME selector */}
+              <div className="p-3.5 rounded-lg border border-[#C6A769]/45 bg-white dark:bg-[#16161A] space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Gamepad2 className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                  <label
+                    htmlFor="assign-zenze-unlock-game"
+                    className="text-xs font-bold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]"
+                  >
+                    ASSIGN ZENZE UNLOCK GAME
+                  </label>
+                </div>
+                <select
+                  id="assign-zenze-unlock-game"
+                  value={assignedGameId}
+                  onChange={(e) => setAssignedGameId(e.target.value)}
+                  data-testid="assign-game-select"
+                  className="w-full px-3 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115] text-[#141413] dark:text-[#F5F3EE]"
+                >
+                  {availableGames.map((game) => (
+                    <option key={game.id} value={String(game.id)}>
+                      {game.title} · {game.category}
+                      {game.status !== 'published' ? ' (Inactive — hidden in Cart)' : ''}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const chosen =
+                    availableGames.find((g) => String(g.id) === assignedGameId) || availableGames[0];
+                  if (!chosen) return null;
+                  return (
+                    <div className="flex items-center gap-3 pt-0.5">
+                      {chosen.coverImageUrl && (
+                        <SmartImage
+                          src={chosen.coverImageUrl}
+                          alt={chosen.title}
+                          className="w-14 h-10 rounded object-cover border border-[#E8E4DC] dark:border-[#27272C] shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 text-xs">
+                        <p className="font-bold text-[#141413] dark:text-[#F5F3EE] truncate">
+                          {chosen.title}
+                        </p>
+                        <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                          {chosen.engineKey === 'grand_meridian'
+                            ? '3D Action Survival · 4 Stages · 10 Hostiles'
+                            : '5 Levels (EASY → EXTREME)'}{' '}
+                          · {chosen.status === 'published' ? 'Active in Cart' : 'Inactive — enable in Game Management'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               {(
                 [
                   { label: '0 to <2 min (₹)', val: udUnder2m, set: setUdUnder2m },
@@ -977,6 +1063,7 @@ export function AdminProductEditor({
                   </label>
                 );
               })}
+              </div>
             </div>
           )}
         </section>

@@ -567,7 +567,7 @@ export function CartCheckoutPage() {
           onClick={() => navigate('/shop')}
           className="px-6 py-3 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] rounded-md cursor-pointer"
         >
-          Browse Collection
+          Continue Shopping
         </button>
       </div>
     );
@@ -728,6 +728,22 @@ export function CartCheckoutPage() {
             {/* Primary ZENZE UNLOCK Game Launch Button inside the Shopping Cart */}
             <div className="pt-2">
               <CartZenzeUnlockSection
+                cartId={
+                  customerUser?.id
+                    ? `cart_u_${customerUser.id}`
+                    : (() => {
+                        try {
+                          let cid = window.localStorage.getItem('zenze_cart_id');
+                          if (!cid) {
+                            cid = `cart_g_${Math.random().toString(36).slice(2, 12)}`;
+                            window.localStorage.setItem('zenze_cart_id', cid);
+                          }
+                          return cid;
+                        } catch {
+                          return 'cart_guest';
+                        }
+                      })()
+                }
                 productIds={cart.map((c) => c.product.id)}
                 cartSnapshot={cart.map((c) => ({
                   productId: c.product.id,

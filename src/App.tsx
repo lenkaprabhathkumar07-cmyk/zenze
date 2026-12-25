@@ -197,6 +197,8 @@ function RouterView() {
     );
   }
 
+  // Standalone game routes are disabled — games launch internally via Cart → ZENZE UNLOCK
+
   // Dedicated measurement intake links bypass customer entry flow
   if (path.startsWith('/measurements/')) {
     const orderNumber = decodeURIComponent(path.slice('/measurements/'.length));

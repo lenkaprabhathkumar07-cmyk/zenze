@@ -1025,10 +1025,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
                     <Sparkles className="w-4 h-4 text-[#C6A769]" />
-                    <span>ZENZE UNLOCK DAILY LIMIT</span>
+                    <span>ZENZE UNLOCK</span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-                    Resets 12:00 AM IST
+                  <span className="text-[11px] font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                    Daily Attempts: {unlockStatus.remainingToday}/{unlockStatus.dailyLimit}
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2.5 text-center">

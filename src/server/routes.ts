@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
 import { db, generateUnique7DigitOrderNumber, UPLOAD_ROOT } from './db.ts';
+import { validateAssignedGameId } from './gameLibraryService.ts';
 import {
   ADMIN_SESSION_COOKIE_NAME,
   CUSTOMER_SESSION_COOKIE_NAME,
@@ -5628,6 +5629,12 @@ export function registerApiRoutes(app: Express): void {
             Number(b.taskCompletionPrice) > 0
           ? Math.round(Number(b.taskCompletionPrice))
           : null;
+      const createAssignedGameCheck = validateAssignedGameId(b.assignedGameId);
+      if (!createAssignedGameCheck.ok) {
+        res.status(400).json({ error: createAssignedGameCheck.error });
+        return;
+      }
+      const createAssignedGameId = createAssignedGameCheck.gameId;
 
       const rawUnlockDiscounts =
         b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
@@ -5697,7 +5704,7 @@ export function registerApiRoutes(app: Express): void {
           `INSERT INTO products (
             slug, product_code, supplier_id, supplier_name, supplier_contact,
             name, product_type, category_id, collection_name, description,
-            tasks_enabled, task_completion_price,
+            tasks_enabled, task_completion_price, assigned_game_id,
             unlock_discount_under_2m, unlock_discount_2_to_5m, unlock_discount_5_to_6m, unlock_discount_6_to_7m, unlock_discount_after_7m,
             is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
@@ -5706,7 +5713,7 @@ export function registerApiRoutes(app: Express): void {
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -5721,6 +5728,7 @@ export function registerApiRoutes(app: Express): void {
           String(b.description || ''),
           requestedTasksEnabled ? 1 : 0,
           rawCreateTaskPrice,
+          createAssignedGameId,
           udU2.n,
           ud25.n,
           ud56.n,
@@ -6157,10 +6165,26 @@ export function registerApiRoutes(app: Express): void {
         ? String(b.dressModel || '').trim().slice(0, 160)
         : String(existing.dress_model || '');
 
+    const nextAssignedGameCheck =
+      b.assignedGameId !== undefined
+        ? validateAssignedGameId(b.assignedGameId)
+        : ({
+            ok: true as const,
+            gameId:
+              existing.assigned_game_id !== null && existing.assigned_game_id !== undefined
+                ? Number(existing.assigned_game_id)
+                : null,
+          });
+    if (!nextAssignedGameCheck.ok) {
+      res.status(400).json({ error: nextAssignedGameCheck.error });
+      return;
+    }
+    const nextAssignedGameId = nextAssignedGameCheck.gameId;
+
     db.prepare(
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
-        tasks_enabled = ?, task_completion_price = ?,
+        tasks_enabled = ?, task_completion_price = ?, assigned_game_id = ?,
         unlock_discount_under_2m = ?, unlock_discount_2_to_5m = ?, unlock_discount_5_to_6m = ?, unlock_discount_6_to_7m = ?, unlock_discount_after_7m = ?,
         supplier_id = ?, supplier_name = ?, supplier_contact = ?,
         is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, four_day_guarantee_enabled = ?, style_tags_json = ?, estimated_stitching_days = ?,
@@ -6182,6 +6206,7 @@ export function registerApiRoutes(app: Express): void {
       String(b.description ?? existing.description),
       nextTasksEnabled,
       nextTaskCompletionPrice,
+      nextAssignedGameId,
       nextUdU2.n,
       nextUd25.n,
       nextUd56.n,

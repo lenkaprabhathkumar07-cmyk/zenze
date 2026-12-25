@@ -6,6 +6,14 @@ import { seedDemo6ProductsIfNeeded } from './demoProductsSeed.ts';
 import { initPreRequestSchema } from './preRequest.ts';
 import { normalizePhoneNumber } from './smsOtp.ts';
 import { MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
+import {
+  MYSTERY_MISSION_DEFAULT_CATEGORY,
+  MYSTERY_MISSION_DEFAULT_COVER,
+  MYSTERY_MISSION_DEFAULT_DESCRIPTION,
+  MYSTERY_MISSION_LEVELS,
+  MYSTERY_MISSION_SLUG,
+  MYSTERY_MISSION_TITLE,
+} from '../shared/mysteryMission.ts';
 
 const DATA_DIR = process.env.ZENZE_DATA_DIR
   ? path.resolve(process.env.ZENZE_DATA_DIR)
@@ -4532,6 +4540,10 @@ function seedInitialData(): void {
   safeAddColumn('zenze_cart_unlock_runs', 'current_slot_index INTEGER NOT NULL DEFAULT 1');
   safeAddColumn('zenze_cart_unlock_runs', "completed_levels_json TEXT NOT NULL DEFAULT '[]'");
   safeAddColumn('zenze_cart_unlock_runs', "saved_state_json TEXT NOT NULL DEFAULT '{}'");
+  safeAddColumn('zenze_cart_unlock_runs', 'death_count INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'revive_count INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'last_revived_at TEXT');
+  safeAddColumn('zenze_cart_unlock_runs', 'enemies_defeated INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('zenze_cart_unlock_rewards', 'quantity_allocated INTEGER NOT NULL DEFAULT 1');
   safeAddColumn('zenze_cart_unlock_rewards', 'quantity_redeemed INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('zenze_cart_unlock_rewards', 'discount_per_unit REAL NOT NULL DEFAULT 0');
@@ -4539,6 +4551,73 @@ function seedInitialData(): void {
   safeAddColumn('zenze_cart_unlock_rewards', "size_code TEXT NOT NULL DEFAULT ''");
   safeAddColumn('zenze_cart_unlock_rewards', "color_name TEXT NOT NULL DEFAULT ''");
   safeAddColumn('zenze_cart_unlock_rewards', "reward_source TEXT NOT NULL DEFAULT 'completion'");
+
+  // 28. ZENZE Admin Game Library & Product Game Assignment
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS zenze_game_library (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      cover_image_url TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '3D Action Survival',
+      engine_key TEXT NOT NULL DEFAULT 'mystery_shuffled',
+      engine_ref TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('draft', 'published')) DEFAULT 'draft',
+      is_system INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  safeAddColumn('products', 'assigned_game_id INTEGER REFERENCES zenze_game_library(id) ON DELETE SET NULL');
+  safeAddColumn('zenze_game_library', 'is_archived INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', "cart_id TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('zenze_cart_unlock_runs', 'selected_game_id INTEGER');
+  safeAddColumn('zenze_cart_unlock_runs', "selected_game_title TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('zenze_cart_unlock_runs', "selected_game_engine_key TEXT NOT NULL DEFAULT 'mystery_mission'");
+  safeAddColumn('zenze_cart_unlock_runs', "selected_game_engine_ref TEXT NOT NULL DEFAULT ''");
+
+  // 29. Consolidated Single Game Table: ZENZE MYSTERY MISSION (Exactly 5 Playable Levels)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS zenze_mystery_mission_levels (
+      level_number INTEGER PRIMARY KEY CHECK (level_number >= 1 AND level_number <= 5),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      difficulty_label TEXT NOT NULL,
+      difficulty_tier TEXT NOT NULL,
+      source_game_id INTEGER NOT NULL DEFAULT 1,
+      source_engine_level INTEGER NOT NULL DEFAULT 1,
+      story_intro TEXT NOT NULL DEFAULT '',
+      story_outro TEXT NOT NULL DEFAULT '',
+      inspired_by_json TEXT NOT NULL DEFAULT '[]',
+      custom_hints_json TEXT NOT NULL DEFAULT '[]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  const insertMissionLevel = db.prepare(`
+    INSERT OR IGNORE INTO zenze_mystery_mission_levels (
+      level_number, title, description, difficulty_label, difficulty_tier,
+      source_game_id, source_engine_level, story_intro, story_outro, inspired_by_json, custom_hints_json, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1)
+  `);
+  for (const lvl of MYSTERY_MISSION_LEVELS) {
+    insertMissionLevel.run(
+      lvl.levelNumber,
+      lvl.defaultTitle,
+      lvl.defaultDescription,
+      lvl.difficultyLabel,
+      lvl.difficultyTier,
+      lvl.sourceGameId,
+      lvl.sourceEngineLevel,
+      lvl.storyIntro,
+      lvl.storyOutro,
+      JSON.stringify(lvl.inspiredByLocations)
+    );
+  }
 
   const upsertMysteryGame = db.prepare(`
     INSERT INTO mystery_games (id, slug, title, category, mechanic, variant_key, tagline, rules_summary, is_active)
@@ -4576,6 +4655,177 @@ function seedInitialData(): void {
     db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json) VALUES ('zenze_mystery_games_v1_migrated', ?)`).run(
       JSON.stringify({ migratedAt: new Date().toISOString(), mysteryGamesCount: MYSTERY_GAMES_CATALOG.length })
     );
+  }
+
+  // One-time safe consolidation: 50 Mystery Games -> ONE active ZENZE MYSTERY MISSION (5 levels)
+  const missionConsolidated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_mystery_mission_v1_migrated'`)
+    .get();
+  if (!missionConsolidated) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // 1. Back up all 50 original mystery_games records safely
+      db.exec(`CREATE TABLE IF NOT EXISTS mystery_games_backup_50 AS SELECT * FROM mystery_games`);
+
+      // 2. Deactivate the 50 separate entries from the active pool (keep rows intact for historical FK integrity)
+      db.prepare(`UPDATE mystery_games SET is_active = 0, updated_at = datetime('now')`).run();
+
+      // 3. Create or migrate the single active game record in zenze_game_library
+      const existingMission = db
+        .prepare(`SELECT id FROM zenze_game_library WHERE slug = ?`)
+        .get(MYSTERY_MISSION_SLUG) as { id: number } | undefined;
+      const existingVault = db
+        .prepare(`SELECT id FROM zenze_game_library WHERE slug = 'zenze-mystery-vault'`)
+        .get() as { id: number } | undefined;
+
+      let missionGameId: number;
+      if (existingMission) {
+        missionGameId = Number(existingMission.id);
+        db.prepare(
+          `UPDATE zenze_game_library
+           SET title = ?, category = ?, engine_key = 'mystery_mission', status = 'published',
+               is_system = 1, is_archived = 0, sort_order = 1, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(MYSTERY_MISSION_TITLE, MYSTERY_MISSION_DEFAULT_CATEGORY, missionGameId);
+      } else if (existingVault) {
+        // Migrate zenze-mystery-vault in-place so existing run history keeps its exact foreign reference
+        missionGameId = Number(existingVault.id);
+        db.prepare(
+          `UPDATE zenze_game_library
+           SET slug = ?, title = ?, cover_image_url = ?, description = ?,
+               category = ?, engine_key = 'mystery_mission', engine_ref = '',
+               status = 'published', is_system = 1, is_archived = 0, sort_order = 1,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          MYSTERY_MISSION_SLUG,
+          MYSTERY_MISSION_TITLE,
+          MYSTERY_MISSION_DEFAULT_COVER,
+          MYSTERY_MISSION_DEFAULT_DESCRIPTION,
+          MYSTERY_MISSION_DEFAULT_CATEGORY,
+          missionGameId
+        );
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO zenze_game_library (
+              slug, title, cover_image_url, description, category, engine_key, engine_ref,
+              status, is_system, is_archived, sort_order
+            ) VALUES (?, ?, ?, ?, ?, 'mystery_mission', '', 'published', 1, 0, 1)`
+          )
+          .run(
+            MYSTERY_MISSION_SLUG,
+            MYSTERY_MISSION_TITLE,
+            MYSTERY_MISSION_DEFAULT_COVER,
+            MYSTERY_MISSION_DEFAULT_DESCRIPTION,
+            MYSTERY_MISSION_DEFAULT_CATEGORY
+          );
+        missionGameId = Number(info.lastInsertRowid);
+      }
+
+      // 4. Archive all other library entries so Admin Game Management displays ONLY ZENZE MYSTERY MISSION
+      db.prepare(
+        `UPDATE zenze_game_library
+         SET is_archived = 1, status = 'draft', updated_at = datetime('now')
+         WHERE id != ?`
+      ).run(missionGameId);
+
+      // 5. Preserve existing eligible product assignments by pointing them to ZENZE MYSTERY MISSION
+      db.prepare(
+        `UPDATE products
+         SET assigned_game_id = ?, updated_at = datetime('now')
+         WHERE (tasks_enabled = 1 AND assigned_game_id IS NULL)
+            OR (assigned_game_id IS NOT NULL AND assigned_game_id != ?)`
+      ).run(missionGameId, missionGameId);
+
+      const backupCountRow = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM mystery_games_backup_50`)
+        .get() as { cnt: number };
+
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
+         VALUES ('zenze_mystery_mission_v1_migrated', ?, datetime('now'))`
+      ).run(
+        JSON.stringify({
+          migratedAt: new Date().toISOString(),
+          missionGameId,
+          backedUpLegacyGames: Number(backupCountRow?.cnt || 0),
+          levelsCount: 5,
+        })
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  // One-time safe integration: restore GRAND MERIDIAN: SOLO SURVIVOR inside Admin -> Game Management
+  const gmIntegrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'grand_meridian_integrated_v1'`)
+    .get();
+  if (!gmIntegrated) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingGm = db
+        .prepare(
+          `SELECT id FROM zenze_game_library
+           WHERE slug = 'grand-meridian-solo-survivor' OR engine_key = 'grand_meridian'
+           ORDER BY id ASC LIMIT 1`
+        )
+        .get() as { id: number } | undefined;
+
+      let gmGameId: number;
+      if (existingGm) {
+        gmGameId = Number(existingGm.id);
+        db.prepare(
+          `UPDATE zenze_game_library
+           SET is_archived = 0,
+               status = 'published',
+               sort_order = 2,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(gmGameId);
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO zenze_game_library (
+              slug, title, cover_image_url, description, category, engine_key, engine_ref,
+              status, is_system, is_archived, sort_order
+            ) VALUES (?, ?, ?, ?, ?, 'grand_meridian', '', 'published', 1, 0, 2)`
+          )
+          .run(
+            'grand-meridian-solo-survivor',
+            'GRAND MERIDIAN: SOLO SURVIVOR',
+            '/challenge-art/world-compass.svg',
+            'Full 3D third-person hotel emergency survival mission with cinematic intro, cover-using hostiles, 500 HP, tactical ammo drops, and continuous 7-minute timer.',
+            '3D Action Survival'
+          );
+        gmGameId = Number(info.lastInsertRowid);
+      }
+
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
+         VALUES ('grand_meridian_integrated_v1', ?, datetime('now'))`
+      ).run(
+        JSON.stringify({
+          migratedAt: new Date().toISOString(),
+          grandMeridianGameId: gmGameId,
+        })
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
   }
 
   if (!mystery3dMigrated) {

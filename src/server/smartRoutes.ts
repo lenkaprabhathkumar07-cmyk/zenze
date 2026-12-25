@@ -59,6 +59,29 @@ import {
   updateAdminMysteryLevelOverride,
 } from './mysteryService.ts';
 import {
+  createGameLibraryEntry,
+  deleteGameLibraryEntry,
+  getGameAdminDetail,
+  getGameLibraryUsage,
+  listGameLibrary,
+  saveGameProductAssignments,
+  updateGameLibraryEntry,
+  validateAssignedGameId,
+} from './gameLibraryService.ts';
+import {
+  addAdminPlaytestJournalNote,
+  createAdminPlaytestSession,
+  deleteAdminPlaytestJournalNote,
+  getMysteryMissionAdminOverview,
+  performAdminPlaytestAction,
+  revealAdminPlaytestHint,
+  saveMysteryMissionProductAssignments,
+  startAdminPlaytestSlot,
+  submitAdminPlaytestAnswer,
+  updateMysteryMissionGame,
+  updateMysteryMissionLevel,
+} from './mysteryMissionService.ts';
+import {
   abandonCartUnlockRun,
   assertCartUnlockMysteryRunActive,
   completeCartUnlockRun,
@@ -68,6 +91,7 @@ import {
   getCartUnlockStatus,
   pauseCartUnlockRun,
   resumeCartUnlockRun,
+  reviveCartUnlockRun,
   saveCartUnlockSettings,
   startCartUnlockRun,
 } from './cartUnlockService.ts';
@@ -934,7 +958,200 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     }
   });
 
-  // ==================== ADMIN ZENZE MYSTERY GAMES MANAGEMENT ====================
+  // ==================== ADMIN ZENZE MYSTERY MISSION (SINGLE 5-LEVEL GAME) ====================
+
+  app.get('/api/admin/mystery-mission', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const overview = getMysteryMissionAdminOverview();
+    if (!overview) {
+      res.status(404).json({ error: 'ZENZE MYSTERY MISSION is not initialized.' });
+      return;
+    }
+    res.json(overview);
+  });
+
+  app.put('/api/admin/mystery-mission', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as {
+      title?: unknown;
+      coverImageUrl?: unknown;
+      description?: unknown;
+      status?: unknown;
+    };
+    const result = updateMysteryMissionGame(body);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      actorEmail: req.user?.email,
+      action: 'update_mystery_mission_game',
+      entityType: 'zenze_game_library',
+      entityId: result.overview?.game.id ?? 0,
+      summary: `Updated ZENZE MYSTERY MISSION (${result.overview?.game.title}, status: ${result.overview?.game.status})`,
+    });
+    res.json(result.overview);
+  });
+
+  app.put('/api/admin/mystery-mission/levels/:levelNumber', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const levelNumber = Number(req.params.levelNumber);
+    const body = (req.body || {}) as {
+      title?: unknown;
+      description?: unknown;
+      storyIntro?: unknown;
+      storyOutro?: unknown;
+      hints?: unknown;
+      isActive?: unknown;
+    };
+    const result = updateMysteryMissionLevel(levelNumber, body);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      actorEmail: req.user?.email,
+      action: 'update_mystery_mission_level',
+      entityType: 'zenze_mystery_mission_levels',
+      entityId: levelNumber,
+      summary: `Updated Level ${levelNumber} (${result.level?.difficultyLabel}): ${result.level?.title}`,
+    });
+    res.json({ level: result.level });
+  });
+
+  app.put('/api/admin/mystery-mission/assignments', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as { productIds?: unknown };
+    const result = saveMysteryMissionProductAssignments(body.productIds);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      actorEmail: req.user?.email,
+      action: 'update_mystery_mission_assignments',
+      entityType: 'zenze_game_library',
+      entityId: result.overview?.game.id ?? 0,
+      summary: `Saved ${result.assignedProductIds?.length ?? 0} assigned product(s) for ZENZE MYSTERY MISSION`,
+    });
+    res.json(result);
+  });
+
+  // Generic per-game Admin detail & scoped product assignments (used by GRAND MERIDIAN: SOLO SURVIVOR)
+  app.get('/api/admin/game-library/:id/detail', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.id);
+    const detail = getGameAdminDetail(gameId);
+    if (!detail) {
+      res.status(404).json({ error: 'Game not found.' });
+      return;
+    }
+    res.json(detail);
+  });
+
+  app.put('/api/admin/game-library/:id/assignments', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.id);
+    const body = (req.body || {}) as { productIds?: unknown };
+    const result = saveGameProductAssignments(gameId, body.productIds);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    logBusinessAudit({
+      actorEmail: req.user?.email,
+      action: 'update_game_product_assignments',
+      entityType: 'zenze_game_library',
+      entityId: gameId,
+      summary: `Saved ${result.assignedProductIds?.length ?? 0} assigned product(s) for ${result.detail?.game.title || `Game #${gameId}`}`,
+    });
+    res.json(result);
+  });
+
+  // Admin isolated in-memory 3D playtest endpoints (ZERO customer attempts consumed, ZERO rewards created)
+  app.post('/api/admin/mystery-mission/playtest/session', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const created = createAdminPlaytestSession(Number(req.user!.id));
+    res.json(created);
+  });
+
+  app.post('/api/admin/mystery-mission/playtest/:slotIndex/start', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const slotIndex = Number(req.params.slotIndex);
+    const sessionKey = String((req.body || {}).sessionKey || '');
+    const result = startAdminPlaytestSlot(sessionKey, Number(req.user!.id), slotIndex);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.json({ started: true, session: result.session });
+  });
+
+  app.post('/api/admin/mystery-mission/playtest/:slotIndex/action', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const slotIndex = Number(req.params.slotIndex);
+    const body = (req.body || {}) as { sessionKey?: string; action?: string; payload?: Record<string, unknown> };
+    const result = performAdminPlaytestAction(
+      String(body.sessionKey || ''),
+      Number(req.user!.id),
+      slotIndex,
+      String(body.action || ''),
+      body.payload && typeof body.payload === 'object' ? body.payload : {}
+    );
+    if (!result.ok && result.statusCode) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/mystery-mission/playtest/:slotIndex/hint', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const slotIndex = Number(req.params.slotIndex);
+    const sessionKey = String((req.body || {}).sessionKey || '');
+    const result = revealAdminPlaytestHint(sessionKey, Number(req.user!.id), slotIndex);
+    if (!result.ok && result.statusCode) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/mystery-mission/playtest/:slotIndex/submit', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const slotIndex = Number(req.params.slotIndex);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = submitAdminPlaytestAnswer(
+      String(body.sessionKey || ''),
+      Number(req.user!.id),
+      slotIndex,
+      body
+    );
+    if (!result.ok && result.statusCode) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/mystery-mission/playtest/:slotIndex/journal', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const slotIndex = Number(req.params.slotIndex);
+    const body = (req.body || {}) as { sessionKey?: string; title?: string; content?: string };
+    const result = addAdminPlaytestJournalNote(
+      String(body.sessionKey || ''),
+      Number(req.user!.id),
+      slotIndex,
+      String(body.title || ''),
+      String(body.content || '')
+    );
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.delete('/api/admin/mystery-mission/playtest/:slotIndex/journal/:noteId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const noteId = Number(req.params.noteId);
+    const sessionKey = String(req.query.sessionKey || (req.body || {}).sessionKey || '');
+    const result = deleteAdminPlaytestJournalNote(sessionKey, Number(req.user!.id), noteId);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  // ==================== ADMIN ZENZE MYSTERY GAMES MANAGEMENT (LEGACY READ/AUDIT) ====================
 
   app.get('/api/admin/mystery-games', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
     res.json({ games: listAdminMysteryGames() });
@@ -1210,10 +1427,21 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
   app.post('/api/cart-unlock/start', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as { productIds?: unknown; cartSnapshot?: unknown };
+    const body = (req.body || {}) as {
+      cartId?: unknown;
+      gameId?: unknown;
+      productIds?: unknown;
+      cartSnapshot?: unknown;
+    };
+    const parsedGameId =
+      body.gameId !== undefined && body.gameId !== null && body.gameId !== ''
+        ? Number(body.gameId)
+        : null;
     const result = startCartUnlockRun({
       userId: req.user?.id ?? null,
       sessionKey,
+      cartId: typeof body.cartId === 'string' ? body.cartId.trim().slice(0, 120) : null,
+      gameId: parsedGameId && Number.isInteger(parsedGameId) && parsedGameId > 0 ? parsedGameId : null,
       productIds: body.productIds ?? [],
       cartSnapshot: body.cartSnapshot,
     });
@@ -1230,6 +1458,111 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       session: result.session,
       status: result.status,
     });
+  });
+
+  // Admin Games Management (Game Library CRUD)
+  app.get('/api/admin/game-library', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const publishedOnly = req.query.published === '1' || req.query.published === 'true';
+    res.json({ games: listGameLibrary({ publishedOnly }) });
+  });
+
+  app.post('/api/admin/game-library', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = createGameLibraryEntry(body);
+    if (!result.ok || !result.game) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to create game.' });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'game_library',
+      entityId: String(result.game.id),
+      action: 'create',
+      summary: `Added game "${result.game.title}" (${result.game.status}, engine: ${result.game.engineKey})`,
+      after: result.game,
+      actorEmail: req.user!.email,
+    });
+    res.status(201).json({ game: result.game });
+  });
+
+  app.put('/api/admin/game-library/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.id);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = updateGameLibraryEntry(gameId, body);
+    if (!result.ok || !result.game) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to update game.' });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'game_library',
+      entityId: String(result.game.id),
+      action: 'update',
+      summary: `Updated game "${result.game.title}" (${result.game.status}, engine: ${result.game.engineKey})`,
+      after: result.game,
+      actorEmail: req.user!.email,
+    });
+    res.json({ game: result.game });
+  });
+
+  app.get('/api/admin/game-library/:id/usage', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.id);
+    const usage = getGameLibraryUsage(gameId);
+    if (!usage) {
+      res.status(404).json({ error: 'Game not found.' });
+      return;
+    }
+    res.json({ usage });
+  });
+
+  app.delete('/api/admin/game-library/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.id);
+    const confirmed =
+      req.query.confirm === 'true' ||
+      req.query.confirm === '1' ||
+      Boolean((req.body as { confirm?: unknown } | undefined)?.confirm);
+    const result = deleteGameLibraryEntry(gameId, confirmed);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to delete game.',
+        usage: result.usage,
+      });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'game_library',
+      entityId: String(gameId),
+      action: 'delete',
+      summary: `Deleted game "${result.usage?.title || gameId}"`,
+      actorEmail: req.user!.email,
+    });
+    res.json({ deleted: true, gameId });
+  });
+
+  app.put('/api/admin/products/:id/assigned-game', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const productId = Number(req.params.id);
+    const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown> | undefined;
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const body = (req.body || {}) as { assignedGameId?: unknown };
+    const validated = validateAssignedGameId(body.assignedGameId);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+    db.prepare(`UPDATE products SET assigned_game_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      validated.gameId,
+      productId
+    );
+    logBusinessAudit({
+      entityType: 'product_game_assignment',
+      entityId: String(productId),
+      action: 'update',
+      summary: `Assigned game ID ${validated.gameId ?? 'none'} to product "${String(prod.name || productId)}"`,
+      actorEmail: req.user!.email,
+    });
+    const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
+    res.json({ product: hydrateProduct(updated, true) });
   });
 
   // Admin Cart Unlock Monitoring & Settings
@@ -1372,6 +1705,26 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ run: result.run, session: result.session, status: result.status });
   });
 
+  app.post('/api/cart-unlock/revive', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string };
+    const result = reviveCartUnlockRun({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to revive game session.',
+        expired: Boolean(result.expired),
+        run: result.run,
+        status: result.status,
+      });
+      return;
+    }
+    res.json({ run: result.run, status: result.status });
+  });
+
   app.post('/api/cart-unlock/abandon', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const sessionKey = readCartUnlockSessionKey(req);
     const body = (req.body || {}) as { runToken?: string };
@@ -1389,11 +1742,19 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
   app.post('/api/cart-unlock/complete', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as { runToken?: string };
+    const body = (req.body || {}) as {
+      runToken?: string;
+      grandMeridianResult?: {
+        enemiesDefeated?: number;
+        heroHp?: number;
+        ammoCollected?: number;
+      } | null;
+    };
     const result = completeCartUnlockRun({
       runToken: String(body.runToken || ''),
       userId: req.user?.id ?? null,
       sessionKey,
+      grandMeridianResult: body.grandMeridianResult ?? null,
     });
     if (!result.ok) {
       res.status(result.statusCode || 400).json({ error: result.error || 'Unable to complete game session.' });

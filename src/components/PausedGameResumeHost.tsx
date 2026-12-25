@@ -28,6 +28,8 @@ import type {
   Mystery3DSceneConfig,
 } from '../shared/types';
 import { getOrCreateCartUnlockSessionKey } from './CartZenzeUnlockSection';
+import { GrandMeridianGame } from './grandMeridian/GrandMeridianGame';
+import type { GrandMeridianSnapshot } from './grandMeridian/types';
 import { Mystery3DViewport } from './mystery3d/Mystery3DViewport';
 import { prewarmLevelPbrBitmaps } from './mystery3d/textures';
 
@@ -66,18 +68,21 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
   const [activeRun, setActiveRun] = useState<CartUnlockRunSummary | null>(null);
   const [mysterySession, setMysterySession] = useState<CustomerMysterySession | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
+  const [gmViewportOpen, setGmViewportOpen] = useState(false);
   const [serverNowOffsetMs, setServerNowOffsetMs] = useState(0);
   const [exitConfirmSignal, setExitConfirmSignal] = useState(0);
   const [resultRun, setResultRun] = useState<CartUnlockRunSummary | null>(null);
 
   const activeSlotIndexRef = useRef<number | null>(null);
   activeSlotIndexRef.current = activeSlotIndex;
+  const gmViewportOpenRef = useRef(false);
+  gmViewportOpenRef.current = gmViewportOpen;
   const completingRef = useRef(false);
   const externalViewportRef = useRef(false);
   externalViewportRef.current = externalViewportOpen;
 
   const checkPausedStatus = useCallback(async () => {
-    if (activeSlotIndexRef.current !== null || externalViewportRef.current) return;
+    if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current || externalViewportRef.current) return;
     try {
       const qs = new URLSearchParams();
       qs.set('sessionKey', sessionKey);
@@ -203,12 +208,16 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
 
   const closeActiveViewport = useCallback(() => {
     setActiveSlotIndex(null);
+    setGmViewportOpen(false);
     setExitConfirmSignal(0);
     popOverlayState();
   }, [popOverlayState]);
 
   const finalizeRun = useCallback(
-    async (runToFinalize: CartUnlockRunSummary) => {
+    async (
+      runToFinalize: CartUnlockRunSummary,
+      grandMeridianResult?: { enemiesDefeated: number; heroHp: number; ammoCollected: number }
+    ) => {
       if (completingRef.current) return;
       completingRef.current = true;
       try {
@@ -222,9 +231,10 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
           body: {
             runToken: runToFinalize.runToken,
             sessionKey,
+            grandMeridianResult: grandMeridianResult || undefined,
           },
         });
-        if (activeSlotIndexRef.current !== null) {
+        if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current) {
           closeActiveViewport();
         }
         setActiveRun(null);
@@ -248,6 +258,68 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
       }
     },
     [customerToken, sessionKey, closeActiveViewport, showToast]
+  );
+
+  const handleReviveGrandMeridian = useCallback(
+    async (): Promise<{
+      ok: boolean;
+      expired?: boolean;
+      error?: string;
+      expiresAt?: string;
+      reviveCount?: number;
+    }> => {
+      if (!activeRun) {
+        return { ok: false, error: 'No active game session.' };
+      }
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Zenze-Task-Session': sessionKey,
+      };
+      if (customerToken) {
+        headers.Authorization = `Bearer ${customerToken}`;
+      }
+      const resp = await fetch('/api/cart-unlock/revive', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          runToken: activeRun.runToken,
+          sessionKey,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        expired?: boolean;
+        run?: CartUnlockRunSummary;
+        status?: CartUnlockStatusResponse;
+      };
+      if (data.status?.serverNow) {
+        const serverMs = Date.parse(data.status.serverNow);
+        if (Number.isFinite(serverMs)) {
+          setServerNowOffsetMs(serverMs - Date.now());
+        }
+      }
+      if (!resp.ok) {
+        if (data.expired && data.run) {
+          setActiveRun(null);
+          setPausedRun(null);
+          setResultRun(data.run);
+        }
+        return {
+          ok: false,
+          expired: Boolean(data.expired),
+          error: data.error || 'Unable to revive right now.',
+        };
+      }
+      if (data.run) {
+        setActiveRun(data.run);
+      }
+      return {
+        ok: true,
+        expiresAt: data.run?.expiresAt,
+        reviveCount: data.run?.reviveCount,
+      };
+    },
+    [activeRun, customerToken, sessionKey]
   );
 
   useEffect(() => {
@@ -297,6 +369,20 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
       setManualModalOpen(false);
       setConfirmAbandonOpen(false);
       setActiveRun(res.run);
+
+      if (res.run.selectedGameEngineKey === 'grand_meridian') {
+        setMysterySession(null);
+        setActiveSlotIndex(null);
+        pushOverlayState('mystery-3d');
+        setGmViewportOpen(true);
+        window.dispatchEvent(
+          new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+            detail: { source: 'global-resume-host', viewportOpen: true, pausedRun: null },
+          })
+        );
+        return;
+      }
+
       setMysterySession(res.session);
 
       const ordered = getOrderedSlots(res.session.slots);
@@ -364,6 +450,7 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
     Boolean(pausedRun) &&
     !manualModalOpen &&
     activeSlotIndex === null &&
+    !gmViewportOpen &&
     !externalViewportOpen &&
     !resultRun;
 
@@ -371,6 +458,7 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
     Boolean(pausedRun) &&
     manualModalOpen &&
     activeSlotIndex === null &&
+    !gmViewportOpen &&
     !externalViewportOpen &&
     !resultRun;
 
@@ -614,7 +702,45 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
         </div>
       )}
 
-      {activeRun && mysterySession && activeSlot && (() => {
+      {gmViewportOpen && activeRun && activeRun.selectedGameEngineKey === 'grand_meridian' && (
+        <GrandMeridianGame
+          embeddedMode
+          initialExternalSnapshot={
+            (activeRun.savedState?.grandMeridianState as unknown as GrandMeridianSnapshot | null) || null
+          }
+          serverExpiresAt={activeRun.expiresAt}
+          serverNowOffsetMs={serverNowOffsetMs}
+          onPauseSession={(snap) =>
+            void sendPauseRequest({
+              currentLevel: 1,
+              currentSlotIndex: 1,
+              completedLevels: [],
+              savedState: { grandMeridianState: snap as unknown as Record<string, unknown> },
+            })
+          }
+          onCompleteSession={(res) =>
+            void finalizeRun(activeRun, {
+              enemiesDefeated: res.enemiesDefeated,
+              heroHp: res.heroHp,
+              ammoCollected: res.ammoCollected,
+            })
+          }
+          initialReviveCount={activeRun.reviveCount || 0}
+          onReviveSession={handleReviveGrandMeridian}
+          onTimerExpire={() => void finalizeRun(activeRun)}
+          onExit={() => {
+            closeActiveViewport();
+            window.dispatchEvent(
+              new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                detail: { source: 'global-resume-host', viewportOpen: false },
+              })
+            );
+            void checkPausedStatus();
+          }}
+        />
+      )}
+
+      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && (() => {
         const isCurrentCompleted = activeSlot.status === 'Completed';
         const nextSequentialSlot =
           isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length

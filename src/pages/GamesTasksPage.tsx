@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Compass, Layers, Lightbulb, Search, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Compass, Layers, Lightbulb, Search, ShoppingBag, Sparkles } from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -143,6 +143,35 @@ export function GamesTasksPage() {
       </section>
 
       <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-12">
+        {/* Games are launched exclusively inside Cart -> ZENZE UNLOCK */}
+        <section
+          aria-label="How to Play Assigned ZENZE UNLOCK Games"
+          className="relative overflow-hidden border border-[#C6A769]/60 bg-[#0D111A] text-[#FAF9F7] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+        >
+          <div className="space-y-2.5 max-w-2xl">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.22em] text-[#D8BA73]">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Integrated Inside Your Shopping Cart</span>
+            </div>
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[0.04em] text-white">
+              Play Assigned 3D Games Through ZENZE UNLOCK
+            </h2>
+            <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed">
+              Every eligible dress is linked to a playable 3D game — including ZENZE MYSTERY MISSION and GRAND MERIDIAN: SOLO SURVIVOR. Add an eligible dress to your cart and launch its assigned game right from the ZENZE UNLOCK section to earn verified discounts.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/cart')}
+              className="inline-flex items-center justify-center gap-2 bg-[#D8BA73] hover:bg-[#E5CA88] text-[#111318] px-6 py-3.5 text-xs font-extrabold uppercase tracking-[0.18em] transition-colors cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>Go to View My Cart</span>
+            </button>
+          </div>
+        </section>
+
         {/* Active Customer Mystery Sessions */}
         {activeSessions.length > 0 && (
           <section className="space-y-4">

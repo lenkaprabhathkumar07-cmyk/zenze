@@ -371,6 +371,38 @@ export function hydrateProduct(
     generatedViews,
     tasksEnabled,
     taskCompletionPrice,
+    ...(() => {
+      const assignedId =
+        productRow.assigned_game_id !== null && productRow.assigned_game_id !== undefined
+          ? Number(productRow.assigned_game_id)
+          : null;
+      if (!assignedId || !Number.isInteger(assignedId) || assignedId <= 0) {
+        return {
+          assignedGameId: null,
+          assignedGameTitle: null,
+          assignedGameEngineKey: null,
+          assignedGameStatus: null,
+        };
+      }
+      const gRow = db
+        .prepare(`SELECT id, title, engine_key, status FROM zenze_game_library WHERE id = ?`)
+        .get(assignedId) as
+        | { id: number; title: string; engine_key: string; status: string }
+        | undefined;
+      return gRow
+        ? {
+            assignedGameId: Number(gRow.id),
+            assignedGameTitle: String(gRow.title || ''),
+            assignedGameEngineKey: String(gRow.engine_key || ''),
+            assignedGameStatus: String(gRow.status || 'draft'),
+          }
+        : {
+            assignedGameId: null,
+            assignedGameTitle: null,
+            assignedGameEngineKey: null,
+            assignedGameStatus: null,
+          };
+    })(),
     unlockDiscounts: {
       under2m: Math.max(0, Number(productRow.unlock_discount_under_2m || 0)),
       between2And5m: Math.max(0, Number(productRow.unlock_discount_2_to_5m || 0)),

@@ -1,11 +1,13 @@
-export const CART_UNLOCK_DAILY_LIMIT = 5;
+import type { CartAssignedGameOption, GameEngineKey } from './gameLibrary';
+
+export const CART_UNLOCK_DAILY_LIMIT = 7;
 export const CART_UNLOCK_DURATION_SECONDS = 420; // 7 minutes continuous timer
 export const CART_UNLOCK_LEVEL_COUNT = 5;
 export const CART_UNLOCK_OFFER_TTL_HOURS = 24;
 export const CART_UNLOCK_MYSTERY_KEY_PREFIX = 'zk_cu_';
 
 export const CART_UNLOCK_EXHAUSTED_MESSAGE =
-  'You have used all 5 ZENZE UNLOCK attempts for today. Come back tomorrow to unlock more offers!';
+  'You have used all 7 ZENZE UNLOCK attempts for today. Come back tomorrow!';
 
 export const CART_UNLOCK_RULES: readonly string[] = [
   'Complete all 5 levels.',
@@ -15,10 +17,22 @@ export const CART_UNLOCK_RULES: readonly string[] = [
   'If the timer expires or the game is not completed, the product’s after-7-minute reward (default ₹0) applies.',
   'Only eligible unrewarded product units in the cart snapshot can receive rewards.',
   'One attempt is counted when you press START GAME and the backend creates the game session.',
-  'Maximum 5 attempts per account per day (resets daily at 12:00 AM IST). Completed, failed, timed-out, and abandoned sessions count as used attempts.',
-  'Refreshing or temporarily disconnecting preserves progress and cannot reset the timer or create another attempt.',
+  'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Opening instructions or pressing CANCEL does not consume an attempt.',
+  'Pausing, resuming, refreshing, or temporarily disconnecting preserves progress and never resets the timer or creates another attempt.',
   'Previously earned valid product offers remain saved (24h default validity). New eligible products can be unlocked in another available attempt.',
   'Customers cannot restart a session for a better reward. Expired or already-rewarded product units cannot receive duplicate offers.',
+] as const;
+
+export const GRAND_MERIDIAN_UNLOCK_RULES: readonly string[] = [
+  'Eliminate all 10 enemies inside Grand Meridian Hotel within the strict 7-minute (420-second) timer.',
+  'Hero starts with 500 HP and 10 bullets. Each enemy hit deals 20 HP damage; each enemy takes 3 hits to defeat and drops +10 bullets.',
+  'If you die and revive during the session, your enemy elimination counter resets to 0/10 — you must eliminate 10 enemies again.',
+  'The 7-minute timer NEVER resets after death or revival. If the timer hits 0:00, the session ends.',
+  'Reviving inside an existing session does NOT consume another daily attempt.',
+  'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST).',
+  'Opening instructions or pressing CANCEL does NOT consume an attempt. One attempt is counted only when START GAME creates a new session.',
+  'Pausing, resuming, refreshing, or reopening preserves the active session and never creates duplicate attempts.',
+  'Faster completion unlocks higher Admin-configured product-specific discounts for eligible cart items.',
 ] as const;
 
 export const CART_UNLOCK_UPDATED_EVENT = 'zenze:cart-unlock-updated';
@@ -51,6 +65,7 @@ export interface CartUnlockSavedGameState {
   };
   currentSlotIndex?: number;
   currentLevel?: number;
+  grandMeridianState?: Record<string, unknown> | null;
 }
 
 export interface ProductUnlockDiscountConfig {
@@ -107,6 +122,11 @@ export interface CartUnlockRunSummary {
   runToken: string;
   dayKey: string;
   status: CartUnlockRunStatus;
+  cartId?: string;
+  selectedGameId?: number | null;
+  selectedGameTitle?: string;
+  selectedGameEngineKey?: GameEngineKey;
+  selectedGameEngineRef?: string;
   primaryProductId: number;
   primaryProductSlug: string;
   eligibleProductIds: number[];
@@ -121,6 +141,10 @@ export interface CartUnlockRunSummary {
   completedLevels: number[];
   pausedRemainingSec: number | null;
   pausedAt: string | null;
+  deathCount?: number;
+  reviveCount?: number;
+  lastRevivedAt?: string | null;
+  enemiesDefeated?: number;
   savedState: CartUnlockSavedGameState | null;
   completedAt: string | null;
   completionDurationSec: number | null;
@@ -141,6 +165,7 @@ export interface CartUnlockStatusResponse {
   unrewardedEligibleProductIds: number[];
   alreadyRewardedProductIds: number[];
   unrewardedEligibleUnits: number;
+  availableGames?: CartAssignedGameOption[];
   activeRun: CartUnlockRunSummary | null;
   pausedRun: CartUnlockRunSummary | null;
   activeRewards: CartUnlockRewardItem[];

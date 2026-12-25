@@ -16,6 +16,16 @@ import {
   selectFiveShuffledMysteryLevels,
   type ShuffledLevelAssignmentSlot,
 } from './mysteryGameEngine.ts';
+import {
+  buildEnrichedMissionLevel,
+  getMysteryMissionGameRow,
+  getMysteryMissionLevels,
+} from './mysteryMissionService.ts';
+import {
+  MYSTERY_MISSION_DEFAULT_CATEGORY,
+  MYSTERY_MISSION_SLUG,
+  MYSTERY_MISSION_TITLE,
+} from '../shared/mysteryMission.ts';
 import type {
   AdminMysteryAssignmentRecord,
   AdminMysteryGameRecord,
@@ -744,26 +754,17 @@ function getOrCreateMysteryAssignment(params: {
   }
 
   let slots: ShuffledLevelAssignmentSlot[] = [];
+  let isNewMissionAssignment = false;
   if (!assignmentRow) {
-    const { activeGameIds, disabledLevelsByGame } = getActiveMysteryPool();
-    // Avoid repeating games assigned on other dresses for the same visitor/customer recently
-    const recentRows = db
-      .prepare(
-        `SELECT game_id FROM customer_mystery_level_states
-         WHERE (session_key = ? OR (? IS NOT NULL AND user_id = ?))
-           AND NOT (target_type = ? AND target_id = ?)
-         ORDER BY id DESC LIMIT 15`
-      )
-      .all(cleanKey, params.userId ?? null, params.userId ?? null, params.targetType, params.targetId) as Array<{
-      game_id: number;
-    }>;
-    const recentGameIds = recentRows.map((r) => Number(r.game_id));
-
-    slots = selectFiveShuffledMysteryLevels({
-      activeGameIds,
-      recentGameIds,
-      levelOverridesByGame: disabledLevelsByGame,
-    });
+    // New assignments always use the unified 5-level ZENZE MYSTERY MISSION (EASY -> EXTREME).
+    const missionLevels = getMysteryMissionLevels();
+    slots = missionLevels.map((lvl) => ({
+      slotIndex: lvl.levelNumber,
+      gameId: lvl.sourceGameId,
+      levelNumber: lvl.sourceEngineLevel,
+      difficultyTier: lvl.difficultyTier,
+    }));
+    isNewMissionAssignment = true;
 
     db.prepare(
       `INSERT INTO customer_mystery_assignments (session_key, target_type, target_id, user_id, slots_json, unlocked_special_price)
@@ -785,8 +786,14 @@ function getOrCreateMysteryAssignment(params: {
       slots = [];
     }
     if (slots.length !== 5) {
-      const { activeGameIds, disabledLevelsByGame } = getActiveMysteryPool();
-      slots = selectFiveShuffledMysteryLevels({ activeGameIds, levelOverridesByGame: disabledLevelsByGame });
+      const missionLevels = getMysteryMissionLevels();
+      slots = missionLevels.map((lvl) => ({
+        slotIndex: lvl.levelNumber,
+        gameId: lvl.sourceGameId,
+        levelNumber: lvl.sourceEngineLevel,
+        difficultyTier: lvl.difficultyTier,
+      }));
+      isNewMissionAssignment = true;
       db.prepare(`UPDATE customer_mystery_assignments SET slots_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
         JSON.stringify(slots),
         Number(assignmentRow.id)
@@ -815,8 +822,9 @@ function getOrCreateMysteryAssignment(params: {
 
   for (const slot of slots) {
     if (!stateBySlot.has(slot.slotIndex)) {
-      const overrideHints = getGameOverrideHints(slot.gameId, slot.levelNumber);
-      const generated = generateMysteryLevel(slot.gameId, slot.levelNumber, overrideHints);
+      const generated = isNewMissionAssignment
+        ? buildEnrichedMissionLevel(slot.slotIndex).generated
+        : generateMysteryLevel(slot.gameId, slot.levelNumber, getGameOverrideHints(slot.gameId, slot.levelNumber));
       db.prepare(
         `INSERT OR IGNORE INTO customer_mystery_level_states (
           session_key, target_type, target_id, slot_index, game_id, level_number, user_id,
@@ -904,6 +912,10 @@ export function buildCustomerMysterySessionResponse(params: {
     userId: params.userId ?? null,
   });
 
+  const missionGameRow = getMysteryMissionGameRow();
+  const missionTitle = String(missionGameRow?.title || MYSTERY_MISSION_TITLE);
+  const missionLevels = getMysteryMissionLevels();
+
   const orderedSlots = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
   const slotItems: CustomerMysterySlotItem[] = orderedSlots.map((s, idx) => {
     const row = slotStates.get(s.slotIndex)!;
@@ -911,6 +923,12 @@ export function buildCustomerMysterySessionResponse(params: {
     const isUnlocked = idx === 0 || String(prevRow?.status || '') === 'Completed';
     const gameId = Number(row.game_id);
     const levelNumber = Number(row.level_number);
+    const missionMeta = missionLevels[idx];
+    const isMissionSlot =
+      missionMeta &&
+      gameId === missionMeta.sourceGameId &&
+      levelNumber === missionMeta.sourceEngineLevel;
+
     const publicConfig = hydrateSlotPublicConfig({
       gameId,
       levelNumber,
@@ -923,15 +941,28 @@ export function buildCustomerMysterySessionResponse(params: {
       userId: params.userId ?? null,
     });
 
+    if (isMissionSlot && missionMeta) {
+      publicConfig.gameSlug = MYSTERY_MISSION_SLUG;
+      publicConfig.gameTitle = `${missionTitle} · Level ${missionMeta.levelNumber}: ${missionMeta.difficultyLabel}`;
+      publicConfig.category = MYSTERY_MISSION_DEFAULT_CATEGORY;
+      publicConfig.difficultyTier = missionMeta.difficultyTier;
+      publicConfig.promptTitle = missionMeta.title;
+      publicConfig.promptText = `${missionMeta.storyIntro} ${missionMeta.description}`;
+      publicConfig.rulesSummary = missionMeta.description;
+    }
+
     return {
       slotIndex: Number(row.slot_index),
       gameId,
-      gameSlug: publicConfig.gameSlug,
-      gameTitle: publicConfig.gameTitle,
-      category: publicConfig.category,
+      gameSlug: isMissionSlot ? MYSTERY_MISSION_SLUG : publicConfig.gameSlug,
+      gameTitle:
+        isMissionSlot && missionMeta
+          ? `${missionMeta.title} (${missionMeta.difficultyLabel})`
+          : publicConfig.gameTitle,
+      category: isMissionSlot ? MYSTERY_MISSION_DEFAULT_CATEGORY : publicConfig.category,
       mechanic: publicConfig.mechanic,
-      levelNumber,
-      difficultyTier: publicConfig.difficultyTier,
+      levelNumber: isMissionSlot && missionMeta ? missionMeta.levelNumber : levelNumber,
+      difficultyTier: isMissionSlot && missionMeta ? missionMeta.difficultyTier : publicConfig.difficultyTier,
       status: String(row.status || 'Not Started') as MysteryLevelStatus,
       isUnlocked,
       lockReason: isUnlocked ? null : SEQUENTIAL_LOCK_MESSAGE,
@@ -997,8 +1028,8 @@ export function buildCustomerMysterySessionResponse(params: {
       : null,
     totalRequired: 5,
     completedCount,
-    assignedGameId: slotItems[0]?.gameId,
-    assignedGameTitle: slotItems[0]?.gameTitle,
+    assignedGameId: missionGameRow ? Number(missionGameRow.id) : slotItems[0]?.gameId,
+    assignedGameTitle: missionTitle,
     slots: slotItems,
   };
 }

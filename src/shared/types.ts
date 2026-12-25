@@ -222,6 +222,10 @@ export interface Product {
   generatedViews?: ProductViewMedia[];
   tasksEnabled: boolean;
   taskCompletionPrice?: number | null;
+  assignedGameId?: number | null;
+  assignedGameTitle?: string | null;
+  assignedGameEngineKey?: string | null;
+  assignedGameStatus?: string | null;
   unlockDiscounts?: {
     under2m: number;
     between2And5m: number;

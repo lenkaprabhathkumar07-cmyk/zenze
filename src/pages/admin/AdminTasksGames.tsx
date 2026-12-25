@@ -826,7 +826,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                 Global ZENZE UNLOCK Settings
               </div>
               <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                Changes only affect future unlocked offers and never rewrite historical rewards or completed orders. Daily limit is fixed at 5 attempts per account (resets 12:00 AM IST).
+                Changes only affect future unlocked offers and never rewrite historical rewards or completed orders. Daily limit is fixed at 7 attempts per account (resets 12:00 AM IST).
               </p>
             </div>
             <div className="flex flex-wrap items-end gap-3">

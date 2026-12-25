@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { calculateCustomerPriceBreakdown } from './pricing.ts';
 import { buildCustomerMysterySessionResponse } from './mysteryService.ts';
+import { resolveProductAssignedGameRow } from './gameLibraryService.ts';
+import type { CartAssignedGameOption, GameEngineKey } from '../shared/gameLibrary.ts';
 import {
   CART_UNLOCK_DAILY_LIMIT,
   CART_UNLOCK_DURATION_SECONDS,
@@ -342,6 +344,16 @@ function sanitizeSavedGameState(raw: unknown): CartUnlockSavedGameState | null {
   if (Number.isInteger(Number(src.currentLevel))) {
     out.currentLevel = Math.max(1, Math.min(CART_UNLOCK_LEVEL_COUNT, Number(src.currentLevel)));
   }
+  if (src.grandMeridianState && typeof src.grandMeridianState === 'object' && !Array.isArray(src.grandMeridianState)) {
+    try {
+      const serialized = JSON.stringify(src.grandMeridianState);
+      if (serialized.length <= 24000) {
+        out.grandMeridianState = JSON.parse(serialized) as Record<string, unknown>;
+      }
+    } catch {
+      // ignore invalid snapshot payload
+    }
+  }
 
   return out;
 }
@@ -429,6 +441,14 @@ function hydrateRunRow(row: Record<string, unknown>, nowMs: number = Date.now())
     runToken: String(row.run_token),
     dayKey: String(row.day_key),
     status,
+    cartId: String(row.cart_id || ''),
+    selectedGameId:
+      row.selected_game_id !== null && row.selected_game_id !== undefined
+        ? Number(row.selected_game_id)
+        : null,
+    selectedGameTitle: String(row.selected_game_title || ''),
+    selectedGameEngineKey: (String(row.selected_game_engine_key || 'mystery_shuffled') as GameEngineKey),
+    selectedGameEngineRef: String(row.selected_game_engine_ref || ''),
     primaryProductId: Number(row.primary_product_id),
     primaryProductSlug: String(row.primary_product_slug),
     eligibleProductIds,
@@ -452,6 +472,10 @@ function hydrateRunRow(row: Record<string, unknown>, nowMs: number = Date.now())
     discountTier: String(row.discount_tier || ''),
     rewardMultiplier: Number(row.reward_multiplier || 0),
     rewards: rewardRows.map(hydrateRewardRow),
+    deathCount: Number(row.death_count || 0),
+    reviveCount: Number(row.revive_count || 0),
+    lastRevivedAt: row.last_revived_at ? String(row.last_revived_at) : null,
+    enemiesDefeated: Math.max(0, Math.min(10, Number(row.enemies_defeated || 0))),
   };
 }
 
@@ -877,17 +901,19 @@ export function getCartUnlockStatus(params: {
   const alreadyRewardedProductIds: number[] = [];
   const unrewardedEligibleProductIds: number[] = [];
   let unrewardedEligibleUnits = 0;
+  const availableGamesMap = new Map<number, CartAssignedGameOption>();
 
   for (const [pid, qty] of qtyByProduct.entries()) {
     const snap = getProductEligibilitySnapshot(pid, userId);
     if (!snap) continue;
+    const gameRow = resolveProductAssignedGameRow(snap.productRow);
+    if (!gameRow) continue; // Assigned game is draft/unpublished or missing
+
     eligibleProductIds.push(pid);
-    if (legacyBlocked.has(pid)) {
-      alreadyRewardedProductIds.push(pid);
-      continue;
-    }
-    const coveredQty = activeUnitCounts.get(pid) || 0;
-    const newUnits = Math.max(0, qty - coveredQty);
+    const isLegacyBlocked = legacyBlocked.has(pid);
+    const coveredQty = isLegacyBlocked ? qty : (activeUnitCounts.get(pid) || 0);
+    const newUnits = isLegacyBlocked ? 0 : Math.max(0, qty - coveredQty);
+
     if (coveredQty > 0) {
       alreadyRewardedProductIds.push(pid);
     }
@@ -895,7 +921,38 @@ export function getCartUnlockStatus(params: {
       unrewardedEligibleProductIds.push(pid);
       unrewardedEligibleUnits += newUnits;
     }
+
+    const gid = Number(gameRow.id);
+    let entry = availableGamesMap.get(gid);
+    if (!entry) {
+      entry = {
+        gameId: gid,
+        slug: String(gameRow.slug || ''),
+        title: String(gameRow.title || 'ZENZE Game'),
+        coverImageUrl: String(gameRow.cover_image_url || ''),
+        description: String(gameRow.description || ''),
+        category: String(gameRow.category || ''),
+        engineKey: (String(gameRow.engine_key || 'mystery_shuffled') as GameEngineKey),
+        engineRef: String(gameRow.engine_ref || ''),
+        eligibleProductIds: [],
+        unrewardedProductIds: [],
+        alreadyRewardedProductIds: [],
+        unrewardedUnits: 0,
+        productNames: [],
+        unrewardedProductNames: [],
+      };
+      availableGamesMap.set(gid, entry);
+    }
+    entry.eligibleProductIds.push(pid);
+    entry.productNames.push(snap.name);
+    if (coveredQty > 0) entry.alreadyRewardedProductIds.push(pid);
+    if (newUnits > 0) {
+      entry.unrewardedProductIds.push(pid);
+      entry.unrewardedProductNames.push(snap.name);
+      entry.unrewardedUnits += newUnits;
+    }
   }
+  const availableGames = Array.from(availableGamesMap.values());
 
   const unfinishedRunRow = findActiveRun(userId, cleanKey);
   const unfinishedRun = unfinishedRunRow ? hydrateRunRow(unfinishedRunRow, now.getTime()) : null;
@@ -922,7 +979,7 @@ export function getCartUnlockStatus(params: {
       startDisabledReason = CART_UNLOCK_EXHAUSTED_MESSAGE;
     } else if (eligibleProductIds.length === 0) {
       canStartNewRun = false;
-      startDisabledReason = 'Add an eligible dress to your cart to unlock product-specific discounts.';
+      startDisabledReason = 'Add an eligible product with a published ZENZE UNLOCK game to your cart.';
     } else if (unrewardedEligibleUnits === 0) {
       canStartNewRun = false;
       startDisabledReason = 'All eligible units in your cart already have valid unlocked offers. Add a new dress or quantity to play again.';
@@ -941,6 +998,7 @@ export function getCartUnlockStatus(params: {
     unrewardedEligibleProductIds,
     alreadyRewardedProductIds,
     unrewardedEligibleUnits,
+    availableGames,
     activeRun,
     pausedRun,
     activeRewards,
@@ -954,6 +1012,8 @@ export function getCartUnlockStatus(params: {
 export function startCartUnlockRun(params: {
   userId?: number | null;
   sessionKey: string;
+  cartId?: string | null;
+  gameId?: number | null;
   productIds?: unknown;
   cartSnapshot?: unknown;
 }): {
@@ -969,6 +1029,7 @@ export function startCartUnlockRun(params: {
   expireStaleCartUnlockRecords(now);
   const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
   const cleanKey = String(params.sessionKey || '').trim() || `zk_ts_${crypto.randomBytes(8).toString('hex')}`;
+  const cleanCartId = String(params.cartId || cleanKey).trim().slice(0, 120);
   if (userId) {
     bindGuestCartUnlockRecordsToUser(cleanKey, userId);
   }
@@ -981,65 +1042,20 @@ export function startCartUnlockRun(params: {
     const prod = db
       .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
       .get(run.primaryProductId) as Record<string, unknown> | undefined;
-    if (prod) {
-      const session = buildCustomerMysterySessionResponse({
-        productRow: prod,
-        sessionKey: run.mysterySessionKey,
-        userId,
-      });
-      return {
-        ok: true,
-        resumed: true,
-        run,
-        session,
-        status: getCartUnlockStatus({
-          userId,
-          sessionKey: cleanKey,
-          productIds: params.productIds,
-          cartSnapshot: params.cartSnapshot,
-        }),
-      };
-    }
-  }
-
-  // Atomic transaction to prevent simultaneous multi-tab bypass of daily 5-attempt limit
-  const incomingSnapshot = normalizeCartSnapshot(params.cartSnapshot, params.productIds);
-  const qtyByProduct = aggregateQtyByProduct(incomingSnapshot);
-  const activeUnitCounts = getActiveUnitCountsByProduct({ userId, sessionKey: cleanKey });
-  const legacyBlocked = getBlockedProductIdsForDuplicateGuard({ userId, sessionKey: cleanKey });
-
-  const eligibleUnitSnapshot: CartUnlockSnapshotItem[] = [];
-  let primarySnap: ProductEligibilitySnapshot | null = null;
-
-  for (const [pid, qty] of qtyByProduct.entries()) {
-    if (legacyBlocked.has(pid)) continue;
-    const snap = getProductEligibilitySnapshot(pid, userId);
-    if (!snap) continue;
-    const coveredQty = activeUnitCounts.get(pid) || 0;
-    const unrewardedQty = Math.max(0, qty - coveredQty);
-    if (unrewardedQty <= 0) continue;
-
-    if (!primarySnap) primarySnap = snap;
-    const sampleItem = incomingSnapshot.find((i) => i.productId === pid);
-    eligibleUnitSnapshot.push({
-      productId: pid,
-      variantId: sampleItem?.variantId ?? null,
-      sizeCode: sampleItem?.sizeCode || '',
-      colorName: sampleItem?.colorName || '',
-      quantity: unrewardedQty,
-    });
-  }
-
-  if (!primarySnap || eligibleUnitSnapshot.length === 0) {
-    const anyEligible = Array.from(qtyByProduct.keys()).some(
-      (pid) => getProductEligibilitySnapshot(pid, userId) !== null
-    );
+    const isGrandMeridian = run.selectedGameEngineKey === 'grand_meridian';
+    const session =
+      !isGrandMeridian && prod
+        ? buildCustomerMysterySessionResponse({
+            productRow: prod,
+            sessionKey: run.mysterySessionKey,
+            userId,
+          })
+        : undefined;
     return {
-      ok: false,
-      statusCode: 400,
-      error: anyEligible
-        ? 'All eligible units in your cart already have valid unlocked offers. Add a new eligible dress or quantity to start another attempt.'
-        : 'Add at least one eligible product to your cart before starting ZENZE UNLOCK.',
+      ok: true,
+      resumed: true,
+      run,
+      session,
       status: getCartUnlockStatus({
         userId,
         sessionKey: cleanKey,
@@ -1049,11 +1065,102 @@ export function startCartUnlockRun(params: {
     };
   }
 
+  // Atomic selection strictly scoped to eligible products assigned to the selected game
+  const incomingSnapshot = normalizeCartSnapshot(params.cartSnapshot, params.productIds);
+  const qtyByProduct = aggregateQtyByProduct(incomingSnapshot);
+  const activeUnitCounts = getActiveUnitCountsByProduct({ userId, sessionKey: cleanKey });
+  const legacyBlocked = getBlockedProductIdsForDuplicateGuard({ userId, sessionKey: cleanKey });
+
+  const requestedGameId =
+    params.gameId !== undefined && params.gameId !== null && Number.isInteger(Number(params.gameId)) && Number(params.gameId) > 0
+      ? Number(params.gameId)
+      : null;
+
+  // Group unrewarded eligible units by their resolved published game
+  const byGame = new Map<
+    number,
+    {
+      gameRow: Record<string, unknown>;
+      primarySnap: ProductEligibilitySnapshot;
+      items: CartUnlockSnapshotItem[];
+    }
+  >();
+
+  for (const [pid, qty] of qtyByProduct.entries()) {
+    if (legacyBlocked.has(pid)) continue;
+    const snap = getProductEligibilitySnapshot(pid, userId);
+    if (!snap) continue;
+    const gameRow = resolveProductAssignedGameRow(snap.productRow);
+    if (!gameRow) continue;
+    const coveredQty = activeUnitCounts.get(pid) || 0;
+    const unrewardedQty = Math.max(0, qty - coveredQty);
+    if (unrewardedQty <= 0) continue;
+
+    const gid = Number(gameRow.id);
+    const matchingLines = incomingSnapshot.filter((i) => i.productId === pid);
+    let bucket = byGame.get(gid);
+    if (!bucket) {
+      bucket = { gameRow, primarySnap: snap, items: [] };
+      byGame.set(gid, bucket);
+    }
+    let rem = unrewardedQty;
+    if (matchingLines.length > 0) {
+      for (const line of matchingLines) {
+        if (rem <= 0) break;
+        const take = Math.min(rem, Math.max(1, line.quantity));
+        bucket.items.push({
+          productId: pid,
+          variantId: line.variantId ?? null,
+          sizeCode: line.sizeCode || '',
+          colorName: line.colorName || '',
+          quantity: take,
+        });
+        rem -= take;
+      }
+    } else {
+      bucket.items.push({ productId: pid, quantity: unrewardedQty });
+    }
+  }
+
+  let selectedBucket = requestedGameId ? byGame.get(requestedGameId) : undefined;
+  if (!selectedBucket && !requestedGameId && byGame.size > 0) {
+    selectedBucket = byGame.values().next().value;
+  }
+
+  if (!selectedBucket || selectedBucket.items.length === 0) {
+    const anyEligible = Array.from(qtyByProduct.keys()).some(
+      (pid) => getProductEligibilitySnapshot(pid, userId) !== null
+    );
+    return {
+      ok: false,
+      statusCode: 400,
+      error: requestedGameId
+        ? 'The selected game has no unrewarded eligible products in your cart.'
+        : anyEligible
+          ? 'All eligible units in your cart already have valid unlocked offers. Add a new eligible dress or quantity to start another attempt.'
+          : 'Add at least one eligible product with an assigned published game to your cart before starting ZENZE UNLOCK.',
+      status: getCartUnlockStatus({
+        userId,
+        sessionKey: cleanKey,
+        productIds: params.productIds,
+        cartSnapshot: params.cartSnapshot,
+      }),
+    };
+  }
+
+  const primarySnap = selectedBucket.primarySnap;
+  const eligibleUnitSnapshot = selectedBucket.items;
+  const selectedGameRow = selectedBucket.gameRow;
+  const selectedGameId = Number(selectedGameRow.id);
+  const selectedGameTitle = String(selectedGameRow.title || 'ZENZE Game');
+  const selectedGameEngineKey = String(selectedGameRow.engine_key || 'mystery_shuffled') as GameEngineKey;
+  const selectedGameEngineRef = String(selectedGameRow.engine_ref || '');
+
   const runToken = `cu_${crypto.randomBytes(12).toString('hex')}`;
   const mysterySessionKey = `${CART_UNLOCK_MYSTERY_KEY_PREFIX}${runToken}`;
   const startedAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + CART_UNLOCK_DURATION_SECONDS * 1000).toISOString();
-  const eligibleIds = eligibleUnitSnapshot.map((s) => s.productId);
+  const eligibleIds = Array.from(new Set(eligibleUnitSnapshot.map((s) => s.productId)));
 
   let limitExceeded = false;
   let concurrentActive: Record<string, unknown> | undefined;
@@ -1068,15 +1175,21 @@ export function startCartUnlockRun(params: {
       } else {
         db.prepare(
           `INSERT INTO zenze_cart_unlock_runs (
-            run_token, user_id, session_key, day_key,
+            run_token, user_id, session_key, day_key, cart_id,
+            selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref,
             primary_product_id, primary_product_slug, eligible_product_ids_json,
             cart_snapshot_json, mystery_session_key, status, duration_limit_sec, started_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
         ).run(
           runToken,
           userId,
           cleanKey,
           dayKey,
+          cleanCartId,
+          selectedGameId,
+          selectedGameTitle,
+          selectedGameEngineKey,
+          selectedGameEngineRef,
           primarySnap.productId,
           primarySnap.slug,
           JSON.stringify(eligibleIds),
@@ -1103,25 +1216,27 @@ export function startCartUnlockRun(params: {
     const prod = db
       .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
       .get(run.primaryProductId) as Record<string, unknown> | undefined;
-    if (prod) {
-      const session = buildCustomerMysterySessionResponse({
-        productRow: prod,
-        sessionKey: run.mysterySessionKey,
+    const isGrand = run.selectedGameEngineKey === 'grand_meridian';
+    const session =
+      !isGrand && prod
+        ? buildCustomerMysterySessionResponse({
+            productRow: prod,
+            sessionKey: run.mysterySessionKey,
+            userId,
+          })
+        : undefined;
+    return {
+      ok: true,
+      resumed: true,
+      run,
+      session,
+      status: getCartUnlockStatus({
         userId,
-      });
-      return {
-        ok: true,
-        resumed: true,
-        run,
-        session,
-        status: getCartUnlockStatus({
-          userId,
-          sessionKey: cleanKey,
-          productIds: params.productIds,
-          cartSnapshot: params.cartSnapshot,
-        }),
-      };
-    }
+        sessionKey: cleanKey,
+        productIds: params.productIds,
+        cartSnapshot: params.cartSnapshot,
+      }),
+    };
   }
 
   if (limitExceeded) {
@@ -1138,11 +1253,14 @@ export function startCartUnlockRun(params: {
     };
   }
 
-  const session = buildCustomerMysterySessionResponse({
-    productRow: primarySnap.productRow,
-    sessionKey: mysterySessionKey,
-    userId,
-  });
+  const session =
+    selectedGameEngineKey === 'grand_meridian'
+      ? undefined
+      : buildCustomerMysterySessionResponse({
+          productRow: primarySnap.productRow,
+          sessionKey: mysterySessionKey,
+          userId,
+        });
 
   const createdRow = db
     .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
@@ -1345,6 +1463,21 @@ export function pauseCartUnlockRun(params: {
               new Set([...existingCompleted, ...dbCompleted, ...clientCompleted])
             ).sort((a, b) => a - b);
 
+            const isGrandMeridianRun = String(row.selected_game_engine_key || '') === 'grand_meridian';
+            let nextEnemiesDefeated = Math.max(0, Math.min(10, Number(row.enemies_defeated || 0)));
+            if (isGrandMeridianRun) {
+              const gmEnemies = (nextState as { grandMeridianState?: { enemies?: Array<{ hp?: number }> } })?.grandMeridianState?.enemies;
+              if (Array.isArray(gmEnemies) && gmEnemies.length > 0) {
+                let dead = 0;
+                for (const enemy of gmEnemies) {
+                  if (enemy && typeof enemy === 'object' && Number.isFinite(Number(enemy.hp)) && Number(enemy.hp) <= 0) {
+                    dead += 1;
+                  }
+                }
+                nextEnemiesDefeated = Math.max(0, Math.min(10, dead));
+              }
+            }
+
             db.prepare(
               `UPDATE zenze_cart_unlock_runs
                SET is_paused = 1,
@@ -1354,6 +1487,7 @@ export function pauseCartUnlockRun(params: {
                    current_slot_index = ?,
                    completed_levels_json = ?,
                    saved_state_json = ?,
+                   enemies_defeated = ?,
                    updated_at = datetime('now')
                WHERE id = ? AND status = 'active'`
             ).run(
@@ -1363,6 +1497,7 @@ export function pauseCartUnlockRun(params: {
               nextSlotIndex,
               JSON.stringify(mergedCompleted),
               JSON.stringify(nextState),
+              nextEnemiesDefeated,
               runId
             );
           }
@@ -1496,18 +1631,21 @@ export function resumeCartUnlockRun(params: {
     .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
     .get(token) as Record<string, unknown>;
   const run = hydrateRunRow(updatedRow, now.getTime());
-  const prod = db
-    .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
-    .get(run.primaryProductId) as Record<string, unknown> | undefined;
-  if (!prod) {
-    return { ok: false, statusCode: 404, error: 'Associated game product is no longer available.' };
-  }
 
-  const session = buildCustomerMysterySessionResponse({
-    productRow: prod,
-    sessionKey: run.mysterySessionKey,
-    userId: effectiveUserId,
-  });
+  let session: CustomerMysterySession | undefined;
+  if (run.selectedGameEngineKey !== 'grand_meridian') {
+    const prod = db
+      .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
+      .get(run.primaryProductId) as Record<string, unknown> | undefined;
+    if (!prod) {
+      return { ok: false, statusCode: 404, error: 'Associated game product is no longer available.' };
+    }
+    session = buildCustomerMysterySessionResponse({
+      productRow: prod,
+      sessionKey: run.mysterySessionKey,
+      userId: effectiveUserId,
+    });
+  }
 
   return {
     ok: true,
@@ -1517,6 +1655,191 @@ export function resumeCartUnlockRun(params: {
       userId: effectiveUserId,
       sessionKey: effectiveSessionKey,
       productIds: run.eligibleProductIds,
+    }),
+  };
+}
+
+export function reviveCartUnlockRun(params: {
+  runToken: string;
+  userId?: number | null;
+  sessionKey?: string | null;
+}): {
+  ok: boolean;
+  statusCode?: number;
+  expired?: boolean;
+  error?: string;
+  run?: CartUnlockRunSummary;
+  status?: CartUnlockStatusResponse;
+} {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  expireStaleCartUnlockRecords(now);
+
+  const token = String(params.runToken || '').trim();
+  if (!token) {
+    return { ok: false, statusCode: 400, error: 'Missing game session token.' };
+  }
+
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+
+  let errCode: number | undefined;
+  let errMsg: string | undefined;
+  let expiredFlag = false;
+  let effectiveUserId: number | null = userId;
+  let effectiveSessionKey = cleanKey;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db
+      .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
+      .get(token) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      errCode = 404;
+      errMsg = 'Game session not found.';
+    } else {
+      const rowUserId = row.user_id ? Number(row.user_id) : null;
+      const isOwner =
+        (userId !== null && rowUserId === userId) ||
+        (rowUserId === null && cleanKey !== '' && String(row.session_key) === cleanKey);
+      if (!isOwner) {
+        errCode = 403;
+        errMsg = 'Not authorized to revive in this game session.';
+      } else {
+        effectiveUserId = rowUserId ?? userId;
+        effectiveSessionKey = String(row.session_key);
+        const runId = Number(row.id);
+        const rawStatus = String(row.status || 'active');
+        const engineKey = String(row.selected_game_engine_key || '');
+
+        if (rawStatus !== 'active') {
+          if (rawStatus === 'expired') {
+            expiredFlag = true;
+            errCode = 403;
+            errMsg = 'Time limit expired (7:00). Mission ended.';
+          } else {
+            errCode = 409;
+            errMsg = 'This game session is already finished and cannot be revived.';
+          }
+        } else if (engineKey !== 'grand_meridian') {
+          errCode = 400;
+          errMsg = 'Revive is only supported for Grand Meridian: Solo Survivor.';
+        } else {
+          const isPaused = Boolean(row.is_paused);
+          const durationLimitSec = Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS);
+          const expiresMs = parseIsoMs(row.expires_at);
+          const remainingSec = isPaused
+            ? Math.max(
+                0,
+                Math.min(
+                  durationLimitSec,
+                  Math.floor(
+                    row.paused_remaining_sec !== null && row.paused_remaining_sec !== undefined
+                      ? Number(row.paused_remaining_sec)
+                      : durationLimitSec
+                  )
+                )
+              )
+            : Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
+
+          if (remainingSec <= 0) {
+            applyAfter7mRewardsIfConfigured(row, now);
+            db.prepare(
+              `UPDATE zenze_cart_unlock_runs
+               SET status = 'expired',
+                   is_paused = 0,
+                   paused_remaining_sec = 0,
+                   discount_tier = CASE WHEN discount_tier = '' THEN 'After 7:00 / Incomplete' ELSE discount_tier END,
+                   updated_at = datetime('now')
+               WHERE id = ? AND status = 'active'`
+            ).run(runId);
+            expiredFlag = true;
+            errCode = 403;
+            errMsg = 'Time limit expired (7:00). Mission ended.';
+          } else if (isPaused) {
+            // Preserve paused remaining seconds strictly (never reset to 420)
+            const nextExpiresAt = new Date(nowMs + remainingSec * 1000).toISOString();
+            db.prepare(
+              `UPDATE zenze_cart_unlock_runs
+               SET death_count = COALESCE(death_count, 0) + 1,
+                   revive_count = COALESCE(revive_count, 0) + 1,
+                   last_revived_at = ?,
+                   enemies_defeated = 0,
+                   saved_state_json = '{}',
+                   is_paused = 0,
+                   paused_at = NULL,
+                   paused_remaining_sec = ?,
+                   expires_at = ?,
+                   updated_at = datetime('now')
+               WHERE id = ? AND status = 'active'`
+            ).run(nowIso, remainingSec, nextExpiresAt, runId);
+          } else {
+            // Active run: NEVER modify started_at, expires_at, or duration_limit_sec.
+            // Reset enemy objective to 0/10 and clear saved_state_json so pre-revive kills cannot be replayed.
+            db.prepare(
+              `UPDATE zenze_cart_unlock_runs
+               SET death_count = COALESCE(death_count, 0) + 1,
+                   revive_count = COALESCE(revive_count, 0) + 1,
+                   last_revived_at = ?,
+                   enemies_defeated = 0,
+                   saved_state_json = '{}',
+                   is_paused = 0,
+                   paused_at = NULL,
+                   updated_at = datetime('now')
+               WHERE id = ? AND status = 'active'`
+            ).run(nowIso, runId);
+          }
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  const updatedRow = db
+    .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
+    .get(token) as Record<string, unknown> | undefined;
+  const run = updatedRow && errCode !== 403 && errCode !== 404
+    ? hydrateRunRow(updatedRow, nowMs)
+    : updatedRow && expiredFlag
+      ? hydrateRunRow(updatedRow, nowMs)
+      : undefined;
+
+  if (errCode) {
+    const status =
+      expiredFlag && run
+        ? getCartUnlockStatus({
+            userId: effectiveUserId,
+            sessionKey: effectiveSessionKey,
+            productIds: run.eligibleProductIds,
+          })
+        : undefined;
+    return {
+      ok: false,
+      statusCode: errCode,
+      expired: expiredFlag || undefined,
+      error: errMsg,
+      run,
+      status,
+    };
+  }
+
+  const finalRun = hydrateRunRow(updatedRow!, nowMs);
+  return {
+    ok: true,
+    run: finalRun,
+    status: getCartUnlockStatus({
+      userId: effectiveUserId,
+      sessionKey: effectiveSessionKey,
+      productIds: finalRun.eligibleProductIds,
     }),
   };
 }
@@ -1652,6 +1975,11 @@ export function completeCartUnlockRun(params: {
   runToken: string;
   userId?: number | null;
   sessionKey?: string | null;
+  grandMeridianResult?: {
+    enemiesDefeated?: number;
+    heroHp?: number;
+    ammoCollected?: number;
+  } | null;
 }): {
   ok: boolean;
   statusCode?: number;
@@ -1717,20 +2045,35 @@ export function completeCartUnlockRun(params: {
     };
   }
 
-  // Verify ALL 5 levels were genuinely completed on the server
-  const completedLevelsRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
-       WHERE session_key = ? AND target_type = 'product' AND target_id = ? AND status = 'Completed'`
-    )
-    .get(String(row.mystery_session_key), Number(row.primary_product_id)) as { cnt: number };
+  // Server-authoritative completion validation per game engine
+  const runEngineKey = String(row.selected_game_engine_key || 'mystery_shuffled');
+  if (runEngineKey === 'grand_meridian') {
+    const gmRes = params.grandMeridianResult;
+    const defeated = Number(gmRes?.enemiesDefeated ?? 0);
+    const hpLeft = Number(gmRes?.heroHp ?? 0);
+    if (!Number.isFinite(defeated) || defeated < 10 || !Number.isFinite(hpLeft) || hpLeft <= 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Defeat all 10 enemies with health remaining to complete Grand Meridian: Solo Survivor.',
+      };
+    }
+  } else {
+    // Verify ALL 5 levels were genuinely completed on the server
+    const completedLevelsRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+         WHERE session_key = ? AND target_type = 'product' AND target_id = ? AND status = 'Completed'`
+      )
+      .get(String(row.mystery_session_key), Number(row.primary_product_id)) as { cnt: number };
 
-  if (Number(completedLevelsRow?.cnt || 0) < CART_UNLOCK_LEVEL_COUNT) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: `Complete all ${CART_UNLOCK_LEVEL_COUNT} levels before claiming rewards.`,
-    };
+    if (Number(completedLevelsRow?.cnt || 0) < CART_UNLOCK_LEVEL_COUNT) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: `Complete all ${CART_UNLOCK_LEVEL_COUNT} levels before claiming rewards.`,
+      };
+    }
   }
 
   // Exclude paused duration: compute active elapsed seconds from remaining server time
@@ -1829,6 +2172,7 @@ export function completeCartUnlockRun(params: {
         ) / 100
       : band.fallbackMultiplier;
 
+  const finalEnemiesDefeated = runEngineKey === 'grand_meridian' ? 10 : Number(row.enemies_defeated || 0);
   db.prepare(
     `UPDATE zenze_cart_unlock_runs
      SET status = 'completed',
@@ -1839,9 +2183,18 @@ export function completeCartUnlockRun(params: {
          discount_tier = ?,
          reward_multiplier = ?,
          rewards_json = ?,
+         enemies_defeated = ?,
          updated_at = datetime('now')
      WHERE id = ?`
-  ).run(now.toISOString(), completionDurationSec, band.tier, avgMultiplier, JSON.stringify(rewardsSnapshot), runId);
+  ).run(
+    now.toISOString(),
+    completionDurationSec,
+    band.tier,
+    avgMultiplier,
+    JSON.stringify(rewardsSnapshot),
+    finalEnemiesDefeated,
+    runId
+  );
 
   const updatedRow = db.prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE id = ?`).get(runId) as Record<string, unknown>;
   const run = hydrateRunRow(updatedRow, now.getTime());

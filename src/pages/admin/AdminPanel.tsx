@@ -11,6 +11,7 @@ import {
   Headphones,
   Images,
   KeyRound,
+  Layers,
   LogOut,
   Menu,
   MessageSquare,
@@ -52,7 +53,7 @@ import { AdminStitchRequests } from './AdminStitchRequests';
 import { AdminSupportManagement } from './AdminSupportManagement';
 import { AdminSupportSettings } from './AdminSupportSettings';
 import { AdminSystemHealth } from './AdminSystemHealth';
-import { AdminTasksGames } from './AdminTasksGames';
+import { AdminGamesManagement } from './AdminGamesManagement';
 
 type AdminNavId =
   | 'products'
@@ -65,7 +66,7 @@ type AdminNavId =
   | 'pre_requests'
   | 'inventory'
   | 'stitch_requests'
-  | 'tasks_games'
+  | 'games_management'
   | 'orders'
   | 'customers'
   | 'support_tickets'
@@ -95,7 +96,7 @@ const NAV_ITEMS: Array<{
   { id: 'advertisements', label: 'Advertisement Management', section: 'Website Content & Settings', icon: Images },
   { id: 'ip_tutorial_video', label: 'IP Address Tutorial Video', section: 'Website Content & Settings', icon: Video },
   { id: 'support_settings', label: 'Customer Care Settings', section: 'Website Content & Settings', icon: Headphones },
-  { id: 'tasks_games', label: 'Mystery Games', section: 'Team & Operations', icon: Gamepad2 },
+  { id: 'games_management', label: 'Game Management', section: 'Team & Operations', icon: Gamepad2 },
   { id: 'system_health', label: 'System Health', section: 'Team & Operations', icon: Activity },
 ];
 
@@ -120,7 +121,7 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'pre_requests',
   'inventory',
   'stitch_requests',
-  'tasks_games',
+  'games_management',
   'orders',
   'customers',
   'support_tickets',
@@ -159,11 +160,14 @@ export function AdminPanel() {
         ? 'add_girls_ready_made'
         : rawNav;
 
+  const isLegacyTasksGamesSlug = subSlug === 'tasks_games';
   useEffect(() => {
     if (isRemovedSubSlug) {
       navigate('/admin', { replace: true });
+    } else if (isLegacyTasksGamesSlug) {
+      navigate('/admin/games_management', { replace: true });
     }
-  }, [isRemovedSubSlug, navigate]);
+  }, [isRemovedSubSlug, isLegacyTasksGamesSlug, navigate]);
   const isEditorNav = activeNav === 'add_boys_ready_made' || activeNav === 'add_girls_ready_made';
   const editorDepartment: 'boys' | 'girls' =
     activeNav === 'add_boys_ready_made' ? 'boys' : 'girls';
@@ -1244,12 +1248,8 @@ export function AdminPanel() {
               />
             )}
 
-            {activeNav === 'tasks_games' && (
-              <AdminTasksGames
-                token={adminToken}
-                products={adminProducts}
-                onRefresh={refreshAll}
-              />
+            {activeNav === 'games_management' && (
+              <AdminGamesManagement token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'orders' && (
