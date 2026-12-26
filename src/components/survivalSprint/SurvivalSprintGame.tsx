@@ -62,6 +62,8 @@ interface SurvivalSprintGameProps {
   onRetry?: () => void;
   onNextLevel?: (nextLevelNumber: number) => void;
   onExit: (context?: { phase: SSGamePhase; failReason: SurvivalSprintFailReason | null }) => void;
+  onGameReady?: () => void | Promise<unknown>;
+  onLaunchError?: (message: string) => void;
 }
 
 const INITIAL_HUD = (session: SSSessionData): SSHudState => ({
@@ -115,11 +117,18 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
   onRetry,
   onNextLevel,
   onExit,
+  onGameReady,
+  onLaunchError,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SurvivalSprintEngine | null>(null);
   const settledRef = useRef(false);
   const reviveToastTimerRef = useRef<number | null>(null);
+  const onGameReadyRef = useRef(onGameReady);
+  onGameReadyRef.current = onGameReady;
+  const onLaunchErrorRef = useRef(onLaunchError);
+  onLaunchErrorRef.current = onLaunchError;
+  const [launchError, setLaunchError] = useState<string | null>(null);
 
   const [hud, setHud] = useState<SSHudState>(() => INITIAL_HUD(session));
   const [phase, setPhase] = useState<SSGamePhase>('intro');
@@ -158,53 +167,70 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
     setWinSaving(false);
     setWinPoints(session.level.rewardPoints);
     setWinMessage(null);
+    setLaunchError(null);
 
     const el = containerRef.current;
     if (!el) return;
 
-    const engine = new SurvivalSprintEngine(el, session, serverNowOffsetMs, {
-      onHudUpdate: (nextHud) => setHud(nextHud),
-      onPhaseChange: (nextPhase) => setPhase(nextPhase),
-      onWin: (meta) => {
-        if (settledRef.current) return;
-        settledRef.current = true;
-        setWinSaving(true);
-        Promise.resolve(onCompleteSession(session, meta))
-          .then((res) => {
-            if (res && typeof res.rewardPointsEarned === 'number') {
-              setWinPoints(res.rewardPointsEarned);
-            }
-            if (res && res.message) {
-              setWinMessage(res.message);
-            }
-          })
-          .catch(() => {
-            setWinMessage('Mission completed. Return to refresh your reward status.');
-          })
-          .finally(() => setWinSaving(false));
-      },
-      onFail: (reason, meta) => {
-        if (settledRef.current) return;
-        settledRef.current = true;
-        Promise.resolve(onFailSession(session, reason, meta)).catch(() => {});
-      },
-      onCodeResult: (ok, msg) => {
-        if (!ok) {
-          setKeypadError(msg);
-          setKeypadValue('');
-        } else {
-          setKeypadError(null);
-          setKeypadValue('');
-        }
-      },
-    });
+    let engine: SurvivalSprintEngine;
+    try {
+      engine = new SurvivalSprintEngine(el, session, serverNowOffsetMs, {
+        onHudUpdate: (nextHud) => setHud(nextHud),
+        onPhaseChange: (nextPhase) => setPhase(nextPhase),
+        onWin: (meta) => {
+          if (settledRef.current) return;
+          settledRef.current = true;
+          setWinSaving(true);
+          Promise.resolve(onCompleteSession(session, meta))
+            .then((res) => {
+              if (res && typeof res.rewardPointsEarned === 'number') {
+                setWinPoints(res.rewardPointsEarned);
+              }
+              if (res && res.message) {
+                setWinMessage(res.message);
+              }
+            })
+            .catch(() => {
+              setWinMessage('Mission completed. Return to refresh your reward status.');
+            })
+            .finally(() => setWinSaving(false));
+        },
+        onFail: (reason, meta) => {
+          if (settledRef.current) return;
+          settledRef.current = true;
+          Promise.resolve(onFailSession(session, reason, meta)).catch(() => {});
+        },
+        onCodeResult: (ok, msg) => {
+          if (!ok) {
+            setKeypadError(msg);
+            setKeypadValue('');
+          } else {
+            setKeypadError(null);
+            setKeypadValue('');
+          }
+        },
+      });
+    } catch {
+      const msg =
+        '3D WebGL could not initialize on this device. Please try another browser or enable hardware acceleration.';
+      setLaunchError(msg);
+      onLaunchErrorRef.current?.(msg);
+      return;
+    }
 
     engineRef.current = engine;
+    void onGameReadyRef.current?.();
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, [session.sessionId, serverNowOffsetMs]);
+
+  useEffect(() => {
+    if (session.expiresAt) {
+      engineRef.current?.syncServerExpiresAt(session.expiresAt);
+    }
+  }, [session.expiresAt]);
 
   useEffect(() => {
     setReviveCount(session.reviveCount ?? 0);
@@ -344,6 +370,24 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
   const lowTime = hud.remainingSec <= 60;
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const diffTone = DIFFICULTY_TONE[hud.difficulty] || DIFFICULTY_TONE.Hard;
+
+  if (launchError) {
+    return (
+      <div className="fixed inset-0 z-[100] bg-[#0a0c10] text-stone-100 flex items-center justify-center p-6">
+        <div className="max-w-md border border-stone-700 bg-[#12151c] rounded-xl p-6 space-y-4">
+          <h2 className="text-lg font-semibold">3D Game Unavailable</h2>
+          <p className="text-xs text-stone-300 leading-relaxed">{launchError}</p>
+          <button
+            type="button"
+            onClick={() => onExit({ phase: 'failed', failReason: null })}
+            className="px-4 py-2 rounded-lg bg-[#8C1D2F] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
+          >
+            Back to Cart
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

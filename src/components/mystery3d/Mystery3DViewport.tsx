@@ -107,6 +107,8 @@ interface Props {
     },
     options?: { keepalive?: boolean; silent?: boolean }
   ) => Promise<void> | void;
+  onGameReady?: () => Promise<boolean | void> | void;
+  onLaunchError?: (message: string) => void;
 }
 
 interface ColliderBox {
@@ -230,7 +232,15 @@ export function Mystery3DViewport({
   initialSavedState = null,
   completedLevelSlots = [],
   onPauseRequest,
+  onGameReady,
+  onLaunchError,
 }: Props) {
+  const onGameReadyRef = useRef(onGameReady);
+  onGameReadyRef.current = onGameReady;
+  const onLaunchErrorRef = useRef(onLaunchError);
+  onLaunchErrorRef.current = onLaunchError;
+  const gameReadyNotifiedRef = useRef(false);
+  const launchErrorNotifiedRef = useRef(false);
   const mysteryBase = useMemo(
     () => apiBasePath.replace(/\/(tasks|mystery)$/, '/mystery'),
     [apiBasePath]
@@ -817,31 +827,42 @@ export function Mystery3DViewport({
     setLoadStage('Initializing 3D engine...');
   }, [slot.slotIndex, slot.gameId, slot.levelNumber]);
 
-  // Ambient music + deduplicated Start API fired automatically as soon as scene is ready
+  // Ambient music + confirm launch + deduplicated Start API fired automatically as soon as scene is ready
   useEffect(() => {
     if (!sceneReady) return;
     if (sceneCfg?.musicProfile) {
       mystery3dAudio.startAmbient(sceneCfg.musicProfile);
     }
+    let cancelled = false;
     const startKey = `${sessionKey}:${slot.slotIndex}:${slot.gameId}:${slot.levelNumber}`;
-    if (slot.status === 'Not Started' && !startedSlotKeysRef.current.has(startKey)) {
-      startedSlotKeysRef.current.add(startKey);
-      apiRequest<{ started: boolean; session: CustomerMysterySession }>(
-        `${mysteryBase}/${slot.slotIndex}/start`,
-        {
-          method: 'POST',
-          token: customerToken || undefined,
-          body: { sessionKey },
+    const runStartFlow = async () => {
+      if (!gameReadyNotifiedRef.current) {
+        gameReadyNotifiedRef.current = true;
+        if (onGameReadyRef.current) {
+          const ok = await onGameReadyRef.current();
+          if (cancelled || ok === false) return;
         }
-      )
-        .then((res) => {
-          if (res?.session) onSessionUpdate(res.session);
-        })
-        .catch(() => {
+      }
+      if (slot.status === 'Not Started' && !startedSlotKeysRef.current.has(startKey)) {
+        startedSlotKeysRef.current.add(startKey);
+        try {
+          const res = await apiRequest<{ started: boolean; session: CustomerMysterySession }>(
+            `${mysteryBase}/${slot.slotIndex}/start`,
+            {
+              method: 'POST',
+              token: customerToken || undefined,
+              body: { sessionKey },
+            }
+          );
+          if (!cancelled && res?.session) onSessionUpdate(res.session);
+        } catch {
           startedSlotKeysRef.current.delete(startKey);
-        });
-    }
+        }
+      }
+    };
+    void runStartFlow();
     return () => {
+      cancelled = true;
       mystery3dAudio.stopAmbient();
     };
   }, [sceneReady, slot.slotIndex, slot.gameId, slot.levelNumber]);
@@ -1264,8 +1285,13 @@ export function Mystery3DViewport({
         powerPreference: 'high-performance',
       });
     } catch {
-      setWebglError('WebGL is disabled or unavailable in this browser.');
+      const msg = 'WebGL is disabled or unavailable in this browser.';
+      setWebglError(msg);
       setLoading3D(false);
+      if (!launchErrorNotifiedRef.current) {
+        launchErrorNotifiedRef.current = true;
+        onLaunchErrorRef.current?.(msg);
+      }
       return;
     }
 
@@ -2830,6 +2856,13 @@ export function Mystery3DViewport({
       disposeRuntime?.();
     };
   }, [slot.gameId, slot.levelNumber, quality]);
+
+  useEffect(() => {
+    if (!sceneCfg && !launchErrorNotifiedRef.current) {
+      launchErrorNotifiedRef.current = true;
+      onLaunchErrorRef.current?.('3D World Configuration Unavailable. Please try again.');
+    }
+  }, [sceneCfg]);
 
   if (!sceneCfg) {
     return (

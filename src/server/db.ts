@@ -4531,6 +4531,28 @@ function seedInitialData(): void {
   safeAddColumn('products', 'unlock_discount_5_to_6m REAL NOT NULL DEFAULT 0');
   safeAddColumn('products', 'unlock_discount_6_to_7m REAL NOT NULL DEFAULT 0');
   safeAddColumn('products', 'unlock_discount_after_7m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', "launch_state TEXT NOT NULL DEFAULT 'confirmed'");
+
+  // Safe idempotent default discount backfill ONLY for ready-made dresses with all 5 bands unset (0) and no legacy special price
+  try {
+    db.prepare(
+      `UPDATE products
+       SET unlock_discount_under_2m = 150,
+           unlock_discount_2_to_5m = 100,
+           unlock_discount_5_to_6m = 70,
+           unlock_discount_6_to_7m = 70,
+           unlock_discount_after_7m = 0
+       WHERE product_type = 'ready_to_ship'
+         AND COALESCE(unlock_discount_under_2m, 0) = 0
+         AND COALESCE(unlock_discount_2_to_5m, 0) = 0
+         AND COALESCE(unlock_discount_5_to_6m, 0) = 0
+         AND COALESCE(unlock_discount_6_to_7m, 0) = 0
+         AND COALESCE(unlock_discount_after_7m, 0) = 0
+         AND (task_completion_price IS NULL OR task_completion_price = 0)`
+    ).run();
+  } catch {
+    // Ignore if products table is not ready yet
+  }
 
   safeAddColumn('zenze_cart_unlock_runs', "cart_snapshot_json TEXT NOT NULL DEFAULT '[]'");
   safeAddColumn('zenze_cart_unlock_runs', 'is_paused INTEGER NOT NULL DEFAULT 0');

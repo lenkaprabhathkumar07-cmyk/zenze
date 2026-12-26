@@ -2,10 +2,15 @@ import type { CartAssignedGameOption, GameEngineKey } from './gameLibrary';
 
 export const CART_UNLOCK_DAILY_LIMIT = 7;
 export const CART_UNLOCK_MAX_REVIVES_PER_SESSION = 5;
-export const CART_UNLOCK_DURATION_SECONDS = 420; // 7 minutes continuous timer
+export const CART_UNLOCK_DURATION_SECONDS = 300; // 5 minutes continuous timer
 export const CART_UNLOCK_LEVEL_COUNT = 5;
 export const CART_UNLOCK_OFFER_TTL_HOURS = 24;
 export const CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD = 50;
+export const DEFAULT_UNLOCK_DISCOUNT_UNDER_2M = 150;
+export const DEFAULT_UNLOCK_DISCOUNT_2_TO_5M = 100;
+export const DEFAULT_UNLOCK_DISCOUNT_5_TO_7M = 70;
+export const DEFAULT_UNLOCK_DISCOUNT_2_TO_4M = DEFAULT_UNLOCK_DISCOUNT_2_TO_5M;
+export const DEFAULT_UNLOCK_DISCOUNT_4_TO_5M = DEFAULT_UNLOCK_DISCOUNT_5_TO_7M;
 export const CART_UNLOCK_MYSTERY_KEY_PREFIX = 'zk_cu_';
 
 export const CART_UNLOCK_EXHAUSTED_MESSAGE =
@@ -32,42 +37,51 @@ export function formatSavedTimesText(reviveCount: number): string {
 
 export const CART_UNLOCK_RULES: readonly string[] = [
   'Complete all 5 levels.',
-  'Total time limit: 7 minutes (420 seconds).',
+  'Total time limit: 5 minutes (300 seconds).',
   'One continuous timer for all levels — it starts only after clicking START GAME and never resets between levels.',
-  'Faster completion earns a higher product-specific discount based on each dress’s Admin-configured time ranges.',
-  'If the full 7-minute timer completes, a guaranteed minimum ₹50 OFF offer (or the Admin-configured higher amount) unlocks for eligible items.',
+  'Faster completion earns a higher product-specific discount based on each dress’s Admin-configured time ranges (0–2 min, 2–4 min, 4–5 min).',
+  'If the full 5-minute timer completes, a guaranteed minimum ₹50 OFF offer (or the Admin-configured higher amount) unlocks for eligible items.',
   'Only eligible unrewarded product units in the cart snapshot can receive rewards.',
   'One attempt is counted when you press START GAME and the backend creates the game session.',
   'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 daily attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Pausing, resuming, refreshing, or temporarily disconnecting preserves progress and never resets the timer or creates another attempt.',
+  'Refreshing or temporarily disconnecting preserves the active session and never resets the timer or creates another attempt.',
   'Previously earned valid product offers remain saved (24h default validity). New eligible products can be unlocked in another available attempt.',
   'Customers cannot restart a session for a better reward. Expired or already-rewarded product units cannot receive duplicate offers.',
 ] as const;
 
 export const GRAND_MERIDIAN_UNLOCK_RULES: readonly string[] = [
-  'Eliminate all 10 enemies inside Grand Meridian Hotel within the strict 7-minute (420-second) timer.',
-  'Hero starts with 500 HP and 10 bullets. Each enemy hit deals 20 HP damage; each enemy takes 3 hits to defeat and drops +10 bullets.',
-  'Each session allows up to 5 revives (REVIVES: 0/5). Reviving resets your enemy elimination counter to 0/10 and never resets the 7:00 timer.',
+  'Eliminate all 10 enemies inside Grand Meridian Hotel within the strict 5-minute (300-second) timer.',
+  'Hero starts with 500 HP and 100/100 bullets auto-loaded. Each enemy takes 3 bullet hits to defeat — no dead-body ammo collection needed.',
+  'No pause button or pause menu. Press EXIT GAME at any time to return immediately to your cart (the started daily attempt remains consumed).',
+  'Each session allows up to 5 revives (REVIVES: 0/5). Reviving restores 500 HP and 100/100 bullets, resets enemy eliminations to 0/10, and never resets the 5:00 timer.',
   'Reviving inside an existing session does NOT consume another daily attempt.',
   'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Opening instructions or pressing CANCEL does NOT consume an attempt. One attempt is counted only when START GAME creates a new session.',
-  'Pausing, resuming, refreshing, or reopening preserves the active session and revive count.',
-  'Faster completion unlocks higher Admin-configured product-specific discounts for eligible cart items.',
+  'Opening instructions or pressing CANCEL does NOT consume an attempt. One attempt is counted only when START GAME launches gameplay.',
+  'Refreshing or reconnecting to the same active session preserves your session without consuming an extra attempt.',
+  'Faster completion unlocks higher Admin-configured product-specific discounts (0–2 min, 2–4 min, 4–5 min) for eligible cart items.',
 ] as const;
 
 export const SURVIVAL_SPRINT_UNLOCK_RULES: readonly string[] = [
-  'Complete all 5 stages within one exact 7-minute (420-second) countdown: Extreme Run → Precision Parkour → Object Hunt → Trap Zone → Final Escape.',
-  'Each session includes up to 5 revives (REVIVES: 0/5) while time remains. Reviving never consumes another daily attempt and never resets the 7:00 timer.',
+  'Complete all 5 stages within one exact 5-minute (300-second) countdown: Extreme Run → Precision Parkour → Object Hunt → Trap Zone → Final Escape.',
+  'Each session includes up to 5 revives (REVIVES: 0/5) while time remains. Reviving never consumes another daily attempt and never resets the 5:00 timer.',
   'NO PAUSE and NO timer restarts. The countdown runs continuously from server start until victory, 0:00, or all 5 revives are used.',
   'Collect all 5 hidden mission items in Stage 3, survive Stage 4 traps and activate the timed console, then crack the 4-digit exit code in Stage 5.',
   'Faster completion unlocks higher Admin-configured product-specific discounts for eligible items in your Cart.',
-  'If you play until the full 7:00 timer completes or consume all 7 daily attempts, a guaranteed ₹50 OFF offer unlocks automatically for eligible items.',
+  'If you play until the full 5:00 timer completes or consume all 7 daily attempts, a guaranteed ₹50 OFF offer unlocks automatically for eligible items.',
   'Rewards do not stack, cannot be transferred across products, and are strictly verified on the backend to block duplicate claims.',
 ] as const;
 
 export const CART_UNLOCK_UPDATED_EVENT = 'zenze:cart-unlock-updated';
 
-export type CartUnlockRunStatus = 'active' | 'paused' | 'completed' | 'expired' | 'abandoned' | 'failed';
+export type CartUnlockRunStatus =
+  | 'launching'
+  | 'launch_failed'
+  | 'active'
+  | 'paused'
+  | 'completed'
+  | 'expired'
+  | 'abandoned'
+  | 'failed';
 export type CartUnlockRewardStatus = 'active' | 'expired' | 'redeemed';
 
 export interface CartUnlockSavedGameState {
@@ -189,6 +203,26 @@ export interface CartUnlockRunSummary {
   rewards: CartUnlockRewardItem[];
 }
 
+export interface CartUnlockEligibleDressPreview {
+  productId: number;
+  productName: string;
+  productImageUrl: string;
+  normalPrice: number;
+  quantity: number;
+  unrewardedQty: number;
+  under2m: number;
+  between2And5m: number;
+  between5And7m: number;
+  after7m: number;
+}
+
+export interface CartUnlockCombinedTierTotals {
+  under2m: number;
+  between2And5m: number;
+  between5And7m: number;
+  originalTotal: number;
+}
+
 export interface CartUnlockStatusResponse {
   dailyLimit: number;
   usedToday: number;
@@ -203,6 +237,9 @@ export interface CartUnlockStatusResponse {
   unrewardedEligibleProductIds: number[];
   alreadyRewardedProductIds: number[];
   unrewardedEligibleUnits: number;
+  eligibleDressPreviews?: CartUnlockEligibleDressPreview[];
+  combinedTierTotals?: CartUnlockCombinedTierTotals;
+  publishedGameCount?: number;
   availableGames?: CartAssignedGameOption[];
   activeRun: CartUnlockRunSummary | null;
   pausedRun: CartUnlockRunSummary | null;
@@ -300,20 +337,17 @@ export function resolveTimeBand(
   completionDurationSec: number | null | undefined,
   timedOutOrIncomplete: boolean
 ): { key: TimeBandKey; tier: string; fallbackMultiplier: number } {
-  if (timedOutOrIncomplete || completionDurationSec == null || completionDurationSec > 420) {
-    return { key: 'after7m', tier: 'After 7:00 / Incomplete', fallbackMultiplier: 0 };
+  if (timedOutOrIncomplete || completionDurationSec == null || completionDurationSec > 300) {
+    return { key: 'after7m', tier: 'After 5:00 / Incomplete', fallbackMultiplier: 0 };
   }
   const sec = Math.max(0, Math.floor(completionDurationSec));
-  if (sec < 120) {
-    return { key: 'under2m', tier: 'Under 2 Minutes', fallbackMultiplier: 1.0 };
+  if (sec <= 120) {
+    return { key: 'under2m', tier: '0–2 Minutes', fallbackMultiplier: 1.0 };
   }
-  if (sec < 300) {
-    return { key: 'between2And5m', tier: '2 to Under 5 Minutes', fallbackMultiplier: 0.8 };
+  if (sec <= 240) {
+    return { key: 'between2And5m', tier: '2–4 Minutes', fallbackMultiplier: 0.67 };
   }
-  if (sec < 360) {
-    return { key: 'between5And6m', tier: '5 to Under 6 Minutes', fallbackMultiplier: 0.6 };
-  }
-  return { key: 'between6And7m', tier: '6 to 7 Minutes', fallbackMultiplier: 0.45 };
+  return { key: 'between5And6m', tier: '4–5 Minutes', fallbackMultiplier: 0.47 };
 }
 
 export function resolveSpeedTier(completionDurationSec: number): {

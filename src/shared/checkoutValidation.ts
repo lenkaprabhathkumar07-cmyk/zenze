@@ -20,9 +20,9 @@ export interface CheckoutAddressInput {
   landmark?: string;
   streetArea?: string;
   city: string;
-  postalCode: string;
+  postalCode?: string;
   state: string;
-  pickupLocationCoordinates: string;
+  pickupLocationCoordinates?: string;
   ipAddress?: string;
 }
 
@@ -294,18 +294,24 @@ export function validateCheckoutAddress(
     return { error: UNSUPPORTED_DELIVERY_AREA_MESSAGE };
   }
 
-  const postalCode = normalizeIndianPinCode(raw.postalCode);
-  if (!postalCode) {
+  const rawPostalCode = String(raw.postalCode ?? '').trim();
+  const postalCode = rawPostalCode ? normalizeIndianPinCode(rawPostalCode) : '';
+  if (rawPostalCode && !postalCode) {
     return { error: 'Please enter a valid 6-digit Hyderabad PIN code.' };
   }
 
-  const pickupValidation = validatePickupLocationCoordinates(raw.pickupLocationCoordinates);
-  if (!pickupValidation.value) {
-    return {
-      error:
-        pickupValidation.error ||
-        'Please paste valid Google Maps pickup location coordinates.',
-    };
+  const rawPickupCoords = String(raw.pickupLocationCoordinates ?? '').trim();
+  let pickupCoordsValue = '';
+  if (rawPickupCoords) {
+    const pickupValidation = validatePickupLocationCoordinates(rawPickupCoords);
+    if (!pickupValidation.value) {
+      return {
+        error:
+          pickupValidation.error ||
+          'Please paste valid Google Maps pickup location coordinates.',
+      };
+    }
+    pickupCoordsValue = pickupValidation.value;
   }
 
   const ipValidation = validateRequiredIpAddress(raw.ipAddress);
@@ -327,9 +333,9 @@ export function validateCheckoutAddress(
       line2: combinedStreetArea,
       city: ALLOWED_DELIVERY_CITY,
       state: ALLOWED_DELIVERY_STATE,
-      postalCode,
+      postalCode: postalCode || '',
       country: 'India',
-      pickupLocationCoordinates: pickupValidation.value,
+      pickupLocationCoordinates: pickupCoordsValue,
       ...(ipValidation.value ? { ipAddress: ipValidation.value } : {}),
     },
   };

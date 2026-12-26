@@ -7,6 +7,11 @@ import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
+import {
+  DEFAULT_UNLOCK_DISCOUNT_2_TO_5M,
+  DEFAULT_UNLOCK_DISCOUNT_5_TO_7M,
+  DEFAULT_UNLOCK_DISCOUNT_UNDER_2M,
+} from '../../shared/cartUnlock';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
@@ -150,12 +155,31 @@ export function AdminProductEditor({
     isEditing ? String(initialDelivery) : ''
   );
   const [sellingType, setSellingType] = useState<'normal' | 'zenze_unlock'>(() =>
-    isEditing && initialProduct?.tasksEnabled ? 'zenze_unlock' : 'normal'
+    isEditing ? (initialProduct?.tasksEnabled ? 'zenze_unlock' : 'normal') : 'zenze_unlock'
   );
-  const [specialUnlockPriceInput, setSpecialUnlockPriceInput] = useState<string>(() =>
-    isEditing && initialProduct?.taskCompletionPrice != null && initialProduct.taskCompletionPrice > 0
-      ? String(initialProduct.taskCompletionPrice)
-      : ''
+  const existingDiscounts = initialProduct?.unlockDiscounts;
+  const existing5to7 =
+    existingDiscounts && (existingDiscounts.between5And6m > 0 || existingDiscounts.between6And7m > 0)
+      ? Math.max(existingDiscounts.between5And6m || 0, existingDiscounts.between6And7m || 0)
+      : 0;
+  const hasSavedAnyBand = Boolean(
+    existingDiscounts &&
+      (existingDiscounts.under2m > 0 || existingDiscounts.between2And5m > 0 || existing5to7 > 0)
+  );
+  const [discountUnder2mInput, setDiscountUnder2mInput] = useState<string>(() =>
+    isEditing && hasSavedAnyBand
+      ? String(Math.round(existingDiscounts!.under2m))
+      : String(DEFAULT_UNLOCK_DISCOUNT_UNDER_2M)
+  );
+  const [discount2To5mInput, setDiscount2To5mInput] = useState<string>(() =>
+    isEditing && hasSavedAnyBand
+      ? String(Math.round(existingDiscounts!.between2And5m))
+      : String(DEFAULT_UNLOCK_DISCOUNT_2_TO_5M)
+  );
+  const [discount5To7mInput, setDiscount5To7mInput] = useState<string>(() =>
+    isEditing && hasSavedAnyBand
+      ? String(Math.round(existing5to7))
+      : String(DEFAULT_UNLOCK_DISCOUNT_5_TO_7M)
   );
 
   // 4. Details (Optional): Colour, Cloth / Fabric, Model (Optional)
@@ -261,17 +285,31 @@ export function AdminProductEditor({
         }
       }
 
-      const numericSpecialUnlock = Math.round(Number(specialUnlockPriceInput) || 0);
-      if (sellingType === 'zenze_unlock') {
-        if (numericSpecialUnlock <= 0 || numericSpecialUnlock >= finalCustomerPrice) {
-          setError('When ZENZE UNLOCK is selected, enter a Special Unlock Price greater than ₹0 and lower than the original selling price.');
+      const preservedTasksEnabled = sellingType === 'zenze_unlock';
+      const dUnder2m = Math.max(0, Math.round(Number(discountUnder2mInput) || 0));
+      const d2To5m = Math.max(0, Math.round(Number(discount2To5mInput) || 0));
+      const d5To7m = Math.max(0, Math.round(Number(discount5To7mInput) || 0));
+      if (preservedTasksEnabled) {
+        if (dUnder2m <= 0 && d2To5m <= 0 && d5To7m <= 0) {
+          setError('When ZENZE UNLOCK is enabled, enter at least one discount amount greater than ₹0.');
+          setSaving(false);
+          return;
+        }
+        if (dUnder2m > finalCustomerPrice || d2To5m > finalCustomerPrice || d5To7m > finalCustomerPrice) {
+          setError('Discount amounts cannot be higher than the dress selling price.');
           setSaving(false);
           return;
         }
       }
-      const preservedTasksEnabled = sellingType === 'zenze_unlock';
-      const preservedTaskPrice = preservedTasksEnabled ? numericSpecialUnlock : null;
-      const effectiveTasksEnabled = preservedTasksEnabled && preservedTaskPrice !== null;
+      const preservedTaskPrice = null;
+      const effectiveTasksEnabled = preservedTasksEnabled;
+      const unlockDiscountsPayload = {
+        under2m: dUnder2m,
+        between2And5m: d2To5m,
+        between5And7m: d5To7m,
+        between5And6m: d5To7m,
+        between6And7m: d5To7m,
+      };
 
       const mainVariantPayload = {
         id: primaryVariant?.id,
@@ -367,6 +405,7 @@ export function AdminProductEditor({
         customCharges: isEditing ? undefined : [],
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
+        unlockDiscounts: unlockDiscountsPayload,
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
@@ -743,66 +782,132 @@ export function AdminProductEditor({
             </div>
           )}
 
-          {/* Selling Type: Normal Selling vs ZENZE UNLOCK */}
-          <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
-            <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-              Selling Type *
+        </section>
+
+        {/* ZENZE UNLOCK – DISCOUNT SETTINGS */}
+        <section
+          data-testid="admin-zenze-unlock-discount-settings"
+          className="space-y-4 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F6B4E] dark:text-[#34D399]">
+                ZENZE UNLOCK – DISCOUNT SETTINGS
+              </h3>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                Configure per-dress discount amounts unlocked by game completion time. Applies only to this dress.
+              </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setSellingType('normal')}
-                className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
-                  sellingType === 'normal'
-                    ? 'border-[#0F6B4E] bg-[#ECFDF5]'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
-                }`}
-              >
-                <div className="text-xs font-semibold text-[#0B2E22]">Normal Selling</div>
-                <p className="text-[11px] text-[#4B5563] mt-0.5">
-                  Direct purchase at original selling price without game unlock.
-                </p>
-              </button>
+            <div className="inline-flex rounded-lg border border-[#0F6B4E]/30 overflow-hidden bg-[#FAF9F7] dark:bg-[#0E0E10]">
               <button
                 type="button"
                 onClick={() => setSellingType('zenze_unlock')}
-                className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                className={`px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   sellingType === 'zenze_unlock'
-                    ? 'border-[#0F6B4E] bg-[#ECFDF5]'
-                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                    ? 'bg-[#0F6B4E] text-white'
+                    : 'text-[#4B5563] dark:text-[#A39F97] hover:bg-[#ECFDF5]'
                 }`}
               >
-                <div className="text-xs font-semibold text-[#0F6B4E]">ZENZE UNLOCK</div>
-                <p className="text-[11px] text-[#4B5563] mt-0.5">
-                  Customers complete the 5-level 3D Mystery World challenge to unlock a special lower price.
-                </p>
+                Enabled
+              </button>
+              <button
+                type="button"
+                onClick={() => setSellingType('normal')}
+                className={`px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  sellingType === 'normal'
+                    ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413]'
+                    : 'text-[#4B5563] dark:text-[#A39F97] hover:bg-[#EFECE6]'
+                }`}
+              >
+                Disabled
               </button>
             </div>
+          </div>
 
-            {sellingType === 'zenze_unlock' && (
-              <div className="p-4 rounded-lg border border-[#10B981]/40 bg-[#ECFDF5]/60 space-y-3">
-                <div className="max-w-xs">
-                  <label
-                    htmlFor="special-unlock-price"
-                    className="block text-xs font-semibold text-[#064E3B] mb-1"
-                  >
-                    Special Unlock Price (₹) *
-                  </label>
-                  <input
-                    id="special-unlock-price"
-                    type="number"
-                    min={1}
-                    step="1"
-                    required
-                    value={specialUnlockPriceInput}
-                    onChange={(e) => setSpecialUnlockPriceInput(e.target.value)}
-                    placeholder="Lower than original price"
-                    className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/30 bg-white"
-                  />
+          {sellingType === 'zenze_unlock' && (() => {
+            const effectiveBase =
+              priceDisplayMode === 'selling_price' ? numericSellingPrice : breakdownTotal;
+            const d1 = Math.max(0, Math.round(Number(discountUnder2mInput) || 0));
+            const d2 = Math.max(0, Math.round(Number(discount2To5mInput) || 0));
+            const d3 = Math.max(0, Math.round(Number(discount5To7mInput) || 0));
+            return (
+              <div className="p-4 rounded-xl border border-[#0F6B4E]/30 bg-[#ECFDF5]/60 dark:bg-[#064E3B]/20 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="unlock-discount-0-2"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      0–2 Minutes – Discount Amount (₹)
+                    </label>
+                    <input
+                      id="unlock-discount-0-2"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={discountUnder2mInput}
+                      onChange={(e) => setDiscountUnder2mInput(e.target.value)}
+                      placeholder="150"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    {effectiveBase > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                        Net: {formatINR(Math.max(0, effectiveBase - d1))}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="unlock-discount-2-4"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      2–4 Minutes – Discount Amount (₹)
+                    </label>
+                    <input
+                      id="unlock-discount-2-4"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={discount2To5mInput}
+                      onChange={(e) => setDiscount2To5mInput(e.target.value)}
+                      placeholder="100"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    {effectiveBase > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                        Net: {formatINR(Math.max(0, effectiveBase - d2))}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="unlock-discount-4-5"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      4–5 Minutes – Discount Amount (₹)
+                    </label>
+                    <input
+                      id="unlock-discount-4-5"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={discount5To7mInput}
+                      onChange={(e) => setDiscount5To7mInput(e.target.value)}
+                      placeholder="70"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    {effectiveBase > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                        Net: {formatINR(Math.max(0, effectiveBase - d3))}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
-            )}
-          </div>
+            );
+          })()}
         </section>
 
         {/* 4. Details (Optional) */}

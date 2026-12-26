@@ -46,11 +46,9 @@ import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
-import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
 import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
-  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
 } from '../shared/checkoutValidation';
 import {
   DELIVERY_DELAYED_CUSTOMER_MESSAGE,
@@ -372,10 +370,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [addrPhone, setAddrPhone] = useState('');
   const [addrLine1, setAddrLine1] = useState('');
   const [addrLine2, setAddrLine2] = useState('');
-  const [addrPostalCode, setAddrPostalCode] = useState('');
-  const { checkPinCode: checkAccountPinCode, loading: loadingServiceAreas } =
-    useServiceablePinCodes();
-  const accountPinCheck = checkAccountPinCode(addrPostalCode);
   const [addrIsDefault, setAddrIsDefault] = useState(false);
   const [savingAddress, setSavingAddress] = useState(false);
 
@@ -563,7 +557,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrPhone(customerUser?.phone || '');
     setAddrLine1('');
     setAddrLine2('');
-    setAddrPostalCode('');
     setAddrIsDefault((overview?.addresses.length || 0) === 0);
     setShowAddressForm(true);
   };
@@ -575,7 +568,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrPhone(addr.phone);
     setAddrLine1(addr.line1);
     setAddrLine2(addr.line2 || '');
-    setAddrPostalCode(addr.postalCode);
     setAddrIsDefault(addr.isDefault);
     setShowAddressForm(true);
   };
@@ -583,14 +575,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
-    if (loadingServiceAreas) {
-      showToast('Checking Hyderabad delivery availability. Please try again in a moment.');
-      return;
-    }
-    if (!accountPinCheck.serviceable) {
-      showToast(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
-      return;
-    }
     setSavingAddress(true);
     try {
       const payload = {
@@ -601,7 +585,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         line2: addrLine2,
         city: ALLOWED_DELIVERY_CITY,
         state: ALLOWED_DELIVERY_STATE,
-        postalCode: addrPostalCode.trim(),
+        ...(editingAddressId ? {} : { postalCode: '' }),
         isDefault: addrIsDefault,
       };
       if (editingAddressId) {
@@ -1290,7 +1274,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
                           />
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-[11px] text-[#57544F] mb-1">City</label>
                             <div className="relative">
@@ -1317,37 +1301,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               <Lock className="w-3.5 h-3.5 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                             </div>
                           </div>
-                          <div>
-                            <label className="block text-[11px] text-[#57544F] mb-1">PIN Code</label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={6}
-                              required
-                              value={addrPostalCode}
-                              onChange={(e) => setAddrPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                              placeholder="6-digit PIN"
-                              className={`w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border bg-white dark:bg-[#16161A] ${
-                                addrPostalCode.length === 6 && !loadingServiceAreas && !accountPinCheck.serviceable
-                                  ? 'border-[#DC2626] dark:border-[#F87171]'
-                                  : 'border-[#E8E4DC] dark:border-[#27272C]'
-                              }`}
-                            />
-                          </div>
                         </div>
-                        {accountPinCheck.message && (
-                          <p
-                            className={`text-[11px] font-medium ${
-                              accountPinCheck.serviceable
-                                ? 'text-[#15803D] dark:text-[#86EFAC]'
-                                : addrPostalCode.length === 6 && !loadingServiceAreas
-                                  ? 'text-[#DC2626] dark:text-[#FCA5A5]'
-                                  : 'text-[#6B6862] dark:text-[#A39F97]'
-                            }`}
-                          >
-                            {accountPinCheck.message}
-                          </p>
-                        )}
                         <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                           <input
                             type="checkbox"
@@ -1423,7 +1377,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             </div>
                             <p className="text-xs text-[#6B6862] dark:text-[#A39F97] break-words">
                               {addr.line1}
-                              {addr.line2 ? `, ${addr.line2}` : ''}, {addr.city}, {addr.state} — {addr.postalCode}
+                              {addr.line2 ? `, ${addr.line2}` : ''}, {addr.city}, {addr.state}{addr.postalCode ? ` — ${addr.postalCode}` : ''}
                             </p>
                           </div>
                         ))}

@@ -11,10 +11,13 @@ import {
   Gamepad2,
   Layers,
   Play,
+  Plus,
+  Power,
   Save,
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,9 +34,12 @@ import { formatINR } from '../../lib/format';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import {
+  AVAILABLE_GAME_ENGINES,
   GAME_LIBRARY_CATEGORIES,
   isSafeMediaUrl,
+  type GameEngineKey,
   type GameLibraryRecord,
+  type GameUsageDetails,
 } from '../../shared/gameLibrary';
 import type {
   MysteryMissionAdminOverview,
@@ -197,6 +203,22 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
   // Isolated Admin Survival Sprint 3D test play overlay
   const [ssTestSession, setSsTestSession] = useState<SSSessionData | null>(null);
 
+  // ==================== CREATE / DELETE / QUICK TOGGLE STATE ====================
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [newGameTitle, setNewGameTitle] = useState('');
+  const [newGameCover, setNewGameCover] = useState('');
+  const [newGameDesc, setNewGameDesc] = useState('');
+  const [newGameCategory, setNewGameCategory] = useState<string>(GAME_LIBRARY_CATEGORIES[0]);
+  const [newGameEngineKey, setNewGameEngineKey] = useState<GameEngineKey>('mystery_mission');
+  const [newGameEngineRef, setNewGameEngineRef] = useState('1');
+  const [newGameStatus, setNewGameStatus] = useState<'draft' | 'published'>('published');
+  const [creatingGame, setCreatingGame] = useState(false);
+  const [uploadingNewCover, setUploadingNewCover] = useState(false);
+  const [newCoverUploadState, setNewCoverUploadState] = useState<UploadProgressState | null>(null);
+  const [togglingGameId, setTogglingGameId] = useState<number | null>(null);
+  const [deleteUsage, setDeleteUsage] = useState<GameUsageDetails | null>(null);
+  const [deletingGame, setDeletingGame] = useState(false);
+
   const hydrateMmForms = useCallback((data: MysteryMissionAdminOverview) => {
     setMmTitle(data.game.title);
     setMmCover(data.game.coverImageUrl);
@@ -289,9 +311,10 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
     void loadAll();
   }, [loadAll]);
 
-  const handleCoverUpload = async (file: File, target: 'mm' | 'gm') => {
+  const handleCoverUpload = async (file: File, target: 'mm' | 'gm' | 'new') => {
     if (target === 'mm') setUploadingMmCover(true);
-    else setUploadingGmCover(true);
+    else if (target === 'gm') setUploadingGmCover(true);
+    else setUploadingNewCover(true);
     setError(null);
     try {
       const res = await uploadMediaFile({
@@ -300,15 +323,123 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
         endpoint: '/api/admin/upload-image',
         purpose: 'admin_media',
         allowedKind: 'image_or_video',
-        onProgress: (state) => (target === 'mm' ? setMmUploadState(state) : setGmUploadState(state)),
+        onProgress: (state) => {
+          if (target === 'mm') setMmUploadState(state);
+          else if (target === 'gm') setGmUploadState(state);
+          else setNewCoverUploadState(state);
+        },
       });
       if (target === 'mm') setMmCover(res.url);
-      else setGmCover(res.url);
+      else if (target === 'gm') setGmCover(res.url);
+      else setNewGameCover(res.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Cover image upload failed.');
     } finally {
       if (target === 'mm') setUploadingMmCover(false);
-      else setUploadingGmCover(false);
+      else if (target === 'gm') setUploadingGmCover(false);
+      else setUploadingNewCover(false);
+    }
+  };
+
+  const handleQuickToggleStatus = async (libGame: GameLibraryRecord) => {
+    const nextStatus = libGame.status === 'published' ? 'draft' : 'published';
+    setTogglingGameId(libGame.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/admin/game-library/${libGame.id}`, {
+        method: 'PUT',
+        token: token || undefined,
+        body: { status: nextStatus },
+      });
+      setFeedback(
+        `${libGame.title} is now ${nextStatus === 'published' ? 'Active (available in ZENZE UNLOCK rotation)' : 'Inactive (excluded from ZENZE UNLOCK)'}.`
+      );
+      await loadAll();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update game status.');
+    } finally {
+      setTogglingGameId(null);
+    }
+  };
+
+  const handleCreateNewGame = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    if (newGameTitle.trim().length < 2) {
+      setError('Game title must be at least 2 characters.');
+      return;
+    }
+    if (newGameCover.trim() && !isSafeMediaUrl(newGameCover)) {
+      setError('Cover image must be an uploaded path or valid http/https URL.');
+      return;
+    }
+    setCreatingGame(true);
+    try {
+      const res = await apiRequest<{ game: GameLibraryRecord }>('/api/admin/game-library', {
+        method: 'POST',
+        token: token || undefined,
+        body: {
+          title: newGameTitle.trim(),
+          coverImageUrl: newGameCover.trim(),
+          description: newGameDesc.trim(),
+          category: newGameCategory,
+          engineKey: newGameEngineKey,
+          engineRef: newGameEngineKey === 'mystery_world' ? newGameEngineRef : '',
+          status: newGameStatus,
+        },
+      });
+      setCreateModalOpen(false);
+      setNewGameTitle('');
+      setNewGameCover('');
+      setNewGameDesc('');
+      setNewGameEngineKey('mystery_mission');
+      setNewGameEngineRef('1');
+      setNewGameStatus('published');
+      setNewCoverUploadState(null);
+      setFeedback(`Created game "${res.game.title}".`);
+      await loadAll();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create game.');
+    } finally {
+      setCreatingGame(false);
+    }
+  };
+
+  const handleRequestDeleteGame = async (gameId: number) => {
+    setError(null);
+    try {
+      const usage = await apiRequest<GameUsageDetails>(
+        `/api/admin/game-library/${gameId}/usage`,
+        { token: token || undefined }
+      );
+      setDeleteUsage(usage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to check game usage.');
+    }
+  };
+
+  const handleConfirmDeleteGame = async () => {
+    if (!deleteUsage) return;
+    setDeletingGame(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/game-library/${deleteUsage.gameId}?confirmed=true`, {
+        method: 'DELETE',
+        token: token || undefined,
+      });
+      setFeedback(`Deleted game "${deleteUsage.title}".`);
+      setDeleteUsage(null);
+      setSelectedView('overview');
+      await loadAll();
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete game.');
+    } finally {
+      setDeletingGame(false);
     }
   };
 
@@ -625,16 +756,30 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
       {/* ==================== OVERVIEW: ALL INTEGRATED GAMES ==================== */}
       {selectedView === 'overview' && (
         <div className="space-y-6">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <Gamepad2 className="w-5 h-5 text-[#8C1D2F] dark:text-[#E06D7E]" />
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-wide text-[#141413] dark:text-[#F5F3EE]">
-                Game Management
-              </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <Gamepad2 className="w-5 h-5 text-[#8C1D2F] dark:text-[#E06D7E]" />
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-wide text-[#141413] dark:text-[#F5F3EE]">
+                  Game Management
+                </h2>
+              </div>
+              <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] mt-1">
+                Manage all ZENZE 3D games in one place. Every Active game automatically joins the fair random rotation for ZENZE UNLOCK in the customer&apos;s Cart.
+              </p>
             </div>
-            <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97] mt-1">
-              Manage all integrated ZENZE 3D games in one central place. Click any game card to edit settings, inspect missions/levels, test play inside Admin, and assign eligible products. Games launch exclusively inside the customer&apos;s Cart.
-            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setCreateModalOpen(true);
+              }}
+              data-testid="add-new-game-btn"
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F6B4E] hover:bg-[#0B543D] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add New Game
+            </button>
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -683,19 +828,34 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
                       </div>
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-                    <div className="absolute top-3.5 left-3.5 flex items-center gap-2">
-                      <span
-                        className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded ${
-                          libGame.status === 'published'
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-[#2B2B31] text-[#E5E2DB]'
-                        }`}
+                    <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded ${
+                            libGame.status === 'published'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#2B2B31] text-[#E5E2DB]'
+                          }`}
+                        >
+                          {libGame.status === 'published' ? 'Active' : 'Inactive'}
+                        </span>
+                        <span className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-[#0B0B0D]/85 text-[#D8BA73] border border-[#C6A769]/60">
+                          {isSurvival ? '50 Levels · 1 Life · 7:00' : isMission ? '5 Levels' : isGrand ? '4 Stages · 10 Hostiles' : libGame.category}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={togglingGameId === libGame.id}
+                        data-testid={`toggle-game-status-${libGame.slug}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleQuickToggleStatus(libGame);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black/75 hover:bg-black text-white border border-white/25 text-[10px] font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-50"
                       >
-                        {libGame.status === 'published' ? 'Active' : 'Inactive'}
-                      </span>
-                      <span className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-[#0B0B0D]/85 text-[#D8BA73] border border-[#C6A769]/60">
-                        {isSurvival ? '50 Levels · 1 Life · 7:00' : isMission ? '5 Levels' : isGrand ? '4 Stages · 10 Hostiles' : libGame.category}
-                      </span>
+                        <Power className="w-3 h-3" />
+                        {libGame.status === 'published' ? 'Unpublish' : 'Publish'}
+                      </button>
                     </div>
                     <div className="absolute bottom-3.5 left-4 right-4 text-white flex items-end justify-between gap-3">
                       <div className="min-w-0">
@@ -1180,17 +1340,30 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
                 </div>
               </div>
 
-              {genericDetail.game.engineKey === 'grand_meridian' && (
-                <button
-                  type="button"
-                  onClick={() => setGmTestOpen(true)}
-                  data-testid="admin-play-grand-meridian-btn"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#8C1D2F] hover:bg-[#701625] text-white border border-[#C6A769]/60 text-xs font-bold uppercase tracking-[0.14em] transition-colors cursor-pointer shrink-0"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  Play Game (Test)
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {genericDetail.game.engineKey === 'grand_meridian' && (
+                  <button
+                    type="button"
+                    onClick={() => setGmTestOpen(true)}
+                    data-testid="admin-play-grand-meridian-btn"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#8C1D2F] hover:bg-[#701625] text-white border border-[#C6A769]/60 text-xs font-bold uppercase tracking-[0.14em] transition-colors cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    Play Game (Test)
+                  </button>
+                )}
+                {!genericDetail.game.isSystem && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestDeleteGame(genericDetail.game.id)}
+                    data-testid="admin-delete-game-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/30 text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/25 text-xs text-amber-900 dark:text-amber-200">
@@ -1565,6 +1738,209 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
           }}
           onExit={() => setSsTestSession(null)}
         />
+      )}
+
+      {/* ==================== ADD NEW GAME MODAL ==================== */}
+      {createModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-game-modal-title"
+          className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[2px]"
+        >
+          <form
+            onSubmit={(e) => void handleCreateNewGame(e)}
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#C6A769]/60 bg-white dark:bg-[#16161A] shadow-2xl p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
+              <h3 id="add-game-modal-title" className="font-display text-xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Add New Game
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold">Game Title *</span>
+                <input
+                  type="text"
+                  required
+                  value={newGameTitle}
+                  onChange={(e) => setNewGameTitle(e.target.value)}
+                  placeholder="e.g. Obsidian Vault Run"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold">Category</span>
+                  <select
+                    value={newGameCategory}
+                    onChange={(e) => setNewGameCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                  >
+                    {GAME_LIBRARY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold">Status</span>
+                  <select
+                    value={newGameStatus}
+                    onChange={(e) => setNewGameStatus(e.target.value === 'published' ? 'published' : 'draft')}
+                    className="w-full px-3 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                  >
+                    <option value="published">Active (Published)</option>
+                    <option value="draft">Inactive (Draft)</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold">Internal Playable Engine *</span>
+                <select
+                  value={newGameEngineKey}
+                  onChange={(e) => {
+                    const nextKey = e.target.value as GameEngineKey;
+                    setNewGameEngineKey(nextKey);
+                    const opt = AVAILABLE_GAME_ENGINES.find((o) => o.key === nextKey);
+                    if (opt) setNewGameCategory(opt.defaultCategory);
+                  }}
+                  className="w-full px-3 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                >
+                  {AVAILABLE_GAME_ENGINES.map((eng) => (
+                    <option key={eng.key} value={eng.key}>{eng.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              {newGameEngineKey === 'mystery_world' && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold">Mystery World Number (1–50) *</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={newGameEngineRef}
+                    onChange={(e) => setNewGameEngineRef(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                  />
+                </label>
+              )}
+
+              <div className="space-y-2">
+                <span className="text-xs font-semibold block">Cover Image (Optional)</span>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#D4CFC5] dark:border-[#34343B] text-xs font-semibold hover:border-[#0F6B4E] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingNewCover ? 'Uploading...' : 'Upload Cover'}</span>
+                    <input
+                      type="file"
+                      accept={ALLOWED_MEDIA_ACCEPT}
+                      className="hidden"
+                      disabled={uploadingNewCover}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleCoverUpload(f, 'new');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newGameCover}
+                    onChange={(e) => setNewGameCover(e.target.value)}
+                    placeholder="/challenge-art/... or https://..."
+                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                  />
+                </div>
+                {newCoverUploadState && <UploadStatusIndicator state={newCoverUploadState} />}
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold">Description</span>
+                <textarea
+                  rows={3}
+                  value={newGameDesc}
+                  onChange={(e) => setNewGameDesc(e.target.value)}
+                  placeholder="Short internal description for Admin..."
+                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E8E4DC] dark:border-[#27272C]">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-[#D4CFC5] dark:border-[#34343B] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingGame || uploadingNewCover}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#0F6B4E] hover:bg-[#0B543D] text-white text-xs font-bold uppercase tracking-wider disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {creatingGame ? 'Creating...' : 'Create Game'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== DELETE GAME CONFIRMATION MODAL ==================== */}
+      {deleteUsage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[2px]"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-400/50 bg-white dark:bg-[#16161A] shadow-2xl p-6 space-y-4">
+            <h3 className="font-display text-lg font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Delete &ldquo;{deleteUsage.title}&rdquo;?
+            </h3>
+            {deleteUsage.canDelete ? (
+              <p className="text-xs sm:text-sm text-[#57544F] dark:text-[#B5B0A8]">
+                This removes the game from Game Management permanently. Existing customer reward history remains untouched.
+              </p>
+            ) : (
+              <p className="text-xs sm:text-sm text-red-700 dark:text-red-300 font-medium">
+                {deleteUsage.blockReason}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteUsage(null)}
+                className="px-4 py-2 rounded-lg border border-[#D4CFC5] dark:border-[#34343B] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              {deleteUsage.canDelete && (
+                <button
+                  type="button"
+                  disabled={deletingGame}
+                  onClick={() => void handleConfirmDeleteGame()}
+                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                >
+                  {deletingGame ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

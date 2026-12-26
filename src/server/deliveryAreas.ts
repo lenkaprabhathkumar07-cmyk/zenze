@@ -78,7 +78,17 @@ export function validateHyderabadDeliveryArea(input: {
   if (!isAllowedHyderabadLocation(input.city, input.state)) {
     return { ok: false, error: UNSUPPORTED_DELIVERY_AREA_MESSAGE };
   }
-  const pincode = normalizeIndianPinCode(input.postalCode);
+  const rawPin = String(input.postalCode ?? '').trim();
+  if (!rawPin) {
+    return {
+      ok: true,
+      city: ALLOWED_DELIVERY_CITY,
+      state: ALLOWED_DELIVERY_STATE,
+      postalCode: '',
+      areaName: '',
+    };
+  }
+  const pincode = normalizeIndianPinCode(rawPin);
   if (!pincode) {
     return { ok: false, error: UNSUPPORTED_DELIVERY_AREA_MESSAGE };
   }

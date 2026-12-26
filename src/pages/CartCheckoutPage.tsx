@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Play, RotateCcw, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowRight, Banknote, CheckCircle2, ExternalLink, Lock, MapPin, Minus, Plus, Phone, Ruler, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import {
   CartZenzeUnlockSection,
@@ -12,13 +12,10 @@ import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
-import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
 import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
-  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
   validateCheckoutAddress,
-  validatePickupLocationCoordinates,
 } from '../shared/checkoutValidation';
 import { normalizeIpAddressInput } from '../shared/ipAddress';
 import {
@@ -129,25 +126,8 @@ export function CartCheckoutPage() {
   const [street, setStreet] = useState('');
   const [area, setArea] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [pickupLocationCoordinates, setPickupLocationCoordinates] = useState('');
   const [ipAddress, setIpAddress] = useState('');
   const [ipAttempted, setIpAttempted] = useState(false);
-  const { checkPinCode, loading: loadingServiceAreas, pincodes: serviceablePinCodes } =
-    useServiceablePinCodes();
-  const pinCheck = checkPinCode(postalCode);
-  const [tutorialVideoStatus, setTutorialVideoStatus] = useState<{
-    checked: boolean;
-    available: boolean;
-    videoUrl: string | null;
-  }>({
-    checked: false,
-    available: false,
-    videoUrl: null,
-  });
-  const [videoPlaying, setVideoPlaying] = useState(false);
-  const [videoEnded, setVideoEnded] = useState(false);
-  const tutorialVideoRef = useRef<HTMLVideoElement | null>(null);
   const [distanceKm] = useState(12);
 
   const [submitting, setSubmitting] = useState(false);
@@ -164,32 +144,6 @@ export function CartCheckoutPage() {
       setEmail((prev) => prev || customerUser.email);
     }
   }, [customerUser]);
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/checkout/pickup-tutorial-video/status', {
-      cache: 'no-store',
-      headers: { 'X-Requested-With': 'fetch' },
-    })
-      .then((r) => r.json())
-      .then((res: { available?: boolean; videoUrl?: string | null }) => {
-        if (!active) return;
-        setTutorialVideoStatus({
-          checked: true,
-          available: Boolean(res?.available && res?.videoUrl),
-          videoUrl: res?.videoUrl || null,
-        });
-        setVideoPlaying(false);
-        setVideoEnded(false);
-      })
-      .catch(() => {
-        if (!active) return;
-        setTutorialVideoStatus({ checked: true, available: false, videoUrl: null });
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (cart.length === 0) {
@@ -254,26 +208,13 @@ export function CartCheckoutPage() {
       landmark,
       streetArea: streetAreaCombined,
       city: ALLOWED_DELIVERY_CITY,
-      postalCode,
       state: ALLOWED_DELIVERY_STATE,
-      pickupLocationCoordinates,
       ipAddress: normalizeIpAddressInput(ipAddress),
     });
     if (!validation.address) {
       const msg = validation.error || 'Please enter a complete delivery address.';
       setError(msg);
       showToast(msg);
-      return;
-    }
-    if (loadingServiceAreas) {
-      const msg = 'Checking Hyderabad delivery availability. Please try again in a moment.';
-      setError(msg);
-      showToast(msg);
-      return;
-    }
-    if (!pinCheck.serviceable) {
-      setError(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
-      showToast(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
       return;
     }
 
@@ -909,44 +850,7 @@ export function CartCheckoutPage() {
                   Fixed — Telangana only.
                 </p>
               </div>
-              <div>
-                <label htmlFor="checkout-pincode" className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
-                  7. PIN Code <span className="text-[#8C1D2F]">*</span>
-                </label>
-                <input
-                  id="checkout-pincode"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  required
-                  value={postalCode}
-                  onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="6-digit Hyderabad PIN Code"
-                  className={`w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-lg border bg-[#FFFFFF] dark:bg-[#16161A] ${
-                    postalCode.length === 6 && !loadingServiceAreas && !pinCheck.serviceable
-                      ? 'border-[#DC2626] dark:border-[#F87171]'
-                      : 'border-[#E8E4DC] dark:border-[#27272C]'
-                  }`}
-                />
-                {pinCheck.message ? (
-                  <p
-                    className={`text-[11px] mt-1 font-medium ${
-                      pinCheck.serviceable
-                        ? 'text-[#15803D] dark:text-[#86EFAC]'
-                        : postalCode.length === 6 && !loadingServiceAreas
-                          ? 'text-[#DC2626] dark:text-[#FCA5A5]'
-                          : 'text-[#6B6862] dark:text-[#A39F97]'
-                    }`}
-                  >
-                    {pinCheck.message}
-                  </p>
-                ) : !loadingServiceAreas && serviceablePinCodes.length === 0 ? (
-                  <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] mt-1">
-                    {UNSUPPORTED_DELIVERY_AREA_MESSAGE}
-                  </p>
-                ) : null}
-              </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1">
                   Delivery Speed
                 </label>
@@ -958,106 +862,6 @@ export function CartCheckoutPage() {
                   <option value="standard">Standard Delivery</option>
                   <option value="express">Express Priority Courier</option>
                 </select>
-              </div>
-
-              {/* Point 8: Pickup Location Coordinates + Global Tutorial Video directly below */}
-              <div className="sm:col-span-2 space-y-3 p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]">
-                <div>
-                  <label
-                    htmlFor="checkout-pickup-coordinates"
-                    className="block text-xs font-semibold text-[#141413] dark:text-[#F5F3EE] mb-1"
-                  >
-                    8. Pickup Location Coordinates <span className="text-[#8C1D2F]">*</span>
-                  </label>
-                  <input
-                    id="checkout-pickup-coordinates"
-                    type="text"
-                    required
-                    value={pickupLocationCoordinates}
-                    onChange={(e) => setPickupLocationCoordinates(e.target.value)}
-                    placeholder="Paste your Google Maps coordinates here"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A]"
-                  />
-                  <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-1.5">
-                    Open Google Maps, find your home location, long-press the exact spot, copy the coordinates and paste them here.
-                  </p>
-                  {pickupLocationCoordinates.trim() !== '' &&
-                    validatePickupLocationCoordinates(pickupLocationCoordinates).error && (
-                      <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] mt-1">
-                        {validatePickupLocationCoordinates(pickupLocationCoordinates).error}
-                      </p>
-                    )}
-                </div>
-
-                {/* Instructional Video — rendered only when a working video is uploaded via Admin */}
-                {tutorialVideoStatus.available && tutorialVideoStatus.videoUrl && (
-                  <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        How to Find Location Coordinates &amp; Copy-Paste in ZENZE
-                      </h3>
-                      <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                        Play, pause, or replay with audio
-                      </span>
-                    </div>
-
-                    <div className="relative w-full aspect-video rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-black">
-                      <video
-                        key={tutorialVideoStatus.videoUrl}
-                        ref={tutorialVideoRef}
-                        src={tutorialVideoStatus.videoUrl}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        onPlay={() => {
-                          setVideoPlaying(true);
-                          setVideoEnded(false);
-                        }}
-                        onPause={() => setVideoPlaying(false)}
-                        onEnded={() => {
-                          setVideoPlaying(false);
-                          setVideoEnded(true);
-                        }}
-                        onError={() => {
-                          setTutorialVideoStatus((prev) => ({
-                            ...prev,
-                            available: false,
-                            videoUrl: null,
-                          }));
-                        }}
-                        className="w-full h-full object-contain"
-                      />
-                      {!videoPlaying && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const vid = tutorialVideoRef.current;
-                            if (!vid) return;
-                            if (videoEnded) vid.currentTime = 0;
-                            vid.muted = false;
-                            vid.play().catch(() => {});
-                          }}
-                          aria-label={videoEnded ? 'Replay instructional video' : 'Play instructional video'}
-                          className="absolute inset-0 flex items-center justify-center bg-black/35 hover:bg-black/45 transition-colors cursor-pointer"
-                        >
-                          <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#8C1D2F] text-white text-xs font-semibold shadow-lg">
-                            {videoEnded ? (
-                              <>
-                                <RotateCcw className="w-4 h-4" />
-                                <span>Replay Tutorial Video</span>
-                              </>
-                            ) : (
-                              <>
-                                <Play className="w-4 h-4 fill-current" />
-                                <span>Play Tutorial Video</span>
-                              </>
-                            )}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* Mandatory IP Address (Reference only — never treated as physical delivery location) */}

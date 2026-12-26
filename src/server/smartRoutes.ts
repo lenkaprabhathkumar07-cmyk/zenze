@@ -90,6 +90,8 @@ import {
   abandonCartUnlockRun,
   assertCartUnlockMysteryRunActive,
   completeCartUnlockRun,
+  confirmCartUnlockLaunch,
+  failCartUnlockLaunch,
   getAdminCartUnlockOverview,
   getCartUnlockRunByToken,
   getCartUnlockSettings,
@@ -1678,7 +1680,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       entityType: 'cart_unlock_settings',
       entityId: 'zenze_cart_unlock_settings',
       action: 'update',
-      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Guaranteed 7:00: ₹${settings.minGuaranteedRewardAfter7m}, Cap: ${settings.maxRewardCap ?? 'none'}, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
+      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Guaranteed 5:00: ₹${settings.minGuaranteedRewardAfter7m}, Cap: ${settings.maxRewardCap ?? 'none'}, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
       after: settings,
       actorEmail: req.user!.email,
     });
@@ -1698,11 +1700,13 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     const sellingPrice = Math.max(0, Math.round(Number(priceRow?.selling_price ?? 0)));
     const b = (req.body || {}) as {
       tasksEnabled?: boolean;
-      under2m?: number;
-      between2And5m?: number;
-      between5And6m?: number;
-      between6And7m?: number;
-      after7m?: number;
+      under2m?: number | string;
+      between2And5m?: number | string;
+      between4And5m?: number | string;
+      between5And7m?: number | string;
+      between5And6m?: number | string;
+      between6And7m?: number | string;
+      after7m?: number | string;
     };
     const nextEnabled = b.tasksEnabled !== undefined ? (b.tasksEnabled ? 1 : 0) : Number(prod.tasks_enabled || 0);
     const sanitizeBand = (raw: unknown, label: string, fallback: number): { val: number; err?: string } => {
@@ -1714,15 +1718,26 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       }
       return { val: num };
     };
-    const u2 = sanitizeBand(b.under2m, '0 to <2 min discount', Number(prod.unlock_discount_under_2m || 0));
+    const u2 = sanitizeBand(b.under2m, '0–2 min discount', Number(prod.unlock_discount_under_2m || 0));
     if (u2.err) { res.status(400).json({ error: u2.err }); return; }
-    const b25 = sanitizeBand(b.between2And5m, '2 to <5 min discount', Number(prod.unlock_discount_2_to_5m || 0));
+    const b25 = sanitizeBand(b.between2And5m, '2–4 min discount', Number(prod.unlock_discount_2_to_5m || 0));
     if (b25.err) { res.status(400).json({ error: b25.err }); return; }
-    const b56 = sanitizeBand(b.between5And6m, '5 to <6 min discount', Number(prod.unlock_discount_5_to_6m || 0));
+    const hasCombined45 =
+      (b.between4And5m !== undefined && b.between4And5m !== null && b.between4And5m !== '') ||
+      (b.between5And7m !== undefined && b.between5And7m !== null && b.between5And7m !== '');
+    const raw45 =
+      b.between4And5m !== undefined && b.between4And5m !== null && b.between4And5m !== ''
+        ? b.between4And5m
+        : b.between5And7m;
+    const b56 = hasCombined45
+      ? sanitizeBand(raw45, '4–5 min discount', Number(prod.unlock_discount_5_to_6m || 0))
+      : sanitizeBand(b.between5And6m, '4–5 min discount', Number(prod.unlock_discount_5_to_6m || 0));
     if (b56.err) { res.status(400).json({ error: b56.err }); return; }
-    const b67 = sanitizeBand(b.between6And7m, '6 to 7 min discount', Number(prod.unlock_discount_6_to_7m || 0));
+    const b67 = hasCombined45
+      ? b56
+      : sanitizeBand(b.between6And7m, '4–5 min discount', Number(prod.unlock_discount_6_to_7m || 0));
     if (b67.err) { res.status(400).json({ error: b67.err }); return; }
-    const a7 = sanitizeBand(b.after7m, 'After 7 min / incomplete discount', Number(prod.unlock_discount_after_7m || 0));
+    const a7 = sanitizeBand(b.after7m, 'After 5 min / incomplete discount', Number(prod.unlock_discount_after_7m || 0));
     if (a7.err) { res.status(400).json({ error: a7.err }); return; }
 
     db.prepare(
@@ -1753,6 +1768,50 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       return;
     }
     res.json({ run: result.run, session: result.session });
+  });
+
+  app.post('/api/cart-unlock/confirm-launch', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string };
+    const result = confirmCartUnlockLaunch({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to confirm game launch.',
+        status: result.status,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      alreadyActive: Boolean(result.alreadyActive),
+      run: result.run,
+      status: result.status,
+    });
+  });
+
+  app.post('/api/cart-unlock/fail-launch', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { runToken?: string; reason?: string };
+    const result = failCartUnlockLaunch({
+      runToken: String(body.runToken || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+      reason: body.reason ? String(body.reason).slice(0, 300) : null,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to cancel failed launch.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      ignoredBecauseActive: Boolean(result.ignoredBecauseActive),
+      run: result.run,
+      status: result.status,
+    });
   });
 
   app.post('/api/cart-unlock/pause', optionalAuth, (req: AuthenticatedRequest, res: Response) => {

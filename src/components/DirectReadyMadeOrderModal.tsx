@@ -6,11 +6,9 @@ import { SmartImage } from './SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
-import { useServiceablePinCodes } from '../lib/useServiceablePinCodes';
 import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
-  UNSUPPORTED_DELIVERY_AREA_MESSAGE,
 } from '../shared/checkoutValidation';
 import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
 import { validateRequiredIpAddress } from '../shared/ipAddress';
@@ -87,11 +85,8 @@ export function DirectReadyMadeOrderModal({
   const [street, setStreet] = useState('');
   const [area, setArea] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [postalCode, setPostalCode] = useState('');
   const [ipAddress, setIpAddress] = useState('');
   const [ipAttempted, setIpAttempted] = useState(false);
-  const { checkPinCode, loading: loadingServiceAreas } = useServiceablePinCodes();
-  const pinCheck = checkPinCode(postalCode);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = React.useRef(false);
   const idempotencyKeyRef = React.useRef<string>('');
@@ -126,7 +121,6 @@ export function DirectReadyMadeOrderModal({
     const cleanStreet = street.trim();
     const cleanArea = area.trim();
     const cleanLandmark = landmark.trim();
-    const cleanPin = postalCode.trim();
 
     if (cleanName.length < 2) {
       setErrorMsg('Please enter your Full Name.');
@@ -148,20 +142,12 @@ export function DirectReadyMadeOrderModal({
       setErrorMsg('Please enter your Street and Area.');
       return;
     }
-    if (loadingServiceAreas) {
-      setErrorMsg('Checking Hyderabad delivery availability. Please try again in a moment.');
-      return;
-    }
-    if (!pinCheck.serviceable) {
-      setErrorMsg(UNSUPPORTED_DELIVERY_AREA_MESSAGE);
-      return;
-    }
     const cleanAddress = [
       cleanHouse,
       cleanStreet,
       cleanArea,
       cleanLandmark ? `Landmark: ${cleanLandmark}` : '',
-      `${ALLOWED_DELIVERY_CITY}, ${ALLOWED_DELIVERY_STATE} - ${cleanPin}`,
+      `${ALLOWED_DELIVERY_CITY}, ${ALLOWED_DELIVERY_STATE}`,
     ]
       .filter(Boolean)
       .join(', ');
@@ -213,7 +199,6 @@ export function DirectReadyMadeOrderModal({
           landmark: cleanLandmark,
           city: ALLOWED_DELIVERY_CITY,
           state: ALLOWED_DELIVERY_STATE,
-          postalCode: cleanPin,
           fullDeliveryAddress: cleanAddress,
           ipAddress: ipValidation.value,
         },
@@ -451,7 +436,7 @@ export function DirectReadyMadeOrderModal({
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">City *</label>
                   <div className="relative">
@@ -478,37 +463,7 @@ export function DirectReadyMadeOrderModal({
                     <Lock className="w-3 h-3 text-[#6B6862] absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                   </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">PIN Code *</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    value={postalCode}
-                    onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="6-digit PIN"
-                    className={`w-full px-3 py-2 text-xs sm:text-sm font-mono-tabular rounded-lg border bg-[#FAF9F7] dark:bg-[#0E0E10] ${
-                      postalCode.length === 6 && !loadingServiceAreas && !pinCheck.serviceable
-                        ? 'border-[#DC2626] dark:border-[#F87171]'
-                        : 'border-[#E8E4DC] dark:border-[#27272C]'
-                    }`}
-                  />
-                </div>
               </div>
-              {pinCheck.message && (
-                <p
-                  className={`text-[11px] font-medium ${
-                    pinCheck.serviceable
-                      ? 'text-[#15803D] dark:text-[#86EFAC]'
-                      : postalCode.length === 6 && !loadingServiceAreas
-                        ? 'text-[#DC2626] dark:text-[#FCA5A5]'
-                        : 'text-[#6B6862] dark:text-[#A39F97]'
-                  }`}
-                >
-                  {pinCheck.message}
-                </p>
-              )}
             </div>
 
             <div className="space-y-2.5">

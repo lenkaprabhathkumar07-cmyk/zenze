@@ -923,6 +923,13 @@ export class SurvivalSprintEngine {
     this.scheduleNextTick();
   };
 
+  public syncServerExpiresAt(expiresAtIso: string): void {
+    const ms = Date.parse(expiresAtIso);
+    if (Number.isFinite(ms) && ms > 0) {
+      this.expiresAtMs = ms;
+    }
+  }
+
   private getRemainingSec(): number {
     const serverNow = Date.now() + this.serverOffsetMs;
     return Math.max(0, (this.expiresAtMs - serverNow) / 1000);

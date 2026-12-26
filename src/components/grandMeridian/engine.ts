@@ -1,26 +1,40 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
-  GM_AMMO_DROP_AMOUNT,
+  consumeAmmoFromSlot,
+  createInitialMatchAmmoSlots,
+  getTotalAmmoAllocated,
+  getTotalAmmoRemaining,
+  GM_BULLETS_PER_PLAYER,
+  GM_CROUCH_SPEED_MULT,
   GM_ENEMY_BULLET_DAMAGE,
   GM_ENEMY_COUNT,
   GM_ENEMY_HITS_TO_DEFEAT,
+  GM_GRAVITY,
   GM_HERO_DASH_COOLDOWN_SEC,
   GM_HERO_DASH_DURATION_SEC,
   GM_HERO_FIRE_COOLDOWN_SEC,
+  GM_HERO_JUMP_VELOCITY,
   GM_HERO_MAX_HP,
   GM_HERO_STARTING_AMMO,
   GM_MISSION_TIME_LIMIT_SEC,
-  GM_PICKUP_RANGE,
   GM_RELOAD_DURATION_SEC,
+  GM_TOTAL_MATCH_AMMO,
   INITIAL_ENEMY_CONFIGS,
+  loadSavedGMGraphicsQuality,
+  loadSavedGMLookSensitivity,
+  saveGMGraphicsQuality,
+  saveGMLookSensitivity,
   type GMCoverObstacle,
   type GMEnemyAIState,
   type GMEnemyArchetype,
   type GMGameOverReason,
   type GMGamePhase,
+  type GMGraphicsQuality,
   type GMHudState,
   type GMIntroScene,
+  type GMMatchStatus,
+  type GMPlayerAmmoSlot,
   type GMSavedEnemy,
   type GMSavedPickup,
   type GrandMeridianSnapshot,
@@ -52,12 +66,66 @@ const ARENA_HALF_D = 15.8;
 const HERO_RADIUS = 0.52;
 const ENEMY_RADIUS = 0.48;
 
+interface GMQualityProfile {
+  dprCap: number;
+  shadows: boolean;
+  shadowMapSize: number;
+  maxSparks: number;
+  maxSmoke: number;
+  maxTracers: number;
+  maxRings: number;
+  showAmbientSmoke: boolean;
+  useMuzzleLight: boolean;
+  envIntensityMult: number;
+}
+
+const QUALITY_PROFILES: Record<GMGraphicsQuality, GMQualityProfile> = {
+  low: {
+    dprCap: 1.0,
+    shadows: false,
+    shadowMapSize: 512,
+    maxSparks: 24,
+    maxSmoke: 10,
+    maxTracers: 8,
+    maxRings: 4,
+    showAmbientSmoke: false,
+    useMuzzleLight: false,
+    envIntensityMult: 0.72,
+  },
+  medium: {
+    dprCap: 1.35,
+    shadows: true,
+    shadowMapSize: 1024,
+    maxSparks: 48,
+    maxSmoke: 20,
+    maxTracers: 14,
+    maxRings: 6,
+    showAmbientSmoke: true,
+    useMuzzleLight: true,
+    envIntensityMult: 0.9,
+  },
+  high: {
+    dprCap: 2.0,
+    shadows: true,
+    shadowMapSize: 2048,
+    maxSparks: 84,
+    maxSmoke: 34,
+    maxTracers: 20,
+    maxRings: 10,
+    showAmbientSmoke: true,
+    useMuzzleLight: true,
+    envIntensityMult: 1.0,
+  },
+};
+
 // Pre-allocated scratch math objects (zero GC per frame)
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
 const _vD = new THREE.Vector3();
 const _vDir = new THREE.Vector3();
+const _vMid = new THREE.Vector3();
+const _upVec = new THREE.Vector3(0, 1, 0);
 const _camPosTarget = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
 const _camLookCur = new THREE.Vector3();
@@ -75,6 +143,7 @@ interface EnemyRuntime {
   z: number;
   yaw: number;
   hp: number;
+  ammoRemaining: number; // strictly 10 -> 0 per combatant, never auto-refilled
   aiState: GMEnemyAIState;
   coverIndex: number;
   targetX: number;
@@ -100,8 +169,8 @@ interface PickupRuntime {
 }
 
 interface TracerFX {
-  line: THREE.Line;
-  mat: THREE.LineBasicMaterial;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
 }
@@ -109,6 +178,25 @@ interface TracerFX {
 interface SparkFX {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface SmokeFX {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  vel: THREE.Vector3;
+  startScale: number;
+  endScale: number;
+  baseOpacity: number;
+  life: number;
+  maxLife: number;
+}
+
+interface ShockRingFX {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  maxScale: number;
   life: number;
   maxLife: number;
 }
@@ -225,7 +313,12 @@ export class GrandMeridianEngine {
 
   private heroHp = GM_HERO_MAX_HP;
   private heroAmmo = GM_HERO_STARTING_AMMO;
+  private matchAmmoSlots: GMPlayerAmmoSlot[] = createInitialMatchAmmoSlots();
+  private graphicsQuality: GMGraphicsQuality = loadSavedGMGraphicsQuality();
+  private lookSensitivity: number = loadSavedGMLookSensitivity();
   private heroX = 0;
+  private heroY = 0;
+  private heroVelY = 0;
   private heroZ = 13.4;
   private heroYaw = 0; // 0 = facing -Z (into lobby)
   private targetHeroYaw = 0;
@@ -235,11 +328,16 @@ export class GrandMeridianEngine {
   private heroMuzzleTimer = 0;
   private heroRecoil = 0;
   private chandelierLights: THREE.PointLight[] = [];
+  private muzzleLight: THREE.PointLight;
+  private currentLightingMode: 'exterior' | 'interior' = 'exterior';
 
   private isReloading = false;
   private reloadTimer = 0;
   private fireCooldown = 0;
   private isAiming = false;
+  private isCrouching = false;
+  private crouchBlend = 0;
+  private isJumping = false;
   private dashTimer = 0;
   private dashCooldown = 0;
   private dashDirX = 0;
@@ -266,9 +364,14 @@ export class GrandMeridianEngine {
   private nextPickupId = 1;
   private tracers: TracerFX[] = [];
   private sparks: SparkFX[] = [];
+  private smokePuffs: SmokeFX[] = [];
+  private shockRings: ShockRingFX[] = [];
   private sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+  private tracerGeo = new THREE.CylinderGeometry(0.022, 0.008, 1, 6, 1, true);
+  private ringGeo = new THREE.RingGeometry(0.28, 0.48, 24);
   private sparkMatGold = new THREE.MeshBasicMaterial({ color: '#ffdf7e' });
   private sparkMatRed = new THREE.MeshBasicMaterial({ color: '#ff6454' });
+  private sparkMatEmber = new THREE.MeshBasicMaterial({ color: '#ff9b42' });
 
   // Input state
   private keys = new Set<string>();
@@ -372,6 +475,13 @@ export class GrandMeridianEngine {
     this.scene.add(chLightA, chLightB);
     this.chandelierLights = [chLightA, chLightB];
 
+    // Dynamic muzzle flash light pulse (toggled by quality profile, zero shadows)
+    this.muzzleLight = new THREE.PointLight('#ffca72', 0, 9.5, 2.0);
+    this.scene.add(this.muzzleLight);
+
+    // Apply initial graphics quality profile
+    this.applyGraphicsQuality(this.graphicsQuality, false);
+
     // Assets & Audio
     this.textures = createGrandMeridianTextures(this.renderer.capabilities.getMaxAnisotropy());
     this.audio = new GrandMeridianAudio();
@@ -445,6 +555,7 @@ export class GrandMeridianEngine {
         z: cfg.spawn.z,
         yaw: Math.PI, // facing entrance (+Z)
         hp: GM_ENEMY_HITS_TO_DEFEAT,
+        ammoRemaining: GM_BULLETS_PER_PLAYER,
         aiState: 'seeking_cover',
         coverIndex: cfg.coverIndex,
         targetX: slot.x,
@@ -478,13 +589,65 @@ export class GrandMeridianEngine {
 
   private clearFX(): void {
     this.tracers.forEach((t) => {
-      this.scene.remove(t.line);
-      t.line.geometry.dispose();
+      this.scene.remove(t.mesh);
       t.mat.dispose();
     });
     this.tracers = [];
     this.sparks.forEach((s) => this.scene.remove(s.mesh));
     this.sparks = [];
+    this.smokePuffs.forEach((p) => {
+      this.scene.remove(p.sprite);
+      p.mat.dispose();
+    });
+    this.smokePuffs = [];
+    this.shockRings.forEach((r) => {
+      this.scene.remove(r.mesh);
+      r.mat.dispose();
+    });
+    this.shockRings = [];
+    this.muzzleLight.intensity = 0;
+  }
+
+  public setGraphicsQuality(quality: GMGraphicsQuality): void {
+    this.graphicsQuality = quality;
+    saveGMGraphicsQuality(quality);
+    this.applyGraphicsQuality(quality, true);
+    this.emitHud();
+  }
+
+  public setLookSensitivity(value: number): void {
+    const clamped = Math.max(0.5, Math.min(2.0, Number.isFinite(value) ? value : 1.0));
+    this.lookSensitivity = clamped;
+    saveGMLookSensitivity(clamped);
+    this.emitHud();
+  }
+
+  private applyGraphicsQuality(quality: GMGraphicsQuality, refreshShadow: boolean): void {
+    const profile = QUALITY_PROFILES[quality];
+    const effectiveDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, profile.dprCap);
+    this.renderer.setPixelRatio(effectiveDpr);
+    const enableShadows = !this.isSoftwareGl && profile.shadows;
+    this.renderer.shadowMap.enabled = enableShadows;
+    this.keyLight.castShadow = enableShadows;
+    if (enableShadows && this.keyLight.shadow.mapSize.x !== profile.shadowMapSize) {
+      this.keyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+      if (this.keyLight.shadow.map) {
+        this.keyLight.shadow.map.dispose();
+        this.keyLight.shadow.map = null;
+      }
+      if (refreshShadow) this.renderer.shadowMap.needsUpdate = true;
+    }
+    this.applySceneLighting(this.currentLightingMode);
+    if (this.exterior) {
+      this.exterior.smokePuffs.forEach((p) => {
+        p.sprite.visible = profile.showAmbientSmoke;
+      });
+    }
+    if (this.interior) {
+      this.interior.smokePuffs.forEach((p) => {
+        p.sprite.visible = profile.showAmbientSmoke;
+      });
+    }
   }
 
   private setupFreshIntro(): void {
@@ -500,9 +663,12 @@ export class GrandMeridianEngine {
     this.introStopCuePlayed = false;
     this.introHandleCuePlayed = false;
 
+    this.matchAmmoSlots = createInitialMatchAmmoSlots();
     this.heroHp = GM_HERO_MAX_HP;
     this.heroAmmo = GM_HERO_STARTING_AMMO;
     this.heroX = 0;
+    this.heroY = 0;
+    this.heroVelY = 0;
     this.heroZ = 38.4;
     this.heroYaw = 0;
     this.targetHeroYaw = 0;
@@ -512,6 +678,9 @@ export class GrandMeridianEngine {
     this.reloadTimer = 0;
     this.fireCooldown = 0;
     this.isAiming = false;
+    this.isCrouching = false;
+    this.crouchBlend = 0;
+    this.isJumping = false;
     this.dashTimer = 0;
     this.dashCooldown = 0;
     this.ammoCollected = 0;
@@ -535,6 +704,8 @@ export class GrandMeridianEngine {
   }
 
   private applySceneLighting(mode: 'exterior' | 'interior'): void {
+    this.currentLightingMode = mode;
+    const envMult = QUALITY_PROFILES[this.graphicsQuality].envIntensityMult;
     if (mode === 'exterior') {
       this.scene.background = new THREE.Color('#0c1220');
       this.scene.fog = this.nightFog;
@@ -546,7 +717,7 @@ export class GrandMeridianEngine {
       this.keyLight.position.set(22, 34, 48);
       this.fillLight.color.set('#f5a65b');
       this.fillLight.intensity = 0.65;
-      this.scene.environmentIntensity = 0.45;
+      this.scene.environmentIntensity = 0.45 * envMult;
       this.chandelierLights.forEach((l) => (l.intensity = 0));
     } else {
       this.scene.background = new THREE.Color('#191412');
@@ -559,7 +730,7 @@ export class GrandMeridianEngine {
       this.keyLight.position.set(14, 18, 12);
       this.fillLight.color.set('#7ca6db');
       this.fillLight.intensity = 0.85;
-      this.scene.environmentIntensity = 0.68;
+      this.scene.environmentIntensity = 0.68 * envMult;
       this.chandelierLights.forEach((l) => (l.intensity = 28));
     }
   }
@@ -584,7 +755,7 @@ export class GrandMeridianEngine {
     _camLookCur.set(this.heroX, 1.55, this.heroZ - 8);
     this.camera.lookAt(_camLookCur);
 
-    this.showBanner('BREACH COMPLETE — ELIMINATE ALL 10 HOSTILES');
+    this.showBanner('100 BULLETS LOADED · 3 HITS PER HOSTILE · 5:00 TIMER');
     this.audio.setMusicMode('combat');
     this.emitHud();
   }
@@ -647,9 +818,12 @@ export class GrandMeridianEngine {
     this.clearFX();
     this.buildEnemiesFromConfigs();
 
+    this.matchAmmoSlots = createInitialMatchAmmoSlots();
     this.heroHp = GM_HERO_MAX_HP;
     this.heroAmmo = GM_HERO_STARTING_AMMO;
     this.heroX = 0;
+    this.heroY = 0;
+    this.heroVelY = 0;
     this.heroZ = 13.4;
     this.heroYaw = 0;
     this.targetHeroYaw = 0;
@@ -659,6 +833,9 @@ export class GrandMeridianEngine {
     this.reloadTimer = 0;
     this.fireCooldown = 0;
     this.isAiming = false;
+    this.isCrouching = false;
+    this.crouchBlend = 0;
+    this.isJumping = false;
     this.dashTimer = 0;
     this.dashCooldown = 0;
     this.hitMarkerTimer = 0;
@@ -685,7 +862,7 @@ export class GrandMeridianEngine {
     this.camera.lookAt(_camLookCur);
 
     this.lastTimestamp = performance.now();
-    this.showBanner('REVIVED — ELIMINATE ALL 10 ENEMIES (TIMER CONTINUES)');
+    this.showBanner('REVIVED — 100/100 BULLETS LOADED · 5:00 TIMER CONTINUES');
     this.audio.setMusicMode('combat');
     this.emitHud();
   }
@@ -737,7 +914,8 @@ export class GrandMeridianEngine {
     // Clamp sudden pointer-lock / touch jumps for silky camera control
     const cdx = Math.max(-80, Math.min(80, dx));
     const cdy = Math.max(-80, Math.min(80, dy));
-    const sens = this.isAiming ? 0.0028 : 0.0046;
+    const baseSens = this.isAiming ? 0.0028 : 0.0046;
+    const sens = baseSens * this.lookSensitivity;
     this.targetHeroYaw -= cdx * sens;
     this.targetCameraPitch = Math.max(-0.52, Math.min(0.4, this.targetCameraPitch - cdy * sens));
   }
@@ -750,24 +928,52 @@ export class GrandMeridianEngine {
     this.isAiming = active;
   }
 
+  public setCrouching(active: boolean): void {
+    if (this.phase !== 'playing') return;
+    if (this.isCrouching === active) return;
+    this.isCrouching = active;
+    this.audio.unlock();
+    this.audio.playCrouch();
+    this.emitHud();
+  }
+
+  public toggleCrouch(): void {
+    this.setCrouching(!this.isCrouching);
+  }
+
+  public triggerJump(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.isJumping) return;
+    this.isCrouching = false;
+    this.isJumping = true;
+    this.heroVelY = GM_HERO_JUMP_VELOCITY;
+    this.audio.playJump();
+    _vA.set(this.heroX, 0.12, this.heroZ);
+    this.spawnSmokePuff(_vA, 0.35, 1.1, 0.28, 0.36, '#cbd5e1', 0.5);
+    this.emitHud();
+  }
+
   public triggerShoot(): void {
     this.audio.unlock();
     if (this.phase !== 'playing') return;
     if (this.isReloading || this.fireCooldown > 0) return;
 
-    if (this.heroAmmo <= 0) {
+    // Enforce strict 100-bullet auto-loaded allocation: zero refills, zero shooting at 0
+    if (this.heroAmmo <= 0 || !consumeAmmoFromSlot(this.matchAmmoSlots, 1)) {
+      this.heroAmmo = 0;
       this.audio.playEmptyClick();
-      this.showBanner('OUT OF AMMO — COLLECT A CRATE (+10)');
-      this.fireCooldown = 0.25;
+      this.showBanner('OUT OF AMMO — 0/100 REMAINING');
+      this.fireCooldown = 0.28;
+      this.emitHud();
       return;
     }
 
-    this.heroAmmo -= 1;
+    this.heroAmmo = this.matchAmmoSlots[0]?.remaining ?? Math.max(0, this.heroAmmo - 1);
     this.shotsFired += 1;
     this.fireCooldown = GM_HERO_FIRE_COOLDOWN_SEC;
-    this.heroMuzzleTimer = 0.08;
+    this.heroMuzzleTimer = 0.09;
     this.heroRecoil = 1.0;
-    this.cameraShake = Math.max(this.cameraShake, 0.16);
+    this.cameraShake = Math.max(this.cameraShake, 0.18);
     this.audio.playHeroShot();
 
     // Crosshair ray from camera center
@@ -806,8 +1012,8 @@ export class GrandMeridianEngine {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (e.hp <= 0) continue;
-      const pad = 0.56;
-      const topY = e.aiState === 'in_cover' ? 1.55 : 2.02;
+      const pad = 0.58;
+      const topY = e.aiState === 'in_cover' ? 1.55 : 2.04;
       const t = rayHitsAABB(
         _rayOrigin.x,
         _rayOrigin.y,
@@ -817,7 +1023,7 @@ export class GrandMeridianEngine {
         _rayDir.z,
         e.x - pad,
         e.x + pad,
-        0.1,
+        0.08,
         topY,
         e.z - pad,
         e.z + pad,
@@ -829,42 +1035,61 @@ export class GrandMeridianEngine {
       }
     }
 
-    // Impact point for visual tracer
+    // Impact point for visual tracer & muzzle FX
     _vA.copy(_rayOrigin).addScaledVector(_rayDir, hitEnemy ? hitEnemyT : nearestWallT);
     this.hero.muzzlePoint.getWorldPosition(_vB);
-    this.spawnTracer(_vB, _vA, '#ffe49c', 0.14);
+    this.spawnTracer(_vB, _vA, '#ffe28f', 0.14);
+    this.spawnSmokePuff(_vB, 0.22, 0.85, 0.34, 0.42, '#d8d2c6', 0.85);
+
+    if (QUALITY_PROFILES[this.graphicsQuality].useMuzzleLight) {
+      this.muzzleLight.position.copy(_vB);
+      this.muzzleLight.intensity = 18;
+    }
 
     if (hitEnemy) {
       this.hitsLanded += 1;
       hitEnemy.hp = Math.max(0, hitEnemy.hp - 1);
-      hitEnemy.hitFlashTimer = 0.18;
+      hitEnemy.hitFlashTimer = 0.2;
       hitEnemy.detectedPlayer = true;
       this.updateEnemyHpPips(hitEnemy);
-      this.spawnSparks(_vA, 6, true);
+      this.spawnSparks(_vA, 8, true);
 
       const defeated = hitEnemy.hp === 0;
-      this.hitMarkerTimer = defeated ? 0.3 : 0.18;
+      this.hitMarkerTimer = defeated ? 0.32 : 0.18;
       this.hitMarkerKill = defeated;
       this.enemyHitFeedback = {
         name: hitEnemy.name,
         hp: hitEnemy.hp,
         maxHp: GM_ENEMY_HITS_TO_DEFEAT,
-        timer: 1.5,
+        timer: 1.4,
       };
       this.audio.playHitMarker(defeated);
 
       if (defeated) {
         hitEnemy.aiState = 'defeated';
         hitEnemy.rig.hpBarGroup.visible = false;
-        this.spawnAmmoDrop(hitEnemy.id, hitEnemy.x, hitEnemy.z);
-        this.showBanner(`${hitEnemy.name} DOWN — +10 AMMO CRATE DROPPED`);
+        // Tactical elimination burst VFX — NO ammo crate drop required
+        this.spawnDefeatBurst(hitEnemy.x, hitEnemy.z);
+        const remaining = this.enemies.filter((x) => x.hp > 0).length;
+        this.showBanner(
+          remaining > 0
+            ? `${hitEnemy.name} ELIMINATED · ${remaining} LEFT · ${this.heroAmmo}/${GM_HERO_STARTING_AMMO} AMMO`
+            : `${hitEnemy.name} ELIMINATED · AREA SECURED`
+        );
         this.checkVictory();
       } else {
         hitEnemy.aiState = 'staggered';
-        hitEnemy.stateTimer = 0.38;
+        hitEnemy.stateTimer = 0.36;
+        const hitsTaken = GM_ENEMY_HITS_TO_DEFEAT - hitEnemy.hp;
+        this.showBanner(`${hitEnemy.name} HIT ${hitsTaken}/${GM_ENEMY_HITS_TO_DEFEAT} · ${hitEnemy.hp}/${GM_ENEMY_HITS_TO_DEFEAT} HP`);
       }
     } else if (nearestWallT < maxDist) {
-      this.spawnSparks(_vA, 4, false);
+      this.spawnSparks(_vA, 5, false);
+      this.spawnSmokePuff(_vA, 0.24, 0.92, 0.36, 0.45, '#b8b2a8', 0.65);
+    }
+
+    if (this.heroAmmo === 0 && this.phase === 'playing') {
+      this.showBanner(`LAST ROUND FIRED — 0/${GM_HERO_STARTING_AMMO} AMMO LEFT`);
     }
 
     this.emitHud();
@@ -873,29 +1098,22 @@ export class GrandMeridianEngine {
   public triggerReload(): void {
     this.audio.unlock();
     if (this.phase !== 'playing' || this.isReloading) return;
+    // Strict rule: reloading NEVER replenishes bullets beyond remaining allocation.
     if (this.heroAmmo <= 0) {
       this.audio.playEmptyClick();
-      this.showBanner('NO RESERVE AMMO — COLLECT CRATE (+10)');
+      this.showBanner(`MAG EMPTY — 0/${GM_HERO_STARTING_AMMO}`);
+      this.emitHud();
       return;
     }
     this.isReloading = true;
     this.reloadTimer = GM_RELOAD_DURATION_SEC;
     this.audio.playReload();
+    this.showBanner(`MAG CHECK — ${this.heroAmmo}/${GM_HERO_STARTING_AMMO} BULLETS LEFT`);
     this.emitHud();
   }
 
   public triggerCollect(): void {
-    this.audio.unlock();
-    if (this.phase !== 'playing') return;
-    const target = this.findNearestPickup();
-    if (!target) return;
-    target.pickup.collected = true;
-    target.pickup.rig.root.visible = false;
-    this.heroAmmo += target.pickup.bullets; // exact +10 bullets
-    this.ammoCollected += target.pickup.bullets;
-    this.audio.playAmmoCollect();
-    this.showBanner(`+${target.pickup.bullets} ROUNDS COLLECTED`);
-    this.emitHud();
+    // Dead-body ammo collection is intentionally disabled in the 10x10 ammo ruleset.
   }
 
   public triggerDash(): void {
@@ -922,50 +1140,22 @@ export class GrandMeridianEngine {
 
     this.dashDirX = _vDir.x;
     this.dashDirZ = _vDir.z;
+    this.isCrouching = false;
     this.dashTimer = GM_HERO_DASH_DURATION_SEC;
     this.dashCooldown = GM_HERO_DASH_COOLDOWN_SEC;
     this.audio.playDash();
-  }
-
-  private spawnAmmoDrop(enemyId: number, x: number, z: number): void {
-    // Nudge slightly out of obstacles so crate is always clearly visible and reachable
-    const resolved = this.resolveCircleObstacles(x + 0.55, z + 0.35, 0.55);
-    const rig = buildAmmoPickupModel(this.textures);
-    rig.root.position.set(resolved.x, 0, resolved.z);
-    this.scene.add(rig.root);
-    this.pickups.push({
-      id: this.nextPickupId++,
-      enemyId,
-      rig,
-      x: resolved.x,
-      z: resolved.z,
-      bullets: GM_AMMO_DROP_AMOUNT,
-      collected: false,
-      bobPhase: Math.random() * Math.PI * 2,
-    });
+    _vA.set(this.heroX, 0.35, this.heroZ);
+    this.spawnSmokePuff(_vA, 0.4, 1.3, 0.32, 0.38, '#cbd5e1', 0.45);
+    this.emitHud();
   }
 
   private updateEnemyHpPips(e: EnemyRuntime): void {
+    const pipColor = e.hp >= 3 ? '#ef4444' : e.hp === 2 ? '#f59e0b' : '#facc15';
     e.rig.hpPips.forEach((pip, idx) => {
       pip.visible = idx < e.hp;
       const mat = pip.material as THREE.MeshBasicMaterial;
-      mat.color.set(e.hp === 3 ? '#ef4444' : e.hp === 2 ? '#f59e0b' : '#fde047');
+      mat.color.set(pipColor);
     });
-  }
-
-  private findNearestPickup(): { pickup: PickupRuntime; dist: number } | null {
-    let best: PickupRuntime | null = null;
-    let bestDist = GM_PICKUP_RANGE;
-    for (let i = 0; i < this.pickups.length; i++) {
-      const p = this.pickups[i];
-      if (p.collected) continue;
-      const d = Math.hypot(p.x - this.heroX, p.z - this.heroZ);
-      if (d <= bestDist) {
-        bestDist = d;
-        best = p;
-      }
-    }
-    return best ? { pickup: best, dist: bestDist } : null;
   }
 
   private showBanner(msg: string): void {
@@ -996,32 +1186,133 @@ export class GrandMeridianEngine {
   }
 
   private spawnTracer(from: THREE.Vector3, to: THREE.Vector3, color: string, life: number): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
-    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
-    const line = new THREE.Line(geo, mat);
-    this.scene.add(line);
-    this.tracers.push({ line, mat, life, maxLife: life });
+    const profile = QUALITY_PROFILES[this.graphicsQuality];
+    if (this.tracers.length >= profile.maxTracers) {
+      const oldest = this.tracers.shift();
+      if (oldest) {
+        this.scene.remove(oldest.mesh);
+        oldest.mat.dispose();
+      }
+    }
+    const dist = Math.max(0.1, from.distanceTo(to));
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.tracerGeo, mat);
+    _vMid.copy(from).add(to).multiplyScalar(0.5);
+    mesh.position.copy(_vMid);
+    _vDir.copy(to).sub(from).normalize();
+    mesh.quaternion.setFromUnitVectors(_upVec, _vDir);
+    mesh.scale.set(1, dist, 1);
+    this.scene.add(mesh);
+    this.tracers.push({ mesh, mat, life, maxLife: life });
   }
 
-  private spawnSparks(pos: THREE.Vector3, count: number, hitEnemy: boolean): void {
-    for (let i = 0; i < count; i++) {
+  private spawnSparks(pos: THREE.Vector3, count: number, hitEnemy: boolean, isEmber = false): void {
+    const profile = QUALITY_PROFILES[this.graphicsQuality];
+    const scaled = this.graphicsQuality === 'low' ? Math.max(2, Math.ceil(count * 0.5)) : count;
+    for (let i = 0; i < scaled; i++) {
+      if (this.sparks.length >= profile.maxSparks) {
+        const oldest = this.sparks.shift();
+        if (oldest) this.scene.remove(oldest.mesh);
+      }
       const mesh = new THREE.Mesh(
         this.sparkGeo,
-        hitEnemy ? this.sparkMatRed : this.sparkMatGold
+        isEmber ? this.sparkMatEmber : hitEnemy ? this.sparkMatRed : this.sparkMatGold
       );
       mesh.position.copy(pos);
       this.scene.add(mesh);
+      const speed = isEmber ? 9.0 : 6.0;
       this.sparks.push({
         mesh,
         vel: new THREE.Vector3(
-          (Math.random() - 0.5) * 6,
-          1.5 + Math.random() * 4.5,
-          (Math.random() - 0.5) * 6
+          (Math.random() - 0.5) * speed,
+          (isEmber ? 2.8 : 1.5) + Math.random() * 4.8,
+          (Math.random() - 0.5) * speed
         ),
-        life: 0.25 + Math.random() * 0.2,
-        maxLife: 0.45,
+        life: 0.25 + Math.random() * (isEmber ? 0.35 : 0.2),
+        maxLife: isEmber ? 0.6 : 0.45,
       });
     }
+  }
+
+  private spawnSmokePuff(
+    pos: THREE.Vector3,
+    startScale: number,
+    endScale: number,
+    opacity: number,
+    life: number,
+    color: string,
+    riseSpeed: number
+  ): void {
+    const profile = QUALITY_PROFILES[this.graphicsQuality];
+    if (this.smokePuffs.length >= profile.maxSmoke) {
+      const oldest = this.smokePuffs.shift();
+      if (oldest) {
+        this.scene.remove(oldest.sprite);
+        oldest.mat.dispose();
+      }
+    }
+    const mat = new THREE.SpriteMaterial({
+      map: this.textures.smokeSprite,
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(pos);
+    sprite.scale.set(startScale, startScale, 1);
+    this.scene.add(sprite);
+    this.smokePuffs.push({
+      sprite,
+      mat,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.45, riseSpeed, (Math.random() - 0.5) * 0.45),
+      startScale,
+      endScale,
+      baseOpacity: opacity,
+      life,
+      maxLife: life,
+    });
+  }
+
+  private spawnShockRing(x: number, y: number, z: number, color: string, maxScale: number, life: number): void {
+    const profile = QUALITY_PROFILES[this.graphicsQuality];
+    if (this.shockRings.length >= profile.maxRings) {
+      const oldest = this.shockRings.shift();
+      if (oldest) {
+        this.scene.remove(oldest.mesh);
+        oldest.mat.dispose();
+      }
+    }
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.ringGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, y, z);
+    this.scene.add(mesh);
+    this.shockRings.push({ mesh, mat, maxScale, life, maxLife: life });
+  }
+
+  private spawnDefeatBurst(x: number, z: number): void {
+    this.audio.playDefeatBurst();
+    this.cameraShake = Math.max(this.cameraShake, 0.28);
+    _vC.set(x, 1.05, z);
+    this.spawnSparks(_vC, 14, true, true);
+    this.spawnShockRing(x, 0.08, z, '#ff9d42', 4.6, 0.42);
+    this.spawnSmokePuff(_vC, 0.65, 2.4, 0.52, 0.85, '#3b3532', 1.35);
+    _vC.set(x + 0.3, 1.25, z - 0.2);
+    this.spawnSmokePuff(_vC, 0.45, 1.9, 0.44, 0.72, '#ffad66', 1.1);
   }
 
   private resolveCircleObstacles(x: number, z: number, radius: number): { x: number; z: number } {
@@ -1087,6 +1378,7 @@ export class GrandMeridianEngine {
       position: { x: e.x, y: 0, z: e.z },
       yaw: e.yaw,
       hp: e.hp,
+      ammoRemaining: e.ammoRemaining,
       aiState: e.aiState,
       coverIndex: e.coverIndex,
       fireCooldown: e.fireCooldown,
@@ -1107,7 +1399,7 @@ export class GrandMeridianEngine {
       introTime: this.introTime,
       heroHp: this.heroHp,
       heroAmmo: this.heroAmmo,
-      heroPosition: { x: this.heroX, y: 0, z: this.heroZ },
+      heroPosition: { x: this.heroX, y: this.heroY, z: this.heroZ },
       heroYaw: this.heroYaw,
       cameraPitch: this.cameraPitch,
       ammoCollected: this.ammoCollected,
@@ -1118,6 +1410,8 @@ export class GrandMeridianEngine {
       gameOverReason: this.gameOverReason,
       enemies,
       pickups,
+      matchAmmoSlots: this.matchAmmoSlots.map((s) => ({ ...s })),
+      graphicsQuality: this.graphicsQuality,
       savedAt: new Date().toISOString(),
     };
   }
@@ -1131,8 +1425,24 @@ export class GrandMeridianEngine {
     this.introScene = snap.introScene;
     this.introTime = snap.introTime;
     this.heroHp = Math.max(0, Math.min(GM_HERO_MAX_HP, snap.heroHp));
-    this.heroAmmo = Math.max(0, snap.heroAmmo);
+    this.heroAmmo = Math.max(0, Math.min(GM_BULLETS_PER_PLAYER, snap.heroAmmo));
+    if (Array.isArray(snap.matchAmmoSlots) && snap.matchAmmoSlots.length === 10) {
+      this.matchAmmoSlots = snap.matchAmmoSlots.map((s) => ({
+        ...s,
+        remaining: Math.max(0, Math.min(s.allocated || GM_BULLETS_PER_PLAYER, s.remaining)),
+      }));
+      this.matchAmmoSlots[0].remaining = this.heroAmmo;
+    } else {
+      this.matchAmmoSlots = createInitialMatchAmmoSlots();
+      this.matchAmmoSlots[0].remaining = this.heroAmmo;
+    }
+    if (snap.graphicsQuality === 'low' || snap.graphicsQuality === 'medium' || snap.graphicsQuality === 'high') {
+      this.graphicsQuality = snap.graphicsQuality;
+      this.applyGraphicsQuality(snap.graphicsQuality, false);
+    }
     this.heroX = snap.heroPosition.x;
+    this.heroY = 0;
+    this.heroVelY = 0;
     this.heroZ = snap.heroPosition.z;
     this.heroYaw = snap.heroYaw;
     this.targetHeroYaw = snap.heroYaw;
@@ -1142,20 +1452,24 @@ export class GrandMeridianEngine {
     this.shotsFired = snap.shotsFired;
     this.hitsLanded = snap.hitsLanded;
     this.elapsedSec = snap.elapsedSec;
-    this.remainingSec = snap.remainingSec;
+    this.remainingSec = Math.max(0, Math.min(GM_MISSION_TIME_LIMIT_SEC, snap.remainingSec));
     this.gameOverReason = snap.gameOverReason;
 
     this.hero.root.position.set(this.heroX, 0, this.heroZ);
     this.hero.root.rotation.y = this.heroYaw;
 
-    // Restore enemies
+    // Restore enemies (clamp HP to 3-hit rule cleanly)
     snap.enemies.forEach((se, idx) => {
       const target = this.enemies[idx];
       if (!target) return;
       target.x = se.position.x;
       target.z = se.position.z;
       target.yaw = se.yaw;
-      target.hp = se.hp;
+      target.hp = se.hp > 0 ? Math.min(GM_ENEMY_HITS_TO_DEFEAT, se.hp) : 0;
+      target.ammoRemaining =
+        typeof se.ammoRemaining === 'number'
+          ? Math.max(0, Math.min(GM_BULLETS_PER_PLAYER, se.ammoRemaining))
+          : GM_BULLETS_PER_PLAYER;
       target.aiState = se.aiState;
       target.coverIndex = se.coverIndex;
       target.fireCooldown = se.fireCooldown;
@@ -1171,24 +1485,8 @@ export class GrandMeridianEngine {
       }
     });
 
-    // Restore pickups
-    snap.pickups.forEach((sp) => {
-      const rig = buildAmmoPickupModel(this.textures);
-      rig.root.position.set(sp.position.x, 0, sp.position.z);
-      rig.root.visible = !sp.collected;
-      this.scene.add(rig.root);
-      this.pickups.push({
-        id: sp.id,
-        enemyId: sp.enemyId,
-        rig,
-        x: sp.position.x,
-        z: sp.position.z,
-        bullets: sp.bullets,
-        collected: sp.collected,
-        bobPhase: sp.id,
-      });
-      this.nextPickupId = Math.max(this.nextPickupId, sp.id + 1);
-    });
+    // Dead-body pickups are disabled in current ruleset (ignore legacy saved crates)
+    void buildAmmoPickupModel;
 
     if (snap.phase === 'playing') {
       this.applySceneLighting('interior');
@@ -1216,11 +1514,7 @@ export class GrandMeridianEngine {
     }
     this.keys.add(e.code);
 
-    if (e.code === 'Escape') {
-      if (this.phase === 'playing' || this.phase === 'intro') this.pause();
-      else if (this.phase === 'paused') this.resume();
-      return;
-    }
+    // Pause menu & Escape pause removed — players use EXIT GAME directly.
     if (this.phase === 'intro' && (e.code === 'Enter' || e.code === 'Space')) {
       this.skipIntro();
       return;
@@ -1234,9 +1528,11 @@ export class GrandMeridianEngine {
       this.triggerShoot();
     } else if (e.code === 'KeyR' && !e.repeat) {
       this.triggerReload();
-    } else if (e.code === 'KeyE' && !e.repeat) {
-      this.triggerCollect();
     } else if (e.code === 'Space' && !e.repeat) {
+      this.triggerJump();
+    } else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && !e.repeat) {
+      this.toggleCrouch();
+    } else if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
       this.triggerDash();
     }
   }
@@ -1252,7 +1548,8 @@ export class GrandMeridianEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const cap = QUALITY_PROFILES[this.graphicsQuality].dprCap;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, cap));
   }
 
   private handlePointerLockChange(): void {
@@ -1279,6 +1576,7 @@ export class GrandMeridianEngine {
   private handleMouseDown(e: MouseEvent): void {
     this.audio.unlock();
     if (this.phase !== 'playing') return;
+    if (e.target !== this.renderer.domElement) return;
 
     if (e.button === 2) {
       this.isAiming = true;
@@ -1545,6 +1843,11 @@ export class GrandMeridianEngine {
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     if (this.heroMuzzleTimer > 0) this.heroMuzzleTimer = Math.max(0, this.heroMuzzleTimer - dt);
+    if (this.muzzleLight.intensity > 0.05) {
+      this.muzzleLight.intensity = THREE.MathUtils.damp(this.muzzleLight.intensity, 0, 28, dt);
+    } else {
+      this.muzzleLight.intensity = 0;
+    }
     if (this.heroRecoil > 0) this.heroRecoil = Math.max(0, this.heroRecoil - dt * 6.5);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
@@ -1561,15 +1864,15 @@ export class GrandMeridianEngine {
     if (this.isReloading) {
       this.reloadTimer -= dt;
       const p = 1 - Math.max(0, this.reloadTimer / GM_RELOAD_DURATION_SEC);
-      // Realistic tactical magazine drop & lock-in animation
+      // Tactical mag-check animation (never adds bullets)
       if (p < 0.35) {
-        this.hero.magazine.position.y = -0.14 - (p / 0.35) * 0.28;
+        this.hero.magazine.position.y = -0.14 - (p / 0.35) * 0.22;
       } else if (p < 0.72) {
-        this.hero.magazine.position.y = -0.42 + ((p - 0.35) / 0.37) * 0.28;
+        this.hero.magazine.position.y = -0.36 + ((p - 0.35) / 0.37) * 0.22;
       } else {
         this.hero.magazine.position.y = -0.14;
       }
-      this.hero.gunGroup.rotation.z = Math.sin(p * Math.PI) * 0.45;
+      this.hero.gunGroup.rotation.z = Math.sin(p * Math.PI) * 0.38;
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
         this.hero.magazine.position.y = -0.14;
@@ -1578,8 +1881,24 @@ export class GrandMeridianEngine {
     }
 
     // Smooth frame-rate independent camera & hero look damping
-    this.heroYaw = THREE.MathUtils.damp(this.heroYaw, this.targetHeroYaw, 22, dt);
-    this.cameraPitch = THREE.MathUtils.damp(this.cameraPitch, this.targetCameraPitch, 22, dt);
+    this.heroYaw = THREE.MathUtils.damp(this.heroYaw, this.targetHeroYaw, 24, dt);
+    this.cameraPitch = THREE.MathUtils.damp(this.cameraPitch, this.targetCameraPitch, 24, dt);
+    this.crouchBlend = THREE.MathUtils.damp(this.crouchBlend, this.isCrouching ? 1 : 0, 14, dt);
+
+    // Jump / Gravity vertical kinematics
+    if (this.isJumping || this.heroY > 0) {
+      this.heroVelY -= GM_GRAVITY * dt;
+      this.heroY += this.heroVelY * dt;
+      if (this.heroY <= 0) {
+        this.heroY = 0;
+        this.heroVelY = 0;
+        this.isJumping = false;
+        this.audio.playLanding();
+        this.cameraShake = Math.max(this.cameraShake, 0.08);
+        _vA.set(this.heroX, 0.1, this.heroZ);
+        this.spawnSmokePuff(_vA, 0.32, 0.98, 0.22, 0.3, '#cbd5e1', 0.25);
+      }
+    }
 
     // Movement (WASD / Arrow / Mobile thumbstick)
     let moveX = 0;
@@ -1587,7 +1906,7 @@ export class GrandMeridianEngine {
     let strafeInput = 0;
     if (this.dashTimer > 0) {
       this.dashTimer = Math.max(0, this.dashTimer - dt);
-      const dashSpeed = 16.5;
+      const dashSpeed = 17.5;
       moveX = this.dashDirX * dashSpeed;
       moveZ = this.dashDirZ * dashSpeed;
     } else {
@@ -1606,7 +1925,8 @@ export class GrandMeridianEngine {
       const mag = Math.hypot(ix, iy);
       if (mag > 0.05) {
         const clamped = Math.min(1, mag);
-        const speed = this.isAiming ? 4.4 : 7.4;
+        const baseSpeed = this.isAiming ? 4.4 : 7.8;
+        const speed = baseSpeed * (this.isCrouching ? GM_CROUCH_SPEED_MULT : 1);
         _vDir.copy(_forward).multiplyScalar(iy / mag).addScaledVector(_right, ix / mag);
         moveX = _vDir.x * speed * clamped;
         moveZ = _vDir.z * speed * clamped;
@@ -1620,32 +1940,52 @@ export class GrandMeridianEngine {
     );
     this.heroX = nextPos.x;
     this.heroZ = nextPos.z;
-    this.hero.root.position.set(this.heroX, 0, this.heroZ);
+    this.hero.root.position.set(this.heroX, this.heroY, this.heroZ);
     this.hero.root.rotation.y = this.heroYaw;
 
-    // Smooth hero limb & body lean animation
+    // Smooth hero limb, crouch, jump & idle breathing animation
     const speedActual = Math.hypot(moveX, moveZ);
-    if (speedActual > 0.25) {
-      this.heroWalkPhase += dt * (this.isAiming ? 7.5 : 11.4);
-      const stride = Math.min(1, speedActual / 7.2);
-      const swing = Math.sin(this.heroWalkPhase) * 0.52 * stride;
+    const crouchDrop = -0.34 * this.crouchBlend;
+    if (this.isJumping) {
+      this.hero.leftLeg.rotation.x = THREE.MathUtils.damp(this.hero.leftLeg.rotation.x, 0.55, 14, dt);
+      this.hero.rightLeg.rotation.x = THREE.MathUtils.damp(this.hero.rightLeg.rotation.x, -0.4, 14, dt);
+      this.hero.bodyPivot.position.y = THREE.MathUtils.damp(this.hero.bodyPivot.position.y, 0.08, 12, dt);
+      this.hero.torso.rotation.x = THREE.MathUtils.damp(this.hero.torso.rotation.x, 0.12, 10, dt);
+    } else if (speedActual > 0.25) {
+      this.heroWalkPhase += dt * (this.isCrouching ? 8.2 : this.isAiming ? 7.8 : 12.0);
+      const stride = Math.min(1, speedActual / 7.5);
+      const swing = Math.sin(this.heroWalkPhase) * (this.isCrouching ? 0.34 : 0.54) * stride;
       this.hero.leftLeg.rotation.x = swing;
       this.hero.rightLeg.rotation.x = -swing;
-      this.hero.bodyPivot.position.y = Math.abs(Math.sin(this.heroWalkPhase)) * 0.055 * stride;
-      this.hero.torso.rotation.z = THREE.MathUtils.damp(this.hero.torso.rotation.z, -strafeInput * 0.065, 10, dt);
-      this.hero.torso.rotation.x = THREE.MathUtils.damp(this.hero.torso.rotation.x, 0.06 * stride, 10, dt);
+      this.hero.bodyPivot.position.y =
+        crouchDrop + Math.abs(Math.sin(this.heroWalkPhase)) * (this.isCrouching ? 0.03 : 0.06) * stride;
+      this.hero.torso.rotation.z = THREE.MathUtils.damp(this.hero.torso.rotation.z, -strafeInput * 0.075, 10, dt);
+      this.hero.torso.rotation.x = THREE.MathUtils.damp(
+        this.hero.torso.rotation.x,
+        (this.isCrouching ? 0.18 : 0.06) * stride,
+        10,
+        dt
+      );
     } else {
-      this.hero.leftLeg.rotation.x = THREE.MathUtils.damp(this.hero.leftLeg.rotation.x, 0, 12, dt);
-      this.hero.rightLeg.rotation.x = THREE.MathUtils.damp(this.hero.rightLeg.rotation.x, 0, 12, dt);
-      this.hero.bodyPivot.position.y = THREE.MathUtils.damp(this.hero.bodyPivot.position.y, 0, 12, dt);
+      const breathe = Math.sin(this.simTime * 2.1) * 0.012;
+      this.hero.leftLeg.rotation.x = THREE.MathUtils.damp(this.hero.leftLeg.rotation.x, this.crouchBlend * 0.3, 12, dt);
+      this.hero.rightLeg.rotation.x = THREE.MathUtils.damp(this.hero.rightLeg.rotation.x, -this.crouchBlend * 0.22, 12, dt);
+      this.hero.bodyPivot.position.y = THREE.MathUtils.damp(this.hero.bodyPivot.position.y, crouchDrop + breathe, 12, dt);
       this.hero.torso.rotation.z = THREE.MathUtils.damp(this.hero.torso.rotation.z, 0, 10, dt);
-      this.hero.torso.rotation.x = THREE.MathUtils.damp(this.hero.torso.rotation.x, 0, 10, dt);
+      this.hero.torso.rotation.x = THREE.MathUtils.damp(this.hero.torso.rotation.x, this.crouchBlend * 0.14, 10, dt);
     }
-    // Aim arm pose & recoil
+
+    // Aim arm pose & punchy recoil
     this.hero.rightArm.rotation.x = THREE.MathUtils.damp(
       this.hero.rightArm.rotation.x,
-      Math.PI * 0.48 - this.cameraPitch * 0.65 - this.heroRecoil * 0.16,
-      20,
+      Math.PI * 0.48 - this.cameraPitch * 0.65 - this.heroRecoil * 0.22,
+      22,
+      dt
+    );
+    this.hero.gunGroup.position.z = THREE.MathUtils.damp(
+      this.hero.gunGroup.position.z,
+      0.06 + this.heroRecoil * 0.09,
+      26,
       dt
     );
     this.hero.leftArm.rotation.x = THREE.MathUtils.damp(
@@ -1656,18 +1996,18 @@ export class GrandMeridianEngine {
     );
     this.hero.leftArm.rotation.y = -0.36;
     (this.hero.muzzleFlash.material as THREE.SpriteMaterial).opacity =
-      this.heroMuzzleTimer > 0 ? 0.96 : 0;
+      this.heroMuzzleTimer > 0 ? 0.98 : 0;
 
-    // Third-person over-the-shoulder camera with smooth damping + wall clamp
-    const targetFov = this.isAiming ? 38 : 58;
-    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 11, dt);
+    // Third-person over-the-shoulder camera with Free Fire-style smooth damping + wall clamp
+    const targetFov = this.dashTimer > 0 ? 64 : this.isAiming ? (this.isCrouching ? 34 : 38) : 58;
+    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 12, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    const camBack = this.isAiming ? 2.55 : 4.25;
-    const camRight = this.isAiming ? 0.92 : 1.18;
-    const camHeight = this.isAiming ? 1.88 : 2.28;
+    const camBack = this.isAiming ? 2.45 : 4.2;
+    const camRight = this.isAiming ? 0.9 : 1.15;
+    const camHeight = (this.isAiming ? 1.85 : 2.26) - 0.36 * this.crouchBlend + this.heroY * 0.72;
     _forward.set(-Math.sin(this.heroYaw), 0, -Math.cos(this.heroYaw));
     _right.set(Math.cos(this.heroYaw), 0, -Math.sin(this.heroYaw));
 
@@ -1679,16 +2019,16 @@ export class GrandMeridianEngine {
     // Clamp camera inside hotel walls
     _camPosTarget.x = Math.max(-ARENA_HALF_W + 0.6, Math.min(ARENA_HALF_W - 0.6, _camPosTarget.x));
     _camPosTarget.z = Math.max(-ARENA_HALF_D + 0.6, Math.min(ARENA_HALF_D - 0.4, _camPosTarget.z));
-    _camPosTarget.y = Math.max(0.95, Math.min(9.5, _camPosTarget.y));
+    _camPosTarget.y = Math.max(0.85, Math.min(9.5, _camPosTarget.y));
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, 14, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, 14, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, 14, dt);
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, 16, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, 16, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, 16, dt);
 
     // Apply subtle combat shake
     if (this.cameraShake > 0) {
-      this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.25;
-      this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.25;
+      this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.24;
+      this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.24;
     }
 
     // Look point forward along hero aim ray
@@ -1696,12 +2036,12 @@ export class GrandMeridianEngine {
     const pitchCos = Math.cos(this.cameraPitch);
     _camLookTarget.set(
       this.heroX + _right.x * (this.isAiming ? 0.55 : 0.62) + _forward.x * pitchCos * 24,
-      1.58 + pitchSin * 24,
+      1.56 - 0.34 * this.crouchBlend + this.heroY * 0.65 + pitchSin * 24,
       this.heroZ + _right.z * (this.isAiming ? 0.55 : 0.62) + _forward.z * pitchCos * 24
     );
-    _camLookCur.x = THREE.MathUtils.damp(_camLookCur.x, _camLookTarget.x, 20, dt);
-    _camLookCur.y = THREE.MathUtils.damp(_camLookCur.y, _camLookTarget.y, 20, dt);
-    _camLookCur.z = THREE.MathUtils.damp(_camLookCur.z, _camLookTarget.z, 20, dt);
+    _camLookCur.x = THREE.MathUtils.damp(_camLookCur.x, _camLookTarget.x, 22, dt);
+    _camLookCur.y = THREE.MathUtils.damp(_camLookCur.y, _camLookTarget.y, 22, dt);
+    _camLookCur.z = THREE.MathUtils.damp(_camLookCur.z, _camLookTarget.z, 22, dt);
     this.camera.lookAt(_camLookCur);
 
     // Update all 10 independent enemy AI agents
@@ -1789,9 +2129,9 @@ export class GrandMeridianEngine {
         e.rig.bodyPivot.position.y = THREE.MathUtils.damp(e.rig.bodyPivot.position.y, 0, 9, dt);
         e.yaw += angleDiff(e.yaw, targetYaw) * Math.min(1, dt * 8);
 
-        // Fire at player when line-of-sight is clear (and hero is not behind solid cover)
-        if (e.detectedPlayer && e.fireCooldown <= 0 && distHero < 28) {
-          const canSee = this.hasLineOfSight(e.x, 1.42, e.z, this.heroX, 1.28, this.heroZ);
+        // Fire at player when line-of-sight is clear and this unit still has bullets (10 max, no refill)
+        if (e.detectedPlayer && e.ammoRemaining > 0 && e.fireCooldown <= 0 && distHero < 28) {
+          const canSee = this.hasLineOfSight(e.x, 1.42, e.z, this.heroX, 1.28 + this.heroY * 0.5, this.heroZ);
           if (canSee) {
             this.fireEnemyShot(e, distHero);
             e.fireCooldown = 1.65 + Math.random() * 1.15;
@@ -1839,6 +2179,18 @@ export class GrandMeridianEngine {
   }
 
   private fireEnemyShot(e: EnemyRuntime, distHero: number): void {
+    // Independent 10-bullet cap per enemy (sync slots 2..10 in the 10-slot match ledger)
+    if (e.ammoRemaining <= 0) return;
+    if (e.id >= 2 && e.id <= 10) {
+      if (!consumeAmmoFromSlot(this.matchAmmoSlots, e.id)) {
+        e.ammoRemaining = 0;
+        return;
+      }
+      e.ammoRemaining = this.matchAmmoSlots[e.id - 1]?.remaining ?? Math.max(0, e.ammoRemaining - 1);
+    } else {
+      e.ammoRemaining = Math.max(0, e.ammoRemaining - 1);
+    }
+
     e.muzzleTimer = 0.1;
     e.rig.muzzlePoint.getWorldPosition(_vC);
 
@@ -1848,13 +2200,15 @@ export class GrandMeridianEngine {
     const pan = _vD.dot(_right);
     this.audio.playEnemyShot(distHero, pan);
 
-    // Balanced tactical accuracy so player can use cover & dashing skillfully
-    const hitChance = this.dashTimer > 0 ? 0.16 : distHero < 12 ? 0.68 : 0.48;
+    // Balanced tactical accuracy so crouch, cover, jump & dash reward skill
+    const baseHit = distHero < 12 ? 0.64 : 0.44;
+    const hitChance =
+      this.dashTimer > 0 ? 0.12 : this.isJumping ? baseHit * 0.68 : this.isCrouching ? baseHit * 0.72 : baseHit;
     const hitPlayer = Math.random() < hitChance;
 
     if (hitPlayer) {
-      _vD.set(this.heroX, 1.25, this.heroZ);
-      this.spawnTracer(_vC, _vD, '#ff684f', 0.18);
+      _vD.set(this.heroX, 1.25 + this.heroY * 0.5 - this.crouchBlend * 0.3, this.heroZ);
+      this.spawnTracer(_vC, _vD, '#ff684f', 0.16);
       // EXACT 20 HP DAMAGE per enemy bullet hit (500 -> 480 -> 460 -> ... -> 0)
       this.heroHp = Math.max(0, this.heroHp - GM_ENEMY_BULLET_DAMAGE);
       this.damageFlash = 0.92;
@@ -1870,7 +2224,7 @@ export class GrandMeridianEngine {
         1.1 + Math.random() * 1.1,
         this.heroZ + (Math.random() - 0.5) * 2.2
       );
-      this.spawnTracer(_vC, _vD, '#ff8b5a', 0.16);
+      this.spawnTracer(_vC, _vD, '#ff8b5a', 0.15);
     }
   }
 
@@ -1885,8 +2239,10 @@ export class GrandMeridianEngine {
       this.heroZ + Math.cos(this.victoryOrbitAngle) * r
     );
     this.camera.lookAt(this.heroX, 1.35, this.heroZ);
-    this.hero.rightArm.rotation.x = THREE.MathUtils.damp(this.hero.rightArm.rotation.x, 0.15, 6, dt);
-    this.hero.leftArm.rotation.x = THREE.MathUtils.damp(this.hero.leftArm.rotation.x, 0.1, 6, dt);
+    // Victory salute/celebration stance
+    this.hero.bodyPivot.position.y = THREE.MathUtils.damp(this.hero.bodyPivot.position.y, 0, 8, dt);
+    this.hero.rightArm.rotation.x = THREE.MathUtils.damp(this.hero.rightArm.rotation.x, 0.18, 6, dt);
+    this.hero.leftArm.rotation.x = THREE.MathUtils.damp(this.hero.leftArm.rotation.x, 2.35, 5, dt);
     this.hero.laserLine.visible = false;
   }
 
@@ -1895,12 +2251,11 @@ export class GrandMeridianEngine {
       const tr = this.tracers[i];
       tr.life -= dt;
       if (tr.life <= 0) {
-        this.scene.remove(tr.line);
-        tr.line.geometry.dispose();
+        this.scene.remove(tr.mesh);
         tr.mat.dispose();
         this.tracers.splice(i, 1);
       } else {
-        tr.mat.opacity = tr.life / tr.maxLife;
+        tr.mat.opacity = (tr.life / tr.maxLife) * 0.92;
       }
     }
     for (let i = this.sparks.length - 1; i >= 0; i--) {
@@ -1916,6 +2271,35 @@ export class GrandMeridianEngine {
         s.mesh.scale.set(sc, sc, sc);
       }
     }
+    for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
+      const p = this.smokePuffs[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.scene.remove(p.sprite);
+        p.mat.dispose();
+        this.smokePuffs.splice(i, 1);
+      } else {
+        const progress = 1 - p.life / p.maxLife;
+        p.sprite.position.addScaledVector(p.vel, dt);
+        const sc = THREE.MathUtils.lerp(p.startScale, p.endScale, progress);
+        p.sprite.scale.set(sc, sc, 1);
+        p.mat.opacity = p.baseOpacity * (1 - progress);
+      }
+    }
+    for (let i = this.shockRings.length - 1; i >= 0; i--) {
+      const r = this.shockRings[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.scene.remove(r.mesh);
+        r.mat.dispose();
+        this.shockRings.splice(i, 1);
+      } else {
+        const progress = 1 - r.life / r.maxLife;
+        const sc = THREE.MathUtils.lerp(0.6, r.maxScale, progress);
+        r.mesh.scale.set(sc, sc, sc);
+        r.mat.opacity = 0.85 * (1 - progress);
+      }
+    }
   }
 
   private computeIntroSubtitle(): string {
@@ -1926,11 +2310,20 @@ export class GrandMeridianEngine {
     return 'I WILL HANDLE THIS.';
   }
 
+  private computeMatchStatus(): GMMatchStatus {
+    if (this.phase === 'paused') return 'paused';
+    if (this.phase === 'victory') return 'victory';
+    if (this.phase === 'gameover') return 'gameover';
+    if (this.heroAmmo <= 0) return 'out_of_ammo';
+    if (this.heroAmmo <= 15) return 'low_ammo';
+    return 'active';
+  }
+
   private emitHud(): void {
     const enemyPips = this.enemies.map((e) => e.hp > 0);
     const enemiesRemaining = enemyPips.filter(Boolean).length;
-    const nearby = this.phase === 'playing' ? this.findNearestPickup() : null;
-    const activePickups = this.pickups.filter((p) => !p.collected).length;
+    const matchAmmoAllocated = getTotalAmmoAllocated(this.matchAmmoSlots) || GM_TOTAL_MATCH_AMMO;
+    const matchAmmoRemaining = getTotalAmmoRemaining(this.matchAmmoSlots);
 
     this.onHudUpdate({
       phase: this.phase,
@@ -1941,11 +2334,16 @@ export class GrandMeridianEngine {
       heroHp: this.heroHp,
       heroMaxHp: GM_HERO_MAX_HP,
       heroAmmo: this.heroAmmo,
+      heroStartingAmmo: GM_HERO_STARTING_AMMO,
+      matchAmmoAllocated,
+      matchAmmoRemaining,
       isReloading: this.isReloading,
       reloadProgress: this.isReloading
         ? 1 - Math.max(0, this.reloadTimer / GM_RELOAD_DURATION_SEC)
         : 0,
       isAiming: this.isAiming,
+      isCrouching: this.isCrouching,
+      isJumping: this.isJumping,
       dashCooldownRatio: Math.min(1, this.dashCooldown / GM_HERO_DASH_COOLDOWN_SEC),
       enemiesRemaining,
       enemiesTotal: GM_ENEMY_COUNT,
@@ -1955,8 +2353,8 @@ export class GrandMeridianEngine {
       hitsLanded: this.hitsLanded,
       elapsedSec: this.elapsedSec,
       remainingSec: this.remainingSec,
-      nearbyPickupBullets: nearby ? nearby.pickup.bullets : null,
-      nearbyPickupDist: nearby ? nearby.dist : null,
+      nearbyPickupBullets: null,
+      nearbyPickupDist: null,
       hitMarkerActive: this.hitMarkerTimer > 0,
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
@@ -1964,6 +2362,9 @@ export class GrandMeridianEngine {
       pointerLocked: this.pointerLocked,
       gameOverReason: this.gameOverReason,
       muted: this.audio.isMuted(),
+      graphicsQuality: this.graphicsQuality,
+      lookSensitivity: this.lookSensitivity,
+      matchStatus: this.computeMatchStatus(),
       enemyHitFeedback: this.enemyHitFeedback
         ? {
             name: this.enemyHitFeedback.name,
@@ -1971,7 +2372,7 @@ export class GrandMeridianEngine {
             maxHp: this.enemyHitFeedback.maxHp,
           }
         : null,
-      pickupCountActive: activePickups,
+      pickupCountActive: 0,
     });
   }
 
@@ -2000,8 +2401,11 @@ export class GrandMeridianEngine {
     this.exterior.dispose();
     this.textures.dispose();
     this.sparkGeo.dispose();
+    this.tracerGeo.dispose();
+    this.ringGeo.dispose();
     this.sparkMatGold.dispose();
     this.sparkMatRed.dispose();
+    this.sparkMatEmber.dispose();
     this.envRenderTarget.dispose();
     this.pmremGenerator.dispose();
     this.audio.dispose();

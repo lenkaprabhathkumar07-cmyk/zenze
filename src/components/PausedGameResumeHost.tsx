@@ -383,6 +383,13 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
         return;
       }
 
+      if (!res.session || !Array.isArray(res.session.slots) || res.session.slots.length === 0) {
+        setActiveRun(null);
+        showToast('Game levels could not be loaded for this session. Please try again.');
+        void checkPausedStatus();
+        return;
+      }
+
       setMysterySession(res.session);
 
       const ordered = getOrderedSlots(res.session.slots);
@@ -404,6 +411,10 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
             detail: { source: 'global-resume-host', viewportOpen: true, pausedRun: null },
           })
         );
+      } else {
+        setActiveRun(null);
+        showToast('No playable game level was found. Please try again.');
+        void checkPausedStatus();
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to resume paused game.');
@@ -655,7 +666,7 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
                 <p className="text-xs font-mono-tabular text-[#D8BA73]">
                   {resultRun.status === 'completed'
                     ? `Completed in ${formatCountdownMMSS(resultRun.completionDurationSec ?? 0)} · ${resultRun.discountTier}`
-                    : 'The 7:00 timer ended. Previously earned valid product offers remain saved.'}
+                    : 'The 5:00 timer ended. Previously earned valid product offers remain saved.'}
                 </p>
               </div>
             </div>
@@ -710,14 +721,6 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
           }
           serverExpiresAt={activeRun.expiresAt}
           serverNowOffsetMs={serverNowOffsetMs}
-          onPauseSession={(snap) =>
-            void sendPauseRequest({
-              currentLevel: 1,
-              currentSlotIndex: 1,
-              completedLevels: [],
-              savedState: { grandMeridianState: snap as unknown as Record<string, unknown> },
-            })
-          }
           onCompleteSession={(res) =>
             void finalizeRun(activeRun, {
               enemiesDefeated: res.enemiesDefeated,
@@ -729,13 +732,29 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
           onReviveSession={handleReviveGrandMeridian}
           onTimerExpire={() => void finalizeRun(activeRun)}
           onExit={() => {
+            const exitingRun = activeRun;
             closeActiveViewport();
-            window.dispatchEvent(
-              new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
-                detail: { source: 'global-resume-host', viewportOpen: false },
+            const finishExit = () => {
+              window.dispatchEvent(
+                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                  detail: { source: 'global-resume-host', viewportOpen: false },
+                })
+              );
+              void checkPausedStatus();
+              navigate('/cart');
+            };
+            if (exitingRun && exitingRun.status === 'active') {
+              void apiRequest('/api/cart-unlock/abandon', {
+                method: 'POST',
+                token: customerToken || undefined,
+                headers: { 'X-Zenze-Task-Session': sessionKey },
+                body: { runToken: exitingRun.runToken, sessionKey },
               })
-            );
-            void checkPausedStatus();
+                .catch(() => {})
+                .finally(finishExit);
+              return;
+            }
+            finishExit();
           }}
         />
       )}

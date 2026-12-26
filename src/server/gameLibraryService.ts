@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { db } from './db.ts';
 import {
   AVAILABLE_GAME_ENGINES,
@@ -79,6 +80,95 @@ export function getDefaultMysteryVaultGameRow(): Record<string, unknown> | null 
     )
     .get() as Record<string, unknown> | undefined;
   return row ?? null;
+}
+
+export function listPublishedGameRows(): Array<Record<string, unknown>> {
+  return db
+    .prepare(
+      `SELECT * FROM zenze_game_library
+       WHERE COALESCE(is_archived, 0) = 0
+         AND status = 'published'
+       ORDER BY sort_order ASC, id ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+}
+
+/**
+ * Selects a published, non-archived game using fair random rotation:
+ * - Never returns draft/unpublished/archived games.
+ * - Excludes the caller's most recently played game when 2+ published games exist.
+ * - Picks uniformly at random among the least-played remaining games via crypto.randomInt.
+ */
+export function pickFairRandomPublishedGameRow(params: {
+  userId?: number | null;
+  sessionKey?: string | null;
+}): Record<string, unknown> | null {
+  const published = listPublishedGameRows();
+  if (published.length === 0) return null;
+  if (published.length === 1) return published[0];
+
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+
+  let lastGameId: number | null = null;
+  const playCounts = new Map<number, number>();
+
+  if (userId || cleanKey) {
+    const recentRow = userId
+      ? (db
+          .prepare(
+            `SELECT selected_game_id FROM zenze_cart_unlock_runs
+             WHERE user_id = ? AND selected_game_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(userId) as { selected_game_id: number } | undefined)
+      : (db
+          .prepare(
+            `SELECT selected_game_id FROM zenze_cart_unlock_runs
+             WHERE session_key = ? AND user_id IS NULL AND selected_game_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(cleanKey) as { selected_game_id: number } | undefined);
+
+    if (recentRow && Number(recentRow.selected_game_id) > 0) {
+      lastGameId = Number(recentRow.selected_game_id);
+    }
+
+    const countRows = userId
+      ? (db
+          .prepare(
+            `SELECT selected_game_id, COUNT(*) AS cnt FROM zenze_cart_unlock_runs
+             WHERE user_id = ? AND selected_game_id IS NOT NULL
+             GROUP BY selected_game_id`
+          )
+          .all(userId) as Array<{ selected_game_id: number; cnt: number }>)
+      : (db
+          .prepare(
+            `SELECT selected_game_id, COUNT(*) AS cnt FROM zenze_cart_unlock_runs
+             WHERE session_key = ? AND user_id IS NULL AND selected_game_id IS NOT NULL
+             GROUP BY selected_game_id`
+          )
+          .all(cleanKey) as Array<{ selected_game_id: number; cnt: number }>);
+
+    for (const r of countRows) {
+      playCounts.set(Number(r.selected_game_id), Number(r.cnt || 0));
+    }
+  }
+
+  const candidates =
+    lastGameId !== null && published.length >= 2
+      ? published.filter((g) => Number(g.id) !== lastGameId)
+      : published;
+  const pool = candidates.length > 0 ? candidates : published;
+
+  let minPlays = Infinity;
+  for (const g of pool) {
+    const cnt = playCounts.get(Number(g.id)) || 0;
+    if (cnt < minPlays) minPlays = cnt;
+  }
+  const leastPlayed = pool.filter((g) => (playCounts.get(Number(g.id)) || 0) === minPlays);
+  const chosenIdx = leastPlayed.length > 1 ? crypto.randomInt(0, leastPlayed.length) : 0;
+  return leastPlayed[chosenIdx] ?? pool[0];
 }
 
 export function resolveProductAssignedGameRow(

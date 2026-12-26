@@ -55,7 +55,7 @@ export function ensureSurvivalSprintSchema(): void {
       title TEXT NOT NULL,
       difficulty TEXT NOT NULL DEFAULT 'Hard',
       is_active INTEGER NOT NULL DEFAULT 1,
-      time_limit_sec INTEGER NOT NULL DEFAULT 420,
+      time_limit_sec INTEGER NOT NULL DEFAULT 300,
       reward_points INTEGER NOT NULL DEFAULT 100,
       obstacle_speed_mult REAL NOT NULL DEFAULT 1.0,
       theme_key TEXT NOT NULL DEFAULT 'obsidian_vault',
@@ -478,7 +478,7 @@ export function getSurvivalSprintPublicCatalog(params: {
     title: String(libRow?.title || 'SURVIVAL SPRINT'),
     description: String(
       libRow?.description ||
-        'Hardcore 3D third-person survival gauntlet. One life, no pause, 7 minutes, 5 stages, 50 progressively harder levels.'
+        'Hardcore 3D third-person survival gauntlet. One life, no pause, 5 minutes, 5 stages, 50 progressively harder levels.'
     ),
     coverImageUrl: String(libRow?.cover_image_url || ''),
     previewImageUrl: settings.previewImageUrl,
@@ -549,19 +549,25 @@ export function startSurvivalSprintAttempt(params: {
 
   if (cleanRunToken) {
     const runRow = db
-      .prepare(`SELECT id, status, expires_at, duration_limit_sec, revive_count FROM zenze_cart_unlock_runs WHERE run_token = ?`)
+      .prepare(`SELECT id, status, launch_state, expires_at, duration_limit_sec, revive_count FROM zenze_cart_unlock_runs WHERE run_token = ?`)
       .get(cleanRunToken) as
-      | { id: number; status: string; expires_at: string; duration_limit_sec: number; revive_count?: number }
+      | { id: number; status: string; launch_state?: string; expires_at: string; duration_limit_sec: number; revive_count?: number }
       | undefined;
-    if (runRow && runRow.status === 'active') {
-      expiresAt = String(runRow.expires_at);
-      timeLimitSec = Math.max(
-        1,
-        Math.min(
-          Number(runRow.duration_limit_sec || timeLimitSec),
-          Math.ceil((Date.parse(expiresAt) - now.getTime()) / 1000)
-        )
-      );
+    const isLaunchPending = String(runRow?.launch_state || 'confirmed') === 'launching';
+    if (runRow && (runRow.status === 'active' || isLaunchPending)) {
+      if (!isLaunchPending && runRow.status === 'active') {
+        expiresAt = String(runRow.expires_at);
+        timeLimitSec = Math.max(
+          1,
+          Math.min(
+            Number(runRow.duration_limit_sec || timeLimitSec),
+            Math.ceil((Date.parse(expiresAt) - now.getTime()) / 1000)
+          )
+        );
+      } else {
+        timeLimitSec = Math.max(1, Number(runRow.duration_limit_sec || timeLimitSec));
+        expiresAt = new Date(now.getTime() + timeLimitSec * 1000).toISOString();
+      }
 
       // Resume existing linked attempt on refresh/reconnect so revive_count & timer never reset
       const existingAttempt = db
@@ -731,7 +737,7 @@ export function failSurvivalSprintAttempt(params: {
   const expiresMs = Date.parse(String(row.expires_at || ''));
   const serverTimerExpired = Number.isFinite(expiresMs) && nowMs >= expiresMs - 3000;
 
-  // Anti-cheat: if caller claims 'timeout' before the server clock reached 7:00, downgrade to 'abandoned'
+  // Anti-cheat: if caller claims 'timeout' before the server clock reached 5:00, downgrade to 'abandoned'
   if (failReason === 'timeout' && !serverTimerExpired) {
     failReason = 'abandoned';
   }
@@ -758,7 +764,7 @@ export function failSurvivalSprintAttempt(params: {
     ).run(failReason, stageReached, collectiblesFound, now.toISOString(), sessionId);
 
     // If linked to a Cart Unlock run:
-    // - Genuine server-verified full-7:00 timeout leaves run ready for guaranteed reward finalization
+    // - Genuine server-verified full-5:00 timeout leaves run ready for guaranteed reward finalization
     // - Revivable death (void, death_zone, health_zero) with revives remaining (<5) & time left keeps run active
     // - Abandoned, spoofed timeout, or exhausted revives (5/5) marks run abandoned with 0 reward
     const currentRevives = Math.max(0, Number(row.revive_count || 0));
@@ -771,7 +777,7 @@ export function failSurvivalSprintAttempt(params: {
         db.prepare(
           `UPDATE zenze_cart_unlock_runs
            SET is_paused = 0,
-               discount_tier = CASE WHEN discount_tier = '' THEN 'Guaranteed Reward (7:00 Complete)' ELSE discount_tier END,
+               discount_tier = CASE WHEN discount_tier = '' THEN 'Guaranteed Reward (5:00 Complete)' ELSE discount_tier END,
                updated_at = datetime('now')
            WHERE run_token = ? AND status = 'active'`
         ).run(linkedRunToken);
@@ -881,7 +887,7 @@ export function reviveSurvivalSprintAttempt(params: {
         } else if (failReason === 'timeout' || (Number.isFinite(expiresMs) && nowMs >= expiresMs)) {
           expiredFlag = true;
           errCode = 403;
-          errMsg = 'Time limit expired (7:00). Session ended.';
+          errMsg = 'Time limit expired (5:00). Session ended.';
         } else if (failReason === 'abandoned') {
           errCode = 409;
           errMsg = 'This session was abandoned and cannot be revived.';

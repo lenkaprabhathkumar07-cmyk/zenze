@@ -1753,22 +1753,22 @@ export function buildEnemyModel(archetype: GMEnemyArchetype, textures: GMTexture
   rightArm.add(gunGroup);
   torso.add(rightArm);
 
-  // Diegetic overhead 3-pip HP bar (reflects exact 3 hits to defeat)
+  // Diegetic overhead 3-hit health bar (3 -> 2 -> 1 -> 0)
   const hpBarGroup = new THREE.Group();
   hpBarGroup.position.set(0, 2.24, 0);
   const barBack = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.86, 0.16),
-    new THREE.MeshBasicMaterial({ color: '#111418', transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(0.76, 0.15),
+    new THREE.MeshBasicMaterial({ color: '#111418', transparent: true, opacity: 0.9, side: THREE.DoubleSide })
   );
   hpBarGroup.add(barBack);
 
   const hpPips: THREE.Mesh[] = [];
   for (let i = 0; i < 3; i++) {
     const pip = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.22, 0.08),
+      new THREE.PlaneGeometry(0.2, 0.08),
       new THREE.MeshBasicMaterial({ color: '#ef4444', side: THREE.DoubleSide })
     );
-    pip.position.set((i - 1) * 0.26, 0, 0.01);
+    pip.position.set((i - 1) * 0.23, 0, 0.01);
     hpBarGroup.add(pip);
     hpPips.push(pip);
   }

@@ -13,10 +13,8 @@ interface Props {
 interface ProductRewardDraft {
   tasksEnabled: boolean;
   under2m: string;
-  between2And5m: string;
-  between5And6m: string;
-  between6And7m: string;
-  after7m: string;
+  between2And4m: string;
+  between4And5m: string;
 }
 
 export function AdminGameRewardsPanel({ token }: Props) {
@@ -37,13 +35,12 @@ export function AdminGameRewardsPanel({ token }: Props) {
     const next: Record<number, ProductRewardDraft> = {};
     for (const p of list) {
       const bands = p.unlockDiscounts;
+      const b45 = Math.max(bands?.between5And6m ?? 0, bands?.between6And7m ?? 0);
       next[p.id] = {
         tasksEnabled: Boolean(p.tasksEnabled),
         under2m: String(bands?.under2m ?? 0),
-        between2And5m: String(bands?.between2And5m ?? 0),
-        between5And6m: String(bands?.between5And6m ?? 0),
-        between6And7m: String(bands?.between6And7m ?? 0),
-        after7m: String(bands?.after7m ?? 0),
+        between2And4m: String(bands?.between2And5m ?? 0),
+        between4And5m: String(b45),
       };
     }
     setDrafts(next);
@@ -127,10 +124,10 @@ export function AdminGameRewardsPanel({ token }: Props) {
           body: {
             tasksEnabled: d.tasksEnabled,
             under2m: Number(d.under2m || 0),
-            between2And5m: Number(d.between2And5m || 0),
-            between5And6m: Number(d.between5And6m || 0),
-            between6And7m: Number(d.between6And7m || 0),
-            after7m: Number(d.after7m || 0),
+            between2And5m: Number(d.between2And4m || 0),
+            between4And5m: Number(d.between4And5m || 0),
+            between5And6m: Number(d.between4And5m || 0),
+            between6And7m: Number(d.between4And5m || 0),
           },
         }
       );
@@ -201,7 +198,7 @@ export function AdminGameRewardsPanel({ token }: Props) {
                   Global Game Reward Rules
                 </h3>
                 <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                  Guaranteed full-7:00 offer, optional maximum cap, and checkout validity window. Rewards never stack.
+                  Guaranteed full-5:00 offer, optional maximum cap, and checkout validity window. Rewards never stack.
                 </p>
               </div>
             </div>
@@ -218,7 +215,7 @@ export function AdminGameRewardsPanel({ token }: Props) {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <label className="block space-y-1">
               <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                Guaranteed Reward (Full 7:00, ₹)
+                Guaranteed Reward (Full 5:00, ₹)
               </span>
               <input
                 type="number"
@@ -235,7 +232,7 @@ export function AdminGameRewardsPanel({ token }: Props) {
                 className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
               />
               <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97] block">
-                Default ₹50 when a full 7-minute timer expires.
+                Default ₹50 when a full 5-minute timer expires.
               </span>
             </label>
 
@@ -340,18 +337,16 @@ export function AdminGameRewardsPanel({ token }: Props) {
                 <th className="px-3.5 py-2.5">Product</th>
                 <th className="px-3 py-2.5">Price</th>
                 <th className="px-3 py-2.5">Eligible</th>
-                <th className="px-2 py-2.5">&lt;2m (₹)</th>
-                <th className="px-2 py-2.5">2–5m (₹)</th>
-                <th className="px-2 py-2.5">5–6m (₹)</th>
-                <th className="px-2 py-2.5">6–7m (₹)</th>
-                <th className="px-2 py-2.5">After 7m (₹)</th>
+                <th className="px-2 py-2.5">0–2m (₹)</th>
+                <th className="px-2 py-2.5">2–4m (₹)</th>
+                <th className="px-2 py-2.5">4–5m (₹)</th>
                 <th className="px-3 py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EDE6] dark:divide-[#24242B]">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-[#6B6862] dark:text-[#A39F97]">
+                  <td colSpan={7} className="px-4 py-8 text-center text-[#6B6862] dark:text-[#A39F97]">
                     No products match the current filter.
                   </td>
                 </tr>
@@ -404,7 +399,7 @@ export function AdminGameRewardsPanel({ token }: Props) {
                           className="w-4 h-4 accent-[#8C1D2F] cursor-pointer"
                         />
                       </td>
-                      {(['under2m', 'between2And5m', 'between5And6m', 'between6And7m', 'after7m'] as const).map(
+                      {(['under2m', 'between2And4m', 'between4And5m'] as const).map(
                         (field) => (
                           <td key={field} className="px-2 py-2.5">
                             <input

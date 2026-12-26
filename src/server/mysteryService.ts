@@ -884,8 +884,16 @@ export function buildCustomerMysterySessionResponse(params: {
   const isTasksEnabled = Boolean(params.productRow.tasks_enabled);
   const rawSpecial = params.productRow.task_completion_price;
   const hasSpecialNum = isTasksEnabled && rawSpecial !== null && rawSpecial !== undefined && Number(rawSpecial) > 0;
+  const hasUnlockDiscountBands =
+    isTasksEnabled &&
+    (Number(params.productRow.unlock_discount_under_2m || 0) > 0 ||
+      Number(params.productRow.unlock_discount_2_to_5m || 0) > 0 ||
+      Number(params.productRow.unlock_discount_5_to_6m || 0) > 0 ||
+      Number(params.productRow.unlock_discount_6_to_7m || 0) > 0 ||
+      Number(params.productRow.unlock_discount_after_7m || 0) > 0);
+  const isCartUnlockRunKey = incomingKey.startsWith('zk_cu_');
 
-  if (!isTasksEnabled || !hasSpecialNum) {
+  if (!isTasksEnabled || (!hasSpecialNum && !hasUnlockDiscountBands && !isCartUnlockRunKey)) {
     return {
       sessionKey: incomingKey,
       targetType: 'product',

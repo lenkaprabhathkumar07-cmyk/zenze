@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Crosshair,
   LogOut,
-  PackagePlus,
-  Pause,
-  Play,
   RotateCcw,
   RotateCw,
   ShieldAlert,
@@ -20,8 +19,12 @@ import {
   GM_HERO_MAX_HP,
   GM_HERO_STARTING_AMMO,
   GM_MISSION_TIME_LIMIT_SEC,
+  GM_TOTAL_MATCH_AMMO,
+  loadSavedGMGraphicsQuality,
+  loadSavedGMLookSensitivity,
   loadSavedGrandMeridian,
   saveGrandMeridianSnapshot,
+  type GMGraphicsQuality,
   type GMHudState,
   type GrandMeridianSnapshot,
 } from './types';
@@ -56,6 +59,8 @@ interface GrandMeridianGameProps {
     reviveCount?: number;
   }>;
   onTimerExpire?: () => void | Promise<void>;
+  onGameReady?: () => void | Promise<unknown>;
+  onLaunchError?: (message: string) => void;
 }
 
 const INITIAL_HUD: GMHudState = {
@@ -68,9 +73,14 @@ const INITIAL_HUD: GMHudState = {
   heroHp: GM_HERO_MAX_HP,
   heroMaxHp: GM_HERO_MAX_HP,
   heroAmmo: GM_HERO_STARTING_AMMO,
+  heroStartingAmmo: GM_HERO_STARTING_AMMO,
+  matchAmmoAllocated: GM_TOTAL_MATCH_AMMO,
+  matchAmmoRemaining: GM_TOTAL_MATCH_AMMO,
   isReloading: false,
   reloadProgress: 0,
   isAiming: false,
+  isCrouching: false,
+  isJumping: false,
   dashCooldownRatio: 0,
   enemiesRemaining: GM_ENEMY_COUNT,
   enemiesTotal: GM_ENEMY_COUNT,
@@ -89,6 +99,9 @@ const INITIAL_HUD: GMHudState = {
   pointerLocked: false,
   gameOverReason: null,
   muted: false,
+  graphicsQuality: typeof window !== 'undefined' ? loadSavedGMGraphicsQuality() : 'medium',
+  lookSensitivity: typeof window !== 'undefined' ? loadSavedGMLookSensitivity() : 1.0,
+  matchStatus: 'active',
   enemyHitFeedback: null,
   pickupCountActive: 0,
 };
@@ -106,6 +119,8 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
   initialReviveCount = 0,
   onReviveSession,
   onTimerExpire,
+  onGameReady,
+  onLaunchError,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GrandMeridianEngine | null>(null);
@@ -127,6 +142,10 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
   onReviveSessionRef.current = onReviveSession;
   const onTimerExpireRef = useRef(onTimerExpire);
   onTimerExpireRef.current = onTimerExpire;
+  const onGameReadyRef = useRef(onGameReady);
+  onGameReadyRef.current = onGameReady;
+  const onLaunchErrorRef = useRef(onLaunchError);
+  onLaunchErrorRef.current = onLaunchError;
   const initialExternalSnapshotRef = useRef(initialExternalSnapshot);
   initialExternalSnapshotRef.current = initialExternalSnapshot;
 
@@ -151,13 +170,11 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
   const persistCurrentState = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const snap = engine.getSnapshot();
     if (embeddedMode) {
-      if (snap.phase !== 'victory' && snap.phase !== 'gameover') {
-        void onPauseSessionRef.current?.(snap);
-      }
+      // Grand Meridian embedded runs never pause/save on exit; active runs stay consumed on exit.
       return;
     }
+    const snap = engine.getSnapshot();
     if (snap.phase === 'victory' || snap.phase === 'gameover') {
       saveGrandMeridianSnapshot(null);
     } else {
@@ -202,8 +219,12 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         saved
       );
       engineRef.current = engine;
+      void onGameReadyRef.current?.();
     } catch {
-      setWebglError('3D WebGL could not initialize on this device. Please try another browser or enable hardware acceleration.');
+      const msg =
+        '3D WebGL could not initialize on this device. Please try another browser or enable hardware acceleration.';
+      setWebglError(msg);
+      onLaunchErrorRef.current?.(msg);
     }
 
     const syncLayoutSize = () => {
@@ -222,21 +243,13 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         : null;
     resizeObserver?.observe(container);
 
-    const handleVisibility = () => {
-      if (document.hidden) {
-        engineRef.current?.pause();
-        persistCurrentState();
-      }
-    };
     const handleBeforeUnload = () => persistCurrentState();
 
-    document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('orientationchange', handleOrientationChange);
 
     return () => {
       resizeObserver?.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('orientationchange', handleOrientationChange);
       if (rotateHintTimerRef.current !== null) {
@@ -289,27 +302,19 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
       onExit();
       return;
     }
-    persistCurrentState();
+    if (!embeddedMode) {
+      persistCurrentState();
+    }
     onExit();
-  };
-
-  const handlePauseClick = () => {
-    engineRef.current?.pause();
-    persistCurrentState();
   };
 
   const handleRestartClick = () => {
     if (embeddedMode) {
-      // Embedded ZENZE UNLOCK runs cannot be restarted for a better timer
-      handlePauseClick();
+      onExit();
       return;
     }
     saveGrandMeridianSnapshot(null);
     engineRef.current?.restart();
-  };
-
-  const handleResumeClick = () => {
-    engineRef.current?.resume();
   };
 
   const handleReviveClick = async () => {
@@ -320,7 +325,7 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
       return;
     }
     if (currentRemaining <= 0) {
-      setReviveError('Time limit expired (7:00). Mission ended.');
+      setReviveError('Time limit expired (5:00). Mission ended.');
       return;
     }
     setReviving(true);
@@ -329,7 +334,7 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
       const result = await onReviveSessionRef.current();
       if (!result.ok) {
         if (result.expired) {
-          setReviveError(result.error || 'Time limit expired (7:00). Mission ended.');
+          setReviveError(result.error || 'Time limit expired (5:00). Mission ended.');
           if (!timerExpiredFiredRef.current) {
             timerExpiredFiredRef.current = true;
             void onTimerExpireRef.current?.();
@@ -444,8 +449,9 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
     engineRef.current?.setMobileMove(0, 0);
   };
 
-  // Right-side touch look handlers
+  // Right-side touch look handlers (isolated from fire/buttons)
   const onLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     lookPointerId.current = e.pointerId;
     lookLastPos.current = { x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -453,20 +459,22 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
 
   const onLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerId.current !== e.pointerId) return;
+    e.stopPropagation();
     const dx = e.clientX - lookLastPos.current.x;
     const dy = e.clientY - lookLastPos.current.y;
     lookLastPos.current = { x: e.clientX, y: e.clientY };
-    engineRef.current?.addCameraLook(dx * 1.6, dy * 1.6);
+    engineRef.current?.addCameraLook(dx * 1.4, dy * 1.4);
   };
 
   const onLookUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerId.current !== e.pointerId) return;
+    e.stopPropagation();
     lookPointerId.current = null;
   };
 
   const hpRatio = Math.max(0, Math.min(1, hud.heroHp / hud.heroMaxHp));
   const hpColor = hpRatio > 0.55 ? 'bg-emerald-400' : hpRatio > 0.25 ? 'bg-amber-400' : 'bg-red-500';
-  const lowAmmo = hud.heroAmmo <= 3;
+  const lowAmmo = hud.heroAmmo <= 15;
   const displayedRemainingSec = serverRemainingSec !== null ? serverRemainingSec : hud.remainingSec;
 
   return (
@@ -504,10 +512,10 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         />
       )}
 
-      {/* Mobile touch-drag camera look zone (right half, only while playing) */}
+      {/* Mobile touch-drag camera look zone (right side, only while playing; never fires) */}
       {hud.phase === 'playing' && (
         <div
-          className="absolute top-16 right-0 bottom-36 left-1/2 z-10 touch-none lg:hidden"
+          className="absolute top-16 right-0 bottom-36 left-[42%] z-10 touch-none lg:hidden"
           onPointerDown={onLookDown}
           onPointerMove={onLookMove}
           onPointerUp={onLookUp}
@@ -617,8 +625,8 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-4">
           {/* TOP ROW: Health (left), Timer/Pause (center), Enemies/Exit (right) */}
           <div className="flex items-start justify-between gap-2">
-            {/* Top-Left: Hero Health + Mission Objective */}
-            <div className="w-[46%] max-w-[260px] border border-white/20 bg-[#0d1118]/88 px-3 py-2">
+            {/* Top-Left: Hero Health + Mission Objective + Graphics Quality */}
+            <div className="pointer-events-auto w-[46%] max-w-[270px] border border-white/20 bg-[#0d1118]/90 px-3 py-2">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[10px] font-bold tracking-[0.2em] text-neutral-300 uppercase">
                   Hero HP
@@ -633,14 +641,55 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                   style={{ width: `${hpRatio * 100}%` }}
                 />
               </div>
-              <p className="mt-1.5 text-[9px] font-semibold tracking-[0.14em] text-amber-300/95 uppercase sm:text-[10px]">
-                Mission: Survive and defeat all 10 enemies.
+              <p className="mt-1.5 text-[9px] font-semibold tracking-[0.12em] text-amber-300/95 uppercase sm:text-[10px]">
+                Mission: Eliminate all 10 hostiles (3 hits each).
               </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                <span className="mr-0.5 text-[8px] font-bold tracking-[0.14em] text-neutral-400 uppercase">
+                  GFX
+                </span>
+                {(['low', 'medium', 'high'] as GMGraphicsQuality[]).map((q) => (
+                  <button
+                    key={q}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => engineRef.current?.setGraphicsQuality(q)}
+                    className={`border px-1.5 py-0.5 text-[8px] font-bold tracking-[0.12em] uppercase ${
+                      hud.graphicsQuality === q
+                        ? 'border-amber-400 bg-amber-500 text-black'
+                        : 'border-white/15 bg-[#151b26] text-neutral-300 hover:border-white/40'
+                    }`}
+                  >
+                    {q === 'medium' ? 'MED' : q}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                <span className="mr-0.5 text-[8px] font-bold tracking-[0.14em] text-neutral-400 uppercase">
+                  Sens
+                </span>
+                {[0.7, 1.0, 1.4, 1.8].map((val) => {
+                  const active = Math.abs(hud.lookSensitivity - val) < 0.06;
+                  return (
+                    <button
+                      key={val}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => engineRef.current?.setLookSensitivity(val)}
+                      className={`border px-1.5 py-0.5 text-[8px] font-mono font-bold ${
+                        active
+                          ? 'border-emerald-400 bg-emerald-500 text-black'
+                          : 'border-white/15 bg-[#151b26] text-neutral-300 hover:border-white/40'
+                      }`}
+                    >
+                      {val.toFixed(1)}×
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Top-Center: Countdown Timer + Pause + Rotate Screen */}
+            {/* Top-Center: Continuous 5:00 Countdown Timer + Rotate Screen (No Pause) */}
             <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-              <div className="flex items-center gap-1.5 border border-white/20 bg-[#0d1118]/88 px-2.5 py-1.5 sm:px-3.5 sm:py-2">
+              <div className="flex items-center gap-1.5 border border-white/25 bg-[#0d1118]/92 px-3 py-1.5 sm:px-4 sm:py-2">
                 <span
                   className={`font-mono text-sm font-bold tracking-wider sm:text-lg ${
                     displayedRemainingSec <= 60 ? 'text-red-400' : 'text-amber-300'
@@ -648,21 +697,15 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 >
                   {formatMissionClock(displayedRemainingSec)}
                 </span>
-                <button
-                  onClick={handlePauseClick}
-                  className="flex h-7 w-7 items-center justify-center border border-white/20 bg-[#1a212e] text-white hover:border-amber-400"
-                  aria-label="Pause mission"
-                >
-                  <Pause className="h-3.5 w-3.5" />
-                </button>
               </div>
               <button
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={handleRotateScreen}
                 className="flex h-7 items-center gap-1 border border-white/25 bg-[#0d1118]/90 px-2.5 text-[9px] font-bold tracking-[0.14em] text-amber-200 uppercase hover:border-amber-400"
                 aria-label="Rotate screen"
               >
                 <RotateCw className="h-3 w-3 text-amber-300" />
-                <span>Rotate Screen</span>
+                <span>Rotate</span>
               </button>
             </div>
 
@@ -713,19 +756,21 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
               )}
               <div className="flex gap-1.5">
                 <button
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => engineRef.current?.toggleMute()}
-                  className="flex h-7 w-7 items-center justify-center border border-white/20 bg-[#0d1118]/88 text-white hover:border-amber-400"
+                  className="flex h-8 w-8 items-center justify-center border border-white/20 bg-[#0d1118]/92 text-white hover:border-amber-400"
                   aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
                 >
                   {hud.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                 </button>
                 <button
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={handleExitClick}
-                  className="flex h-7 items-center gap-1 border border-white/20 bg-[#0d1118]/88 px-2 text-[10px] font-bold tracking-wider text-neutral-200 uppercase hover:border-red-400 hover:text-red-300"
+                  className="flex h-8 items-center gap-1.5 border border-red-400/70 bg-red-950/90 px-2.5 text-[10px] font-extrabold tracking-[0.14em] text-red-100 uppercase hover:bg-red-800"
                   aria-label="Exit game"
                 >
-                  <LogOut className="h-3 w-3" />
-                  <span className="hidden sm:inline">Exit</span>
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>EXIT GAME</span>
                 </button>
               </div>
             </div>
@@ -762,24 +807,16 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
               )}
             </div>
 
-            {/* Brief enemy hit pips feedback */}
+            {/* Brief enemy hit feedback (3 hits per enemy) */}
             {hud.enemyHitFeedback && (
-              <div className="mt-2 border border-red-500/40 bg-[#0d1118]/88 px-2.5 py-1 text-center">
+              <div className="mt-2 border border-red-500/40 bg-[#0d1118]/90 px-2.5 py-1 text-center">
                 <span className="text-[10px] font-bold tracking-[0.16em] text-red-300 uppercase">
-                  {hud.enemyHitFeedback.name} · {hud.enemyHitFeedback.hp}/{hud.enemyHitFeedback.maxHp}
+                  {hud.enemyHitFeedback.name} ·{' '}
+                  {hud.enemyHitFeedback.hp === 0
+                    ? `ELIMINATED (${hud.enemyHitFeedback.maxHp}/${hud.enemyHitFeedback.maxHp})`
+                    : `HIT ${hud.enemyHitFeedback.maxHp - hud.enemyHitFeedback.hp}/${hud.enemyHitFeedback.maxHp} · ${hud.enemyHitFeedback.hp}/${hud.enemyHitFeedback.maxHp} HP`}
                 </span>
               </div>
-            )}
-
-            {/* Contextual ammo pickup prompt (never auto-collected from distance) */}
-            {hud.nearbyPickupBullets !== null && (
-              <button
-                onClick={() => engineRef.current?.triggerCollect()}
-                className="pointer-events-auto mt-6 flex items-center gap-2 border-2 border-amber-400 bg-[#1a1608]/95 px-4 py-2 text-xs font-extrabold tracking-[0.18em] text-amber-300 uppercase shadow-lg hover:bg-amber-500 hover:text-black"
-              >
-                <PackagePlus className="h-4 w-4" />
-                Collect Ammo +{hud.nearbyPickupBullets} [E]
-              </button>
             )}
           </div>
 
@@ -794,54 +831,77 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 onPointerMove={onJoyMove}
                 onPointerUp={onJoyUp}
                 onPointerCancel={onJoyUp}
-                className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-white/30 bg-[#0d1118]/70 touch-none lg:hidden"
+                className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-white/30 bg-[#0d1118]/78 touch-none lg:hidden"
               >
                 <span className="pointer-events-none absolute top-2 text-[9px] font-bold text-white/40">▲</span>
                 <span className="pointer-events-none absolute bottom-2 text-[9px] font-bold text-white/40">▼</span>
                 <span className="pointer-events-none absolute left-2.5 text-[9px] font-bold text-white/40">◀</span>
                 <span className="pointer-events-none absolute right-2.5 text-[9px] font-bold text-white/40">▶</span>
                 <div
-                  className="h-12 w-12 rounded-full border-2 border-amber-300 bg-amber-400/75 shadow-md"
+                  className="h-12 w-12 rounded-full border-2 border-amber-300 bg-amber-400/80 shadow-md"
                   style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
                 />
               </div>
 
               {/* Desktop / laptop key hints */}
-              <div className="hidden border border-white/15 bg-[#0d1118]/88 px-3 py-2 text-[10px] font-semibold tracking-[0.14em] text-neutral-300 uppercase lg:flex lg:items-center lg:gap-3">
+              <div className="hidden border border-white/15 bg-[#0d1118]/90 px-3 py-2 text-[10px] font-semibold tracking-[0.12em] text-neutral-300 uppercase lg:flex lg:flex-wrap lg:items-center lg:gap-x-3 lg:gap-y-1">
                 <span><strong className="text-amber-300">WASD</strong> Move</span>
                 <span><strong className="text-amber-300">Mouse</strong> Look</span>
-                <span><strong className="text-red-400">F</strong> Fire</span>
+                <span><strong className="text-red-400">LMB/F</strong> Fire</span>
                 <span><strong className="text-amber-300">RMB</strong> Aim</span>
-                <span><strong className="text-amber-300">R</strong> Reload</span>
-                <span><strong className="text-amber-300">E</strong> Collect</span>
-                <span><strong className="text-amber-300">SPACE</strong> Dash</span>
-                <span><strong className="text-amber-300">ESC</strong> Pause</span>
+                <span><strong className="text-amber-300">SPACE</strong> Jump</span>
+                <span><strong className="text-amber-300">C</strong> Crouch</span>
+                <span><strong className="text-amber-300">SHIFT</strong> Dash</span>
+                <span><strong className="text-amber-300">R</strong> Check</span>
               </div>
             </div>
 
-            {/* Bottom-Right: Tactical Actions, Large FIRE Trigger & Ammo Readout */}
-            <div className="pointer-events-auto flex items-end gap-2.5">
+            {/* Bottom-Right: Tactical Actions, Large FIRE Trigger & 10/10 Ammo Readout */}
+            <div className="pointer-events-auto flex items-end gap-2 sm:gap-2.5">
               {/* Secondary tactical controls stack */}
               <div className="flex flex-col items-end gap-1.5">
                 <div className="flex flex-wrap justify-end gap-1.5">
-                  {hud.nearbyPickupBullets !== null && (
-                    <button
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.triggerCollect();
-                      }}
-                      className="flex h-10 items-center gap-1 border border-amber-400 bg-amber-500 px-3 text-[10px] font-extrabold tracking-widest text-black uppercase lg:hidden"
-                    >
-                      <PackagePlus className="h-3.5 w-3.5" />
-                      Collect
-                    </button>
-                  )}
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.triggerJump();
+                    }}
+                    className={`flex h-9 items-center gap-1 border px-2.5 text-[10px] font-bold tracking-wider uppercase touch-none lg:h-8 ${
+                      hud.isJumping
+                        ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                        : 'border-white/25 bg-[#0d1118]/90 text-neutral-100 hover:border-amber-400'
+                    }`}
+                    aria-label="Jump"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
+                    Jump
+                  </button>
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.toggleCrouch();
+                    }}
+                    className={`flex h-9 items-center gap-1 border px-2.5 text-[10px] font-bold tracking-wider uppercase touch-none lg:h-8 ${
+                      hud.isCrouching
+                        ? 'border-amber-400 bg-amber-500 text-black'
+                        : 'border-white/25 bg-[#0d1118]/90 text-neutral-100 hover:border-amber-400'
+                    }`}
+                    aria-label="Crouch"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                    Crouch
+                  </button>
                   <button
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       engineRef.current?.triggerDash();
                     }}
-                    className="flex h-9 items-center gap-1 border border-white/25 bg-[#0d1118]/88 px-2.5 text-[10px] font-bold tracking-wider text-neutral-100 uppercase hover:border-amber-400 lg:h-8"
+                    className={`flex h-9 items-center gap-1 border px-2.5 text-[10px] font-bold tracking-wider uppercase touch-none lg:h-8 ${
+                      hud.dashCooldownRatio > 0
+                        ? 'border-white/15 bg-[#0d1118]/75 text-neutral-400'
+                        : 'border-white/25 bg-[#0d1118]/90 text-neutral-100 hover:border-amber-400'
+                    }`}
+                    aria-label="Dash"
                   >
                     <Zap className="h-3.5 w-3.5 text-amber-300" />
                     Dash
@@ -851,11 +911,12 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                       e.stopPropagation();
                       engineRef.current?.setAiming(!hud.isAiming);
                     }}
-                    className={`flex h-9 items-center gap-1 border px-2.5 text-[10px] font-bold tracking-wider uppercase lg:hidden ${
+                    className={`flex h-9 items-center gap-1 border px-2.5 text-[10px] font-bold tracking-wider uppercase touch-none lg:hidden ${
                       hud.isAiming
-                        ? 'border-red-400 bg-red-600/80 text-white'
-                        : 'border-white/25 bg-[#0d1118]/88 text-neutral-100'
+                        ? 'border-red-400 bg-red-600/85 text-white'
+                        : 'border-white/25 bg-[#0d1118]/90 text-neutral-100'
                     }`}
+                    aria-label="Toggle aim"
                   >
                     <Crosshair className="h-3.5 w-3.5" />
                     Aim
@@ -865,21 +926,22 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                       e.stopPropagation();
                       engineRef.current?.triggerReload();
                     }}
-                    className="flex h-9 items-center gap-1 border border-white/25 bg-[#0d1118]/88 px-2.5 text-[10px] font-bold tracking-wider text-neutral-100 uppercase hover:border-amber-400 lg:h-8"
+                    className="flex h-9 items-center gap-1 border border-white/25 bg-[#0d1118]/90 px-2.5 text-[10px] font-bold tracking-wider text-neutral-100 uppercase hover:border-amber-400 touch-none lg:h-8"
+                    aria-label="Check magazine"
                   >
                     <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
-                    Reload
+                    Check
                   </button>
                 </div>
 
-                {/* Ammunition readout panel */}
-                <div className="min-w-[152px] border border-white/20 bg-[#0d1118]/90 px-3.5 py-2 text-right">
-                  <div className="flex items-baseline justify-between gap-4">
+                {/* Ammunition readout panel: 100/100 auto-loaded, no dead-body drops */}
+                <div className="min-w-[172px] border border-white/20 bg-[#0d1118]/92 px-3.5 py-2 text-right">
+                  <div className="flex items-baseline justify-between gap-3">
                     <span className="text-[10px] font-bold tracking-[0.2em] text-neutral-400 uppercase">
-                      Ammo
+                      Bullets
                     </span>
                     <span
-                      className={`font-mono text-2xl font-black leading-none ${
+                      className={`font-mono text-xl font-black leading-none sm:text-2xl ${
                         hud.heroAmmo === 0
                           ? 'text-red-500'
                           : lowAmmo
@@ -888,25 +950,47 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                       }`}
                     >
                       {hud.heroAmmo}
+                      <span className="text-xs font-semibold text-neutral-400">/{hud.heroStartingAmmo}</span>
                     </span>
+                  </div>
+                  {/* Smooth 100-round ammo bar */}
+                  <div className="mt-1.5 h-2 w-full bg-white/12">
+                    <div
+                      className={`h-full transition-[width] duration-100 ${
+                        hud.heroAmmo === 0 ? 'bg-red-500' : lowAmmo ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                      style={{
+                        width: `${Math.max(0, Math.min(100, (hud.heroAmmo / Math.max(1, hud.heroStartingAmmo)) * 100))}%`,
+                      }}
+                    />
                   </div>
                   {hud.isReloading ? (
                     <div className="mt-1.5">
-                      <div className="h-1.5 w-full bg-white/15">
+                      <div className="h-1 w-full bg-white/15">
                         <div
                           className="h-full bg-amber-400"
                           style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
                         />
                       </div>
-                      <p className="mt-1 text-[9px] font-bold tracking-[0.2em] text-amber-300 uppercase">
-                        Reloading…
+                      <p className="mt-1 text-[9px] font-bold tracking-[0.16em] text-amber-300 uppercase">
+                        Checking Mag…
                       </p>
                     </div>
                   ) : (
-                    <p className="mt-1 text-[9px] font-semibold tracking-[0.16em] text-neutral-400 uppercase">
-                      {hud.pickupCountActive > 0
-                        ? `${hud.pickupCountActive} crate${hud.pickupCountActive > 1 ? 's' : ''} dropped (+10 ea)`
-                        : '3 hits / enemy · +10 drop'}
+                    <p
+                      className={`mt-1 text-[9px] font-semibold tracking-[0.12em] uppercase ${
+                        hud.heroAmmo === 0
+                          ? 'text-red-400'
+                          : lowAmmo
+                          ? 'text-amber-300'
+                          : 'text-neutral-400'
+                      }`}
+                    >
+                      {hud.heroAmmo === 0
+                        ? 'OUT OF AMMO'
+                        : lowAmmo
+                        ? `LOW AMMO · ${hud.heroAmmo} LEFT`
+                        : 'AUTO-LOADED · 3 HITS / KILL'}
                     </p>
                   )}
                 </div>
@@ -918,12 +1002,14 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 aria-label="Fire weapon"
                 className={`flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 font-black tracking-[0.14em] uppercase transition-transform active:scale-95 touch-none lg:h-16 lg:w-20 lg:rounded-sm ${
                   hud.heroAmmo === 0
-                    ? 'border-neutral-500 bg-[#1f2229]/90 text-neutral-400'
+                    ? 'border-neutral-600 bg-[#1a1d24]/92 text-neutral-500'
                     : 'border-amber-300 bg-red-600/95 text-white shadow-lg hover:bg-red-500'
                 }`}
               >
                 <Crosshair className="h-6 w-6 lg:h-5 lg:w-5" />
-                <span className="mt-0.5 text-[11px] leading-none">FIRE</span>
+                <span className="mt-0.5 text-[11px] leading-none">
+                  {hud.heroAmmo === 0 ? 'EMPTY' : 'FIRE'}
+                </span>
                 <span className="mt-0.5 hidden text-[9px] font-bold text-amber-200 lg:inline">[F]</span>
               </button>
             </div>
@@ -931,60 +1017,7 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         </div>
       )}
 
-      {/* ==================== PAUSE MODAL ==================== */}
-      {hud.phase === 'paused' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080d]/82 p-4">
-          <div className="w-full max-w-sm border border-amber-400/40 bg-[#10151f] p-6 text-center">
-            <p className="text-[10px] font-bold tracking-[0.28em] text-amber-400 uppercase">
-              Mission Paused
-            </p>
-            <h2 className="mt-1 text-xl font-black tracking-[0.12em] text-white uppercase">
-              Grand Meridian
-            </h2>
-            <div className="mt-4 grid grid-cols-3 gap-2 border-y border-white/10 py-3 text-center">
-              <div>
-                <div className="text-[9px] text-neutral-400 uppercase">HP</div>
-                <div className="font-mono text-sm font-bold text-emerald-400">{hud.heroHp}</div>
-              </div>
-              <div>
-                <div className="text-[9px] text-neutral-400 uppercase">Ammo</div>
-                <div className="font-mono text-sm font-bold text-amber-300">{hud.heroAmmo}</div>
-              </div>
-              <div>
-                <div className="text-[9px] text-neutral-400 uppercase">Left</div>
-                <div className="font-mono text-sm font-bold text-red-400">
-                  {hud.enemiesRemaining}/{hud.enemiesTotal}
-                </div>
-              </div>
-            </div>
-            <div className="mt-5 flex flex-col gap-2.5">
-              <button
-                onClick={handleResumeClick}
-                className="inline-flex items-center justify-center gap-2 bg-amber-500 px-4 py-2.5 text-xs font-extrabold tracking-[0.2em] text-black uppercase hover:bg-amber-400"
-              >
-                <Play className="h-4 w-4" />
-                Resume Mission
-              </button>
-              {!embeddedMode && (
-                <button
-                  onClick={handleRestartClick}
-                  className="inline-flex items-center justify-center gap-2 border border-white/25 bg-[#19202e] px-4 py-2.5 text-xs font-bold tracking-[0.18em] text-white uppercase hover:border-amber-400"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Restart Mission
-                </button>
-              )}
-              <button
-                onClick={handleExitClick}
-                className="inline-flex items-center justify-center gap-2 border border-white/15 px-4 py-2 text-xs font-semibold tracking-[0.18em] text-neutral-300 uppercase hover:text-white"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                {embeddedMode ? 'Save & Return to Cart' : 'Exit to ZENZE'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Pause menu intentionally removed — players exit directly via EXIT GAME */}
 
       {/* ==================== GAME OVER MODAL ==================== */}
       {hud.phase === 'gameover' && (
@@ -1013,9 +1046,9 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-neutral-400 uppercase">Ammo Collected</div>
+                <div className="text-[10px] text-neutral-400 uppercase">Bullets Left</div>
                 <div className="font-mono text-base font-bold text-amber-300">
-                  +{hud.ammoCollected}
+                  {hud.heroAmmo}/{hud.heroStartingAmmo}
                 </div>
               </div>
               <div>
@@ -1037,9 +1070,9 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                   </div>
                   <p className="mt-1">
                     Time Remaining: <strong className="text-white">{formatMissionClock(displayedRemainingSec)}</strong>.
-                    Reviving restores your health and ammo inside this same session — no extra daily attempt is used.
+                    Reviving restores your health (500 HP) and 100/100 bullets inside this same session — no extra daily attempt is used.
                     Your enemy elimination progress resets to <strong className="text-white">0/10</strong> and the{' '}
-                    <strong className="text-white">7:00 timer does not reset</strong>.
+                    <strong className="text-white">5:00 timer does not reset</strong>.
                   </p>
                   {reviveError && (
                     <p className="mt-1.5 font-semibold text-red-300">{reviveError}</p>
@@ -1110,9 +1143,9 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-neutral-400 uppercase">Ammunition Collected</div>
+                <div className="text-[10px] text-neutral-400 uppercase">Bullets Left</div>
                 <div className="font-mono text-base font-bold text-amber-300">
-                  +{hud.ammoCollected}
+                  {hud.heroAmmo}/{hud.heroStartingAmmo}
                 </div>
               </div>
               <div>
