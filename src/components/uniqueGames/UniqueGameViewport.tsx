@@ -253,7 +253,6 @@ export function UniqueGameViewport({
     tone: 'info' | 'error' | 'success';
   } | null>(null);
   const [checklist, setChecklist] = useState<UniqueChecklistItem[]>([]);
-  const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [mode3D, setMode3D] = useState(false);
 
   const [wonStats, setWonStats] = useState<{ moves?: number; note?: string } | null>(null);
@@ -279,7 +278,6 @@ export function UniqueGameViewport({
     setShowHintDrawer(false);
     setHintStage(0);
     setPaused(false);
-    setShowExitConfirm(false);
     setMode3D(false);
     setStatusText('');
     setFeedback(null);
@@ -324,13 +322,9 @@ export function UniqueGameViewport({
       exitConfirmSignal > lastExitSignalRef.current
     ) {
       lastExitSignalRef.current = exitConfirmSignal;
-      if (wonStats || saveFeedback || previewOnly || slot?.status === 'Completed') {
-        onClose();
-      } else {
-        setShowExitConfirm(true);
-      }
+      onClose();
     }
-  }, [exitConfirmSignal, wonStats, saveFeedback, previewOnly, slot?.status, onClose]);
+  }, [exitConfirmSignal, onClose]);
 
   const submitCompletion = useCallback(
     async (stats?: { moves?: number; note?: string }) => {
@@ -400,19 +394,13 @@ export function UniqueGameViewport({
 
   const handleRequestExit = useCallback(() => {
     playClick(muted);
-    if (previewOnly || wonStats || saveFeedback || slot?.status === 'Completed') {
-      onClose();
-      return;
-    }
-    setShowExitConfirm(true);
-  }, [muted, previewOnly, wonStats, saveFeedback, slot?.status, onClose]);
+    onClose();
+  }, [muted, onClose]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showExitConfirm) {
-          setShowExitConfirm(false);
-        } else if (showTutorial) {
+        if (showTutorial) {
           markTutorialSeen(blueprint.engine);
           setShowTutorial(false);
         } else if (paused) {
@@ -427,7 +415,6 @@ export function UniqueGameViewport({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    showExitConfirm,
     showTutorial,
     paused,
     showHintDrawer,
@@ -567,15 +554,10 @@ export function UniqueGameViewport({
             type="button"
             onClick={handleRequestExit}
             aria-label="Exit game"
-            className="min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 text-xs font-semibold border transition-opacity hover:opacity-85 cursor-pointer shrink-0"
-            style={{
-              borderColor: theme.border,
-              color: theme.text,
-              backgroundColor: 'rgba(0,0,0,0.22)',
-            }}
+            className="min-h-[40px] px-3 flex items-center justify-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.12em] border border-red-400/70 bg-red-950/90 text-red-100 hover:bg-red-800 transition-colors cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">Exit</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>EXIT GAME</span>
           </button>
 
           <div className="min-w-0">
@@ -668,23 +650,7 @@ export function UniqueGameViewport({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              playClick(muted);
-              setPaused((p) => !p);
-            }}
-            aria-label={paused ? 'Resume game' : 'Pause game'}
-            className="min-h-[40px] px-2.5 flex items-center gap-1 text-xs font-semibold border cursor-pointer"
-            style={{
-              borderColor: paused ? theme.accent : theme.border,
-              color: paused ? theme.accent : theme.text,
-              backgroundColor: 'rgba(0,0,0,0.18)',
-            }}
-          >
-            {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-            <span className="hidden md:inline">{paused ? 'Resume' : 'Pause'}</span>
-          </button>
+
 
           <button
             type="button"
@@ -1203,111 +1169,7 @@ export function UniqueGameViewport({
         </div>
       )}
 
-      {/* Pause Overlay */}
-      {paused && !showVictory && (
-        <div className="fixed inset-0 z-[130] bg-black/75 flex items-center justify-center p-4">
-          <div
-            className="w-full max-w-sm border-2 p-6 space-y-4 shadow-2xl text-center"
-            style={{
-              backgroundColor: theme.surface,
-              borderColor: theme.accent,
-              color: theme.text,
-            }}
-          >
-            <Pause className="w-9 h-9 mx-auto" style={{ color: theme.accent }} />
-            <div className="space-y-1">
-              <h3 className="font-display text-2xl font-semibold">Game Paused</h3>
-              <p className="text-xs" style={{ color: theme.muted }}>
-                {blueprint.name} · Level {resolvedLevel}/5 ({difficultyLabel})
-              </p>
-            </div>
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  playClick(muted);
-                  setPaused(false);
-                }}
-                className="w-full min-h-[44px] text-xs font-bold uppercase tracking-wider cursor-pointer"
-                style={{ backgroundColor: theme.accent, color: '#0A0F0D' }}
-              >
-                Resume Level
-              </button>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="w-full min-h-[42px] text-xs font-semibold border cursor-pointer"
-                style={{ borderColor: theme.border, color: theme.text }}
-              >
-                Restart Level
-              </button>
-              {tutorialAllowed && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaused(false);
-                    setShowTutorial(true);
-                  }}
-                  className="w-full min-h-[42px] text-xs font-semibold border cursor-pointer"
-                  style={{ borderColor: theme.border, color: theme.accentAlt }}
-                >
-                  Open Tutorial
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleRequestExit}
-                className="w-full min-h-[42px] text-xs font-semibold border cursor-pointer"
-                style={{ borderColor: theme.border, color: theme.muted }}
-              >
-                Exit to Dress
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Exit Confirmation Overlay */}
-      {showExitConfirm && (
-        <div className="fixed inset-0 z-[140] bg-black/75 flex items-center justify-center p-4">
-          <div
-            className="w-full max-w-sm border p-5 space-y-4 shadow-2xl"
-            style={{
-              backgroundColor: theme.surface,
-              borderColor: theme.border,
-              color: theme.text,
-            }}
-          >
-            <div className="space-y-1.5">
-              <h3 className="font-display text-lg font-semibold">Leave Level {resolvedLevel}?</h3>
-              <p className="text-xs leading-relaxed" style={{ color: theme.muted }}>
-                This level is not completed yet. Your already cleared levels and special unlock progress stay saved.
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowExitConfirm(false)}
-                className="min-h-[42px] px-4 text-xs font-semibold border cursor-pointer"
-                style={{ borderColor: theme.border, color: theme.text }}
-              >
-                Keep Playing
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExitConfirm(false);
-                  onClose();
-                }}
-                className="min-h-[42px] px-4 text-xs font-bold cursor-pointer"
-                style={{ backgroundColor: theme.accent, color: '#0A0F0D' }}
-              >
-                Leave Level
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Global rule: Pause and exit-confirmation overlays removed across all ZENZE games. */}
 
       {/* Saving Overlay */}
       {wonStats !== null && saving && (

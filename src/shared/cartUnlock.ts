@@ -14,7 +14,20 @@ export const DEFAULT_UNLOCK_DISCOUNT_4_TO_5M = DEFAULT_UNLOCK_DISCOUNT_5_TO_7M;
 export const CART_UNLOCK_MYSTERY_KEY_PREFIX = 'zk_cu_';
 
 export const CART_UNLOCK_EXHAUSTED_MESSAGE =
-  'Daily Attempts: 0/7 · Used: 7. Come back tomorrow!';
+  'DAILY LIMIT REACHED – 0/7 REMAINING';
+
+export function formatDailyAttemptsStatus(
+  usedToday: number,
+  dailyLimit: number = CART_UNLOCK_DAILY_LIMIT
+): string {
+  const limit = Math.max(1, Math.floor(Number.isFinite(dailyLimit) ? dailyLimit : CART_UNLOCK_DAILY_LIMIT));
+  const used = Math.max(0, Math.min(limit, Math.floor(Number.isFinite(usedToday) ? usedToday : 0)));
+  const remaining = Math.max(0, limit - used);
+  if (remaining <= 0) {
+    return `DAILY LIMIT REACHED – 0/${limit} REMAINING`;
+  }
+  return `DAILY ATTEMPTS: ${used}/${limit} USED – ${remaining} REMAINING`;
+}
 
 export function formatDailyBonusMessage(amount: number = CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD): string {
   return `YOU PLAYED THE GAME! Your guaranteed ₹${Math.round(amount)} offer is unlocked.`;
@@ -38,36 +51,38 @@ export function formatSavedTimesText(reviveCount: number): string {
 export const CART_UNLOCK_RULES: readonly string[] = [
   'Complete all 5 levels.',
   'Total time limit: 5 minutes (300 seconds).',
-  'One continuous timer for all levels — it starts only after clicking START GAME and never resets between levels.',
+  'One continuous timer for all levels — it starts only after gameplay loads and never resets between levels.',
+  'No pause button, no pause menu, and no resume option. Click EXIT GAME at any time to return directly to your cart.',
   'Faster completion earns a higher product-specific discount based on each dress’s Admin-configured time ranges (0–2 min, 2–4 min, 4–5 min).',
   'If the full 5-minute timer completes, a guaranteed minimum ₹50 OFF offer (or the Admin-configured higher amount) unlocks for eligible items.',
   'Only eligible unrewarded product units in the cart snapshot can receive rewards.',
-  'One attempt is counted when you press START GAME and the backend creates the game session.',
+  'One attempt is permanently counted once gameplay begins — exiting, refreshing, closing the browser, navigating away, or disconnecting does NOT refund the attempt.',
+  'One game is assigned per customer for the entire Asia/Kolkata calendar day (resets daily at 12:00 AM IST). All remaining attempts that day start a fresh session of the same assigned game.',
   'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 daily attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Refreshing or temporarily disconnecting preserves the active session and never resets the timer or creates another attempt.',
+  'Maximum 5 revives per game session where supported. Reviving never creates an extra daily attempt.',
   'Previously earned valid product offers remain saved (24h default validity). New eligible products can be unlocked in another available attempt.',
-  'Customers cannot restart a session for a better reward. Expired or already-rewarded product units cannot receive duplicate offers.',
 ] as const;
 
 export const GRAND_MERIDIAN_UNLOCK_RULES: readonly string[] = [
   'Eliminate all 10 enemies inside Grand Meridian Hotel within the strict 5-minute (300-second) timer.',
   'Hero starts with 500 HP and 100/100 bullets auto-loaded. Each enemy takes 3 bullet hits to defeat — no dead-body ammo collection needed.',
-  'No pause button or pause menu. Press EXIT GAME at any time to return immediately to your cart (the started daily attempt remains consumed).',
+  'No pause button, no pause menu, and no resume option. Press EXIT GAME at any time to terminate the session and return directly to your cart.',
   'Each session allows up to 5 revives (REVIVES: 0/5). Reviving restores 500 HP and 100/100 bullets, resets enemy eliminations to 0/10, and never resets the 5:00 timer.',
   'Reviving inside an existing session does NOT consume another daily attempt.',
+  'One game is assigned for the entire Asia/Kolkata calendar day. Exiting starts the same game again on a fresh session with reset HP, bullets, enemies, and timer.',
   'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Opening instructions or pressing CANCEL does NOT consume an attempt. One attempt is counted only when START GAME launches gameplay.',
-  'Refreshing or reconnecting to the same active session preserves your session without consuming an extra attempt.',
+  'Opening instructions or pressing CANCEL does NOT consume an attempt. Once gameplay begins, exiting, refreshing, closing the tab, navigating away, or losing connection consumes that attempt permanently.',
   'Faster completion unlocks higher Admin-configured product-specific discounts (0–2 min, 2–4 min, 4–5 min) for eligible cart items.',
 ] as const;
 
 export const SURVIVAL_SPRINT_UNLOCK_RULES: readonly string[] = [
   'Complete all 5 stages within one exact 5-minute (300-second) countdown: Extreme Run → Precision Parkour → Object Hunt → Trap Zone → Final Escape.',
   'Each session includes up to 5 revives (REVIVES: 0/5) while time remains. Reviving never consumes another daily attempt and never resets the 5:00 timer.',
-  'NO PAUSE and NO timer restarts. The countdown runs continuously from server start until victory, 0:00, or all 5 revives are used.',
+  'No pause button, no pause menu, and no resume option. Clicking EXIT GAME, refreshing, closing the browser, or disconnecting terminates the session and consumes the attempt permanently.',
   'Collect all 5 hidden mission items in Stage 3, survive Stage 4 traps and activate the timed console, then crack the 4-digit exit code in Stage 5.',
   'Faster completion unlocks higher Admin-configured product-specific discounts for eligible items in your Cart.',
   'If you play until the full 5:00 timer completes or consume all 7 daily attempts, a guaranteed ₹50 OFF offer unlocks automatically for eligible items.',
+  'One game is assigned for the entire Asia/Kolkata calendar day. Every retry starts a brand-new session of the same game until the next calendar day.',
   'Rewards do not stack, cannot be transferred across products, and are strictly verified on the backend to block duplicate claims.',
 ] as const;
 
@@ -251,6 +266,15 @@ export interface CartUnlockStatusResponse {
   dailyBonusUnlocked?: boolean;
   dailyBonusAmount?: number;
   dailyBonusMessage?: string | null;
+  dailyAssignedGame?: CartUnlockDailyGameAssignment | null;
+}
+
+export interface CartUnlockDailyGameAssignment {
+  gameId: number;
+  title: string;
+  engineKey: GameEngineKey;
+  assignmentDate: string;
+  attemptsUsed: number;
 }
 
 export interface AdminCartUnlockOverview {

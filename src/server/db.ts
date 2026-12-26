@@ -4484,6 +4484,29 @@ function seedInitialData(): void {
     CREATE INDEX IF NOT EXISTS idx_zcur_session_day ON zenze_cart_unlock_runs(session_key, day_key);
     CREATE INDEX IF NOT EXISTS idx_zcur_mystery_key ON zenze_cart_unlock_runs(mystery_session_key);
 
+    CREATE TABLE IF NOT EXISTS zenze_daily_game_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      session_key TEXT NOT NULL DEFAULT '',
+      assignment_date TEXT NOT NULL,
+      game_id INTEGER NOT NULL,
+      game_title TEXT NOT NULL DEFAULT '',
+      game_engine_key TEXT NOT NULL DEFAULT '',
+      game_engine_ref TEXT NOT NULL DEFAULT '',
+      attempts_used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_zdga_user_date
+      ON zenze_daily_game_assignments(user_id, assignment_date)
+      WHERE user_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_zdga_session_date
+      ON zenze_daily_game_assignments(session_key, assignment_date)
+      WHERE user_id IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_zdga_date
+      ON zenze_daily_game_assignments(assignment_date);
+
     CREATE TABLE IF NOT EXISTS zenze_cart_unlock_rewards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id INTEGER NOT NULL REFERENCES zenze_cart_unlock_runs(id) ON DELETE CASCADE,

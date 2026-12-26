@@ -5,7 +5,6 @@ import { CustomerFooter } from './components/CustomerFooter';
 import { CustomerHeader } from './components/CustomerHeader';
 import { InnerPageBackBar } from './components/InnerPageBackBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { PausedGameResumeHost } from './components/PausedGameResumeHost';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { AdminPanel } from './pages/admin/AdminPanel';
 import { AboutPage } from './pages/AboutPage';
@@ -312,7 +311,6 @@ function RouterView() {
       <CustomerFooter />
       {showBottomNav && <MobileBottomNav />}
       <CustomerAuthModal />
-      <PausedGameResumeHost offsetBottomNav={showBottomNav} />
       {duplicateCartNotice && (
         <div
           role="status"

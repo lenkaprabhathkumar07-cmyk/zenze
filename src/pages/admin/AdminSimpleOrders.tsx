@@ -823,7 +823,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                             </span>
                             {isDelayed && (
                               <div className="mt-1 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
-                                4-Day Guarantee Delayed
+                                7-Day Guarantee Delayed
                               </div>
                             )}
                           </td>
@@ -1370,7 +1370,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   )}
                 </div>
 
-                {/* 4-Day Delivery Guarantee (Read-Only) */}
+                {/* 7-Day Delivery Guarantee (Read-Only) */}
                 <div
                   className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
                     isDelayed
@@ -1381,7 +1381,7 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-[#141413] dark:text-[#F5F3EE]">
                       <Truck className={`w-3.5 h-3.5 shrink-0 ${isDelayed ? 'text-[#DC2626]' : 'text-[#8C1D2F]'}`} />
-                      <span>4-Day Delivery Guarantee (Read-Only)</span>
+                      <span>7-Day Delivery Guarantee (Read-Only)</span>
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-semibold ${

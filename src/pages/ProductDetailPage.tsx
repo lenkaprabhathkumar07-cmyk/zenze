@@ -20,7 +20,11 @@ import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
-import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
+import {
+  CUSTOM_STITCHING_DELIVERY_POLICY_NOTE,
+  DELIVERY_GUARANTEE_SUBTEXT,
+  DELIVERY_PROMISE_SHORT,
+} from '../shared/deliveryGuarantee';
 import type {
   CustomerPriceBreakdown,
   Product,
@@ -734,6 +738,19 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   </div>
                 )}
 
+                {/* Delivery Promise (above product price for all Ready-to-Wear products) */}
+                <div
+                  data-testid="ready-to-wear-delivery-promise"
+                  className="p-3 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] space-y-1"
+                >
+                  <p className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] leading-snug">
+                    {DELIVERY_PROMISE_SHORT}
+                  </p>
+                  <p className="text-[11px] sm:text-xs font-medium text-[#15803D] dark:text-[#86EFAC] leading-snug">
+                    {DELIVERY_GUARANTEE_SUBTEXT}
+                  </p>
+                </div>
+
                 {/* 4. Price (follows admin Price Model: Selling Price vs Bill Breakdown) */}
                 <div className="pt-1">
                   {isSellingPriceMode ? (
@@ -782,10 +799,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     </span>
                   </a>
                 )}
-
-                <p className="text-[11px] sm:text-xs text-[#57544F] dark:text-[#B5B0A8] leading-snug">
-                  {DELIVERY_POLICY_INLINE_NOTE}
-                </p>
               </div>
 
               <ProductReturnPolicyCard />
@@ -823,7 +836,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 )}
 
                 <p className="pt-1 text-[11px] sm:text-xs text-[#57544F] dark:text-[#B5B0A8] leading-snug">
-                  {DELIVERY_POLICY_INLINE_NOTE}
+                  {CUSTOM_STITCHING_DELIVERY_POLICY_NOTE}
                 </p>
 
                 {isSellingPriceMode ? (

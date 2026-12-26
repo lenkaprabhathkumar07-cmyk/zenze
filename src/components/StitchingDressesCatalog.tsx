@@ -25,7 +25,7 @@ import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { filterApprovedStitchingDesigns } from '../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../lib/format';
-import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
+import { CUSTOM_STITCHING_DELIVERY_POLICY_NOTE } from '../shared/deliveryGuarantee';
 import { ProductReturnPolicyCard } from './ProductReturnPolicyCard';
 import {
   ALL_MEASUREMENT_POINTS,
@@ -1844,7 +1844,7 @@ export function StitchingDressesCatalog({ compact = false }: { compact?: boolean
                     </div>
                   )}
                   <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] leading-snug">
-                    {DELIVERY_POLICY_INLINE_NOTE}
+                    {CUSTOM_STITCHING_DELIVERY_POLICY_NOTE}
                   </p>
                   <div className="p-3 rounded-xl bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">

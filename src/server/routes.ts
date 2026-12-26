@@ -8155,7 +8155,7 @@ export function registerApiRoutes(app: Express): void {
       rawBody.order_confirmed_at !== undefined
     ) {
       res.status(400).json({
-        error: 'Original order confirmation date and 5-day promised delivery deadline cannot be modified.',
+        error: 'Original order confirmation date and 7-day promised delivery deadline cannot be modified.',
       });
       return;
     }

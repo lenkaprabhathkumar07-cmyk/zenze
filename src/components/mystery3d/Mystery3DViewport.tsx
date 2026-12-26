@@ -20,7 +20,6 @@ import {
   Lock,
   MessageSquare,
   MousePointer,
-  Pause,
   Play,
   Plus,
   RotateCcw,
@@ -98,15 +97,6 @@ interface Props {
   onAllLevelsComplete?: () => void;
   initialSavedState?: CartUnlockSavedGameState | null;
   completedLevelSlots?: number[];
-  onPauseRequest?: (
-    snapshot: {
-      currentLevel: number;
-      currentSlotIndex: number;
-      completedLevels: number[];
-      savedState: CartUnlockSavedGameState;
-    },
-    options?: { keepalive?: boolean; silent?: boolean }
-  ) => Promise<void> | void;
   onGameReady?: () => Promise<boolean | void> | void;
   onLaunchError?: (message: string) => void;
 }
@@ -231,7 +221,6 @@ export function Mystery3DViewport({
   onAllLevelsComplete,
   initialSavedState = null,
   completedLevelSlots = [],
-  onPauseRequest,
   onGameReady,
   onLaunchError,
 }: Props) {
@@ -359,10 +348,8 @@ export function Mystery3DViewport({
   });
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [showHints, setShowHints] = useState(false);
   const lastExitSignalRef = useRef<number>(exitConfirmSignal);
-  const pauseHandledOnExitRef = useRef(false);
   const buildPauseSnapshotRef = useRef<() => {
     currentLevel: number;
     currentSlotIndex: number;
@@ -374,8 +361,6 @@ export function Mystery3DViewport({
     completedLevels: completedLevelSlots,
     savedState: { currentSlotIndex: slot.slotIndex, currentLevel: slot.slotIndex },
   }));
-  const onPauseRequestRef = useRef(onPauseRequest);
-  onPauseRequestRef.current = onPauseRequest;
   const isCompletedRef = useRef(isCompleted);
   isCompletedRef.current = isCompleted;
   const initialSavedStateRef = useRef<CartUnlockSavedGameState | null>(initialSavedState);
@@ -383,26 +368,6 @@ export function Mystery3DViewport({
   const livePlayerPosRef = useRef<{ x: number; y: number; z: number } | null>(null);
 
   const handleExitViewport = useCallback(async () => {
-    if (onPauseRequestRef.current && !isCompletedRef.current && !pauseHandledOnExitRef.current) {
-      pauseHandledOnExitRef.current = true;
-      try {
-        await Promise.race([
-          Promise.resolve(onPauseRequestRef.current(buildPauseSnapshotRef.current(), { keepalive: true })),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
-        ]);
-      } catch {
-        // Never block exit if pause network request fails
-      }
-    }
-    exitLandscapeMode();
-    onClose();
-  }, [exitLandscapeMode, onClose]);
-
-  const requestExitLevel = useCallback(() => {
-    if (isCompleted || webglError || !sceneCfg) {
-      handleExitViewport();
-      return;
-    }
     try {
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
@@ -410,8 +375,13 @@ export function Mystery3DViewport({
     } catch {
       // ignore pointer lock release errors
     }
-    setShowExitConfirm(true);
-  }, [isCompleted, webglError, sceneCfg, handleExitViewport]);
+    exitLandscapeMode();
+    onClose();
+  }, [exitLandscapeMode, onClose]);
+
+  const requestExitLevel = useCallback(() => {
+    void handleExitViewport();
+  }, [handleExitViewport]);
 
   useEffect(() => {
     if (exitConfirmSignal > lastExitSignalRef.current) {
@@ -776,43 +746,10 @@ export function Mystery3DViewport({
     }
   }, [slot.slotIndex]);
 
-  // Reset exit pause guard whenever player switches to another level slot
-  useEffect(() => {
-    pauseHandledOnExitRef.current = false;
-  }, [slot.slotIndex]);
+  // Global rule: no pause or resume across any level slot.
 
-  // Automatically pause and save game state on browser navigation, refresh, tab close, or hiding tab
-  useEffect(() => {
-    if (!onPauseRequest) return;
-    const sendSilentPause = () => {
-      if (isCompletedRef.current || pauseHandledOnExitRef.current) return;
-      if (sessionProgress.completedCount >= sessionProgress.totalRequired) return;
-      try {
-        void onPauseRequestRef.current?.(buildPauseSnapshotRef.current(), {
-          keepalive: true,
-          silent: true,
-        });
-      } catch {
-        // ignore silent pause error
-      }
-    };
-    const onVisibility = () => {
-      if (document.hidden) {
-        sendSilentPause();
-      }
-    };
-    const onPageHide = () => sendSilentPause();
-    const onBeforeUnload = () => sendSilentPause();
-
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
-  }, [onPauseRequest, sessionProgress.completedCount, sessionProgress.totalRequired]);
+  // Global rule: no pause or auto-save on tab switch, refresh, or navigation away.
+  // Any interrupted active session is permanently terminated and counted as consumed.
 
   // Update mission ref tracking before continuing
   useEffect(() => {
@@ -2023,12 +1960,10 @@ export function Mystery3DViewport({
         setMissionGuideOpen((prev) => !prev);
       } else if (e.code === 'KeyM') {
         requestPointerLockRef.current();
-      } else if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (e.code === 'Escape' && missionGuideOpenRef.current) {
+      } else if (e.code === 'Escape') {
+        if (missionGuideOpenRef.current) {
           setMissionGuideOpen(false);
-          return;
         }
-        setPaused(true);
       }
     };
 
@@ -3177,20 +3112,12 @@ export function Mystery3DViewport({
 
           <button
             type="button"
-            onClick={() => setPaused(true)}
-            aria-label="Pause and settings"
-            className="p-1.5 bg-[#101014]/94 border border-white/20 hover:border-white cursor-pointer"
-          >
-            <Pause className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
             onClick={requestExitLevel}
-            aria-label="Exit 3D adventure"
-            className="p-1.5 bg-[#8C1D2F]/95 border border-[#E06D7E]/40 hover:bg-[#8C1D2F] cursor-pointer"
+            aria-label="Exit game"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#8C1D2F]/95 border border-[#E06D7E]/60 hover:bg-[#8C1D2F] text-[10px] font-extrabold tracking-[0.14em] text-white uppercase cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
+            <span>EXIT GAME</span>
           </button>
         </div>
       </div>
@@ -4526,7 +4453,6 @@ export function Mystery3DViewport({
                   <span><strong className="text-[#D8BA73]">F</strong> Flashlight</span>
                 )}
                 <span><strong className="text-[#D8BA73]">I</strong> Bag & Journal</span>
-                <span><strong className="text-[#D8BA73]">ESC</strong> Pause</span>
                 <button
                   type="button"
                   onClick={() => setShowControlsDock(false)}
@@ -4698,7 +4624,7 @@ export function Mystery3DViewport({
                 onClick={() => setActiveNpc(null)}
                 className="px-5 py-2 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
               >
-                Resume Investigation
+                Back to Level
               </button>
             </div>
           </div>
@@ -5124,120 +5050,7 @@ export function Mystery3DViewport({
         );
       })()}
 
-      {/* ==================== PAUSE & QUALITY SETTINGS MODAL ==================== */}
-      {paused && (
-        <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#16151A] border border-white/25 p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3">
-              <div className="flex items-center gap-2">
-                <Settings className="w-4 h-4 text-[#D8BA73]" />
-                <h3 className="font-display text-lg font-semibold">Paused · 3D Settings</h3>
-              </div>
-              <button type="button" onClick={() => setPaused(false)} className="cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-[11px] uppercase tracking-wider text-white/65 font-semibold">
-                Graphics Quality
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {(['low', 'medium', 'high'] as QualityPreset[]).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => setQuality(q)}
-                    className={`py-2 text-xs uppercase font-semibold border cursor-pointer ${
-                      quality === q
-                        ? 'bg-[#D8BA73] text-black border-[#D8BA73]'
-                        : 'bg-[#101014] text-white/80 border-white/20'
-                    }`}
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="p-3 bg-[#101014] border border-white/15 text-xs space-y-1 text-white/80">
-              <div><strong>Desktop:</strong> WASD Move · Mouse Look · E Interact · F Flashlight (when assembled) · I Bag & Journal · ESC Pause</div>
-              <div><strong>Mobile:</strong> Left Stick Move · Drag Right Half Look · Tap Interact & Bag</div>
-            </div>
-
-            <div className="flex flex-wrap gap-2 justify-end">
-              <button
-                type="button"
-                onClick={toggleMute}
-                className="px-4 py-2 border border-white/25 text-xs font-semibold cursor-pointer"
-              >
-                {muted ? 'Unmute Music & SFX' : 'Mute Audio'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPaused(false);
-                  requestExitLevel();
-                }}
-                className="px-4 py-2 border border-[#8C1D2F] text-[#FCA5A5] text-xs font-semibold cursor-pointer"
-              >
-                Save & Exit World
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaused(false)}
-                className="px-5 py-2 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>Resume</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== EXIT LEVEL CONFIRMATION MODAL ==================== */}
-      {showExitConfirm && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="zenze-exit-confirm-title"
-          className="absolute inset-0 z-50 bg-black/82 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-[#16151A] border border-[#D8BA73]/70 p-6 space-y-4 shadow-2xl">
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-[#D8BA73]">
-                {cfg.gameTitle} · Level {cfg.levelNumber}/50
-              </div>
-              <h2 id="zenze-exit-confirm-title" className="font-display text-2xl font-semibold text-white">
-                Leave Active Mystery Level?
-              </h2>
-            </div>
-            <p className="text-xs sm:text-sm text-white/80 leading-relaxed">
-              Your timer will pause right here, and your current level, exact position, collected items &amp; keys, completed missions, and puzzle progress will be saved so you can resume later.
-            </p>
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowExitConfirm(false)}
-                className="px-4 py-2.5 bg-[#D8BA73] text-black text-xs font-bold uppercase tracking-wider cursor-pointer"
-              >
-                Stay &amp; Continue
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExitConfirm(false);
-                  void handleExitViewport();
-                }}
-                className="px-4 py-2.5 border border-[#8C1D2F] bg-[#8C1D2F]/20 hover:bg-[#8C1D2F] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
-              >
-                Pause &amp; Exit Game
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Global rule: Pause menu, resume option, and exit-pause confirmation removed. */}
 
       {/* ==================== CHAPTER VICTORY / EPILOGUE OVERLAY ==================== */}
       {endingBanner && (

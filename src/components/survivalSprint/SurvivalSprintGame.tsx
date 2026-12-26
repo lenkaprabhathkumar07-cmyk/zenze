@@ -135,7 +135,6 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
   const [keypadValue, setKeypadValue] = useState('');
   const [keypadError, setKeypadError] = useState<string | null>(null);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
-  const [confirmExit, setConfirmExit] = useState(false);
   const [winSaving, setWinSaving] = useState(false);
   const [winPoints, setWinPoints] = useState<number>(session.level.rewardPoints);
   const [winMessage, setWinMessage] = useState<string | null>(null);
@@ -163,7 +162,6 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
     setPhase('intro');
     setKeypadValue('');
     setKeypadError(null);
-    setConfirmExit(false);
     setWinSaving(false);
     setWinPoints(session.level.rewardPoints);
     setWinMessage(null);
@@ -293,7 +291,7 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
       onExit({ phase, failReason: hud.failReason });
       return;
     }
-    setConfirmExit(true);
+    handleConfirmAbandon();
   };
 
   const handleConfirmAbandon = () => {
@@ -520,10 +518,11 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
             <button
               type="button"
               onClick={handleExitClick}
-              className="p-1.5 rounded border border-stone-700 hover:border-red-500/70 bg-stone-900/90 text-stone-200 hover:text-red-300 cursor-pointer"
-              aria-label="Exit mission"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-red-400/70 bg-red-950/90 hover:bg-red-800 text-[10px] font-extrabold tracking-[0.14em] text-red-100 uppercase cursor-pointer"
+              aria-label="Exit game"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
+              <span>EXIT GAME</span>
             </button>
           </div>
         </div>
@@ -791,35 +790,7 @@ export const SurvivalSprintGame: React.FC<SurvivalSprintGameProps> = ({
         </div>
       )}
 
-      {/* CONFIRM EXIT DIALOG (since leaving ends your single life) */}
-      {confirmExit && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-          <div className="w-full max-w-sm bg-[#0f131b] border border-red-500/45 rounded-xl p-5 text-center">
-            <ShieldAlert className="w-8 h-8 text-red-400 mx-auto mb-2" />
-            <h2 className="text-lg font-bold text-stone-100">Abandon Active Sprint?</h2>
-            <p className="mt-2 text-xs text-stone-300">
-              Survival Sprint is one-life with no pause. Exiting now marks this attempt as failed and
-              awards no rewards.
-            </p>
-            <div className="mt-5 flex gap-2.5 justify-center">
-              <button
-                type="button"
-                onClick={() => setConfirmExit(false)}
-                className="px-4 py-2 rounded-lg bg-amber-400 text-stone-950 font-semibold text-xs cursor-pointer"
-              >
-                Keep Running
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmAbandon}
-                className="px-4 py-2 rounded-lg border border-red-500/60 text-red-300 hover:bg-red-500/15 font-semibold text-xs cursor-pointer"
-              >
-                Abandon Run
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+
 
       {/* CINEMATIC FAILURE / TIMEOUT SCREEN */}
       {phase === 'failed' && (() => {

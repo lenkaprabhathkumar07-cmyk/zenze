@@ -18,6 +18,7 @@ import {
   resolveTimeBand,
   type AdminCartUnlockOverview,
   type CartUnlockCombinedTierTotals,
+  type CartUnlockDailyGameAssignment,
   type CartUnlockEligibleDressPreview,
   type CartUnlockRewardItem,
   type CartUnlockRunStatus,
@@ -214,12 +215,27 @@ export function expireStaleCartUnlockRecords(now: Date = new Date()): void {
        WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`
     ).run(nowIso);
 
+    // Retire any legacy paused runs so no old session can ever be resumed or recovered.
+    // The row stays preserved in history with launch_state='confirmed' so the daily attempt remains consumed.
+    db.prepare(
+      `UPDATE zenze_cart_unlock_runs
+       SET status = 'abandoned',
+           is_paused = 0,
+           paused_at = NULL,
+           paused_remaining_sec = NULL,
+           completed_at = COALESCE(completed_at, ?),
+           discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'EXITED' ELSE discount_tier END,
+           updated_at = datetime('now')
+       WHERE status = 'active'
+         AND COALESCE(launch_state, 'confirmed') = 'confirmed'
+         AND COALESCE(is_paused, 0) = 1`
+    ).run(nowIso);
+
     const expiredRuns = db
       .prepare(
         `SELECT * FROM zenze_cart_unlock_runs
          WHERE status = 'active'
            AND COALESCE(launch_state, 'confirmed') = 'confirmed'
-           AND COALESCE(is_paused, 0) = 0
            AND expires_at <= ?`
       )
       .all(nowIso) as Array<Record<string, unknown>>;
@@ -232,11 +248,14 @@ export function expireStaleCartUnlockRecords(now: Date = new Date()): void {
       db.prepare(
         `UPDATE zenze_cart_unlock_runs
          SET status = 'expired',
+             is_paused = 0,
+             paused_at = NULL,
+             paused_remaining_sec = NULL,
              completed_at = COALESCE(completed_at, ?),
              completion_duration_sec = COALESCE(completion_duration_sec, ?),
-             discount_tier = CASE WHEN discount_tier = '' OR discount_tier = 'After 7:00 / Incomplete' OR discount_tier = 'After 5:00 / Incomplete' THEN ? ELSE discount_tier END,
+             discount_tier = ?,
              updated_at = datetime('now')
-         WHERE id = ? AND status = 'active' AND COALESCE(launch_state, 'confirmed') = 'confirmed' AND COALESCE(is_paused, 0) = 0`
+         WHERE id = ? AND status = 'active' AND COALESCE(launch_state, 'confirmed') = 'confirmed'`
       ).run(nowIso, durSec, tierLabel, Number(runRow.id));
     }
 
@@ -286,6 +305,233 @@ export function bindGuestCartUnlockRecordsToUser(sessionKey: string | undefined,
      SET user_id = ?
      WHERE session_key = ? AND user_id IS NULL`
   ).run(userId, cleanKey);
+
+  // Merge guest daily game assignments into the authenticated user account without violating unique (user_id, assignment_date)
+  const guestAssignments = db
+    .prepare(`SELECT id, assignment_date FROM zenze_daily_game_assignments WHERE session_key = ? AND user_id IS NULL`)
+    .all(cleanKey) as Array<{ id: number; assignment_date: string }>;
+  for (const ga of guestAssignments) {
+    const existingForUser = db
+      .prepare(`SELECT id FROM zenze_daily_game_assignments WHERE user_id = ? AND assignment_date = ?`)
+      .get(userId, ga.assignment_date) as { id: number } | undefined;
+    if (existingForUser) {
+      db.prepare(`DELETE FROM zenze_daily_game_assignments WHERE id = ?`).run(ga.id);
+    } else {
+      db.prepare(
+        `UPDATE zenze_daily_game_assignments SET user_id = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(userId, ga.id);
+    }
+  }
+}
+
+interface DailyGameAssignmentRow {
+  id: number;
+  user_id: number | null;
+  session_key: string;
+  assignment_date: string;
+  game_id: number;
+  game_title: string;
+  game_engine_key: string;
+  game_engine_ref: string;
+  attempts_used: number;
+}
+
+function findDailyGameAssignment(
+  userId: number | null,
+  sessionKey: string,
+  dayKey: string
+): DailyGameAssignmentRow | undefined {
+  if (userId) {
+    return db
+      .prepare(
+        `SELECT id, user_id, session_key, assignment_date, game_id, game_title, game_engine_key, game_engine_ref, attempts_used
+         FROM zenze_daily_game_assignments
+         WHERE user_id = ? AND assignment_date = ?
+         LIMIT 1`
+      )
+      .get(userId, dayKey) as DailyGameAssignmentRow | undefined;
+  }
+  if (!sessionKey) return undefined;
+  return db
+    .prepare(
+      `SELECT id, user_id, session_key, assignment_date, game_id, game_title, game_engine_key, game_engine_ref, attempts_used
+       FROM zenze_daily_game_assignments
+       WHERE session_key = ? AND user_id IS NULL AND assignment_date = ?
+       LIMIT 1`
+    )
+    .get(sessionKey, dayKey) as DailyGameAssignmentRow | undefined;
+}
+
+function findFirstConfirmedRunGameToday(
+  userId: number | null,
+  sessionKey: string,
+  dayKey: string
+): { selected_game_id: number; selected_game_title: string; selected_game_engine_key: string; selected_game_engine_ref: string } | undefined {
+  if (userId) {
+    return db
+      .prepare(
+        `SELECT selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref
+         FROM zenze_cart_unlock_runs
+         WHERE user_id = ? AND day_key = ?
+           AND COALESCE(launch_state, 'confirmed') = 'confirmed'
+           AND selected_game_id IS NOT NULL
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get(userId, dayKey) as
+      | { selected_game_id: number; selected_game_title: string; selected_game_engine_key: string; selected_game_engine_ref: string }
+      | undefined;
+  }
+  if (!sessionKey) return undefined;
+  return db
+    .prepare(
+      `SELECT selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref
+       FROM zenze_cart_unlock_runs
+       WHERE session_key = ? AND user_id IS NULL AND day_key = ?
+         AND COALESCE(launch_state, 'confirmed') = 'confirmed'
+         AND selected_game_id IS NOT NULL
+       ORDER BY id ASC LIMIT 1`
+    )
+    .get(sessionKey, dayKey) as
+    | { selected_game_id: number; selected_game_title: string; selected_game_engine_key: string; selected_game_engine_ref: string }
+    | undefined;
+}
+
+function upsertDailyGameAssignment(params: {
+  userId: number | null;
+  sessionKey: string;
+  dayKey: string;
+  gameRow: Record<string, unknown>;
+  attemptsUsed: number;
+}): DailyGameAssignmentRow {
+  const gameId = Number(params.gameRow.id);
+  const title = String(params.gameRow.title || 'ZENZE Game');
+  const engineKey = String(params.gameRow.engine_key || 'mystery_shuffled');
+  const engineRef = String(params.gameRow.engine_ref || '');
+  const existing = findDailyGameAssignment(params.userId, params.sessionKey, params.dayKey);
+  if (existing) {
+    if (Number(existing.attempts_used) !== params.attemptsUsed) {
+      db.prepare(
+        `UPDATE zenze_daily_game_assignments SET attempts_used = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(params.attemptsUsed, existing.id);
+    }
+    return { ...existing, attempts_used: params.attemptsUsed };
+  }
+  db.prepare(
+    `INSERT OR IGNORE INTO zenze_daily_game_assignments (
+       user_id, session_key, assignment_date, game_id, game_title, game_engine_key, game_engine_ref, attempts_used
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(params.userId, params.sessionKey, params.dayKey, gameId, title, engineKey, engineRef, params.attemptsUsed);
+  const created = findDailyGameAssignment(params.userId, params.sessionKey, params.dayKey);
+  if (created) return created;
+  return {
+    id: 0,
+    user_id: params.userId,
+    session_key: params.sessionKey,
+    assignment_date: params.dayKey,
+    game_id: gameId,
+    game_title: title,
+    game_engine_key: engineKey,
+    game_engine_ref: engineRef,
+    attempts_used: params.attemptsUsed,
+  };
+}
+
+function syncDailyGameAssignmentAttempts(
+  userId: number | null,
+  sessionKey: string,
+  dayKey: string,
+  attemptsUsed: number
+): DailyGameAssignmentRow | null {
+  let row = findDailyGameAssignment(userId, sessionKey, dayKey);
+  if (!row) {
+    // Backward compatibility: backfill assignment row if customer already completed/started a confirmed run today
+    const firstConfirmed = findFirstConfirmedRunGameToday(userId, sessionKey, dayKey);
+    if (!firstConfirmed) return null;
+    db.prepare(
+      `INSERT OR IGNORE INTO zenze_daily_game_assignments (
+         user_id, session_key, assignment_date, game_id, game_title, game_engine_key, game_engine_ref, attempts_used
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      userId,
+      sessionKey,
+      dayKey,
+      Number(firstConfirmed.selected_game_id),
+      String(firstConfirmed.selected_game_title || 'ZENZE Game'),
+      String(firstConfirmed.selected_game_engine_key || 'mystery_shuffled'),
+      String(firstConfirmed.selected_game_engine_ref || ''),
+      attemptsUsed
+    );
+    row = findDailyGameAssignment(userId, sessionKey, dayKey);
+  }
+  if (!row) return null;
+  if (Number(row.attempts_used) !== attemptsUsed) {
+    db.prepare(
+      `UPDATE zenze_daily_game_assignments SET attempts_used = ?, updated_at = datetime('now') WHERE id = ?`
+    ).run(attemptsUsed, row.id);
+    row = { ...row, attempts_used: attemptsUsed };
+  }
+  return row;
+}
+
+function resolveLockedDailyGameRow(params: {
+  userId: number | null;
+  sessionKey: string;
+  dayKey: string;
+  publishedGameRows: Array<Record<string, unknown>>;
+  requestedGameId: number | null;
+  attemptsUsed: number;
+}): Record<string, unknown> | null {
+  const { userId, sessionKey, dayKey, publishedGameRows, requestedGameId, attemptsUsed } = params;
+  if (publishedGameRows.length === 0) return null;
+
+  const existing = findDailyGameAssignment(userId, sessionKey, dayKey);
+  if (existing) {
+    const lockedPublished = publishedGameRows.find((g) => Number(g.id) === Number(existing.game_id));
+    if (lockedPublished) {
+      // Strictly keep today's locked game; ignore any client-requested gameId.
+      if (Number(existing.attempts_used) !== attemptsUsed) {
+        db.prepare(
+          `UPDATE zenze_daily_game_assignments SET attempts_used = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(attemptsUsed, existing.id);
+      }
+      return lockedPublished;
+    }
+    // Only if Admin archived/unpublished/deleted the assigned game mid-day, replace with an active published game.
+    const replacement = pickFairRandomPublishedGameRow({ userId, sessionKey }) ?? publishedGameRows[0];
+    db.prepare(
+      `UPDATE zenze_daily_game_assignments
+       SET game_id = ?, game_title = ?, game_engine_key = ?, game_engine_ref = ?, attempts_used = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      Number(replacement.id),
+      String(replacement.title || 'ZENZE Game'),
+      String(replacement.engine_key || 'mystery_shuffled'),
+      String(replacement.engine_ref || ''),
+      attemptsUsed,
+      existing.id
+    );
+    return replacement;
+  }
+
+  // Backward compatibility: lock onto first confirmed run already played earlier today before assignment table existed
+  const firstConfirmedToday = findFirstConfirmedRunGameToday(userId, sessionKey, dayKey);
+  if (firstConfirmedToday) {
+    const matched = publishedGameRows.find((g) => Number(g.id) === Number(firstConfirmedToday.selected_game_id));
+    if (matched) {
+      upsertDailyGameAssignment({ userId, sessionKey, dayKey, gameRow: matched, attemptsUsed });
+      return matched;
+    }
+  }
+
+  // First game of this Asia/Kolkata calendar day: pick using existing fair rotation logic (or explicit valid gameId on first start)
+  const explicitPublished = requestedGameId
+    ? publishedGameRows.find((g) => Number(g.id) === requestedGameId)
+    : undefined;
+  const chosen = explicitPublished ?? pickFairRandomPublishedGameRow({ userId, sessionKey });
+  if (!chosen) return null;
+
+  const locked = upsertDailyGameAssignment({ userId, sessionKey, dayKey, gameRow: chosen, attemptsUsed });
+  return publishedGameRows.find((g) => Number(g.id) === Number(locked.game_id)) ?? chosen;
 }
 
 function hydrateRewardRow(row: Record<string, unknown>): CartUnlockRewardItem {
@@ -1270,6 +1516,16 @@ export function getCartUnlockStatus(params: {
   const dayKey = getKolkataDayKey(now);
   const usedToday = countUsedAttemptsToday(userId, cleanKey, dayKey);
   const remainingToday = Math.max(0, CART_UNLOCK_DAILY_LIMIT - usedToday);
+  const assignedRow = syncDailyGameAssignmentAttempts(userId, cleanKey, dayKey, usedToday);
+  const dailyAssignedGame: CartUnlockDailyGameAssignment | null = assignedRow
+    ? {
+        gameId: Number(assignedRow.game_id),
+        title: String(assignedRow.game_title || 'ZENZE Game'),
+        engineKey: String(assignedRow.game_engine_key || 'mystery_shuffled') as GameEngineKey,
+        assignmentDate: String(assignedRow.assignment_date),
+        attemptsUsed: usedToday,
+      }
+    : null;
 
   const snapshot = normalizeCartSnapshot(params.cartSnapshot, params.productIds);
   const qtyByProduct = aggregateQtyByProduct(snapshot);
@@ -1392,10 +1648,7 @@ export function getCartUnlockStatus(params: {
     { under2m: 0, between2And5m: 0, between5And7m: 0, originalTotal: 0 }
   );
 
-  const unfinishedRunRow = findActiveRun(userId, cleanKey);
-  const unfinishedRun = unfinishedRunRow ? hydrateRunRow(unfinishedRunRow, now.getTime()) : null;
-  const activeRun = unfinishedRun && unfinishedRun.status === 'active' ? unfinishedRun : null;
-  const pausedRun = unfinishedRun && unfinishedRun.status === 'paused' ? unfinishedRun : null;
+  // Global rule: NEVER expose old active or paused game sessions to customers for resume/recovery.
   const lastCompletedRow = findLastCompletedRun(userId, cleanKey);
   const lastCompletedRun = lastCompletedRow ? hydrateRunRow(lastCompletedRow, now.getTime()) : null;
   const activeRewards = getActiveCartUnlockRewardsForCaller({ userId, sessionKey: cleanKey });
@@ -1406,25 +1659,17 @@ export function getCartUnlockStatus(params: {
 
   if (remainingToday <= 0) {
     exhaustedMessage = dailyBonusMessage || CART_UNLOCK_EXHAUSTED_MESSAGE;
-  }
-
-  if (pausedRun) {
     canStartNewRun = false;
-    startDisabledReason = 'You have a paused game in progress. Click RESUME GAME to continue from where you left off.';
-  } else if (!activeRun) {
-    if (remainingToday <= 0) {
-      canStartNewRun = false;
-      startDisabledReason = exhaustedMessage;
-    } else if (!hasPublishedGames) {
-      canStartNewRun = false;
-      startDisabledReason = 'No published ZENZE UNLOCK games are currently available.';
-    } else if (eligibleProductIds.length === 0) {
-      canStartNewRun = false;
-      startDisabledReason = 'Add an eligible ready-made dress to your cart to unlock an offer.';
-    } else if (unrewardedEligibleUnits === 0) {
-      canStartNewRun = false;
-      startDisabledReason = 'All eligible units in your cart already have valid unlocked offers. Add a new dress or quantity to play again.';
-    }
+    startDisabledReason = exhaustedMessage;
+  } else if (!hasPublishedGames) {
+    canStartNewRun = false;
+    startDisabledReason = 'No published ZENZE UNLOCK games are currently available.';
+  } else if (eligibleProductIds.length === 0) {
+    canStartNewRun = false;
+    startDisabledReason = 'Add an eligible ready-made dress to your cart to unlock an offer.';
+  } else if (unrewardedEligibleUnits === 0) {
+    canStartNewRun = false;
+    startDisabledReason = 'All eligible units in your cart already have valid unlocked offers. Add a new dress or quantity to play again.';
   }
 
   return {
@@ -1445,8 +1690,8 @@ export function getCartUnlockStatus(params: {
     combinedTierTotals,
     publishedGameCount: publishedGameRows.length,
     availableGames,
-    activeRun,
-    pausedRun,
+    activeRun: null,
+    pausedRun: null,
     activeRewards,
     lastCompletedRun,
     canStartNewRun,
@@ -1455,6 +1700,7 @@ export function getCartUnlockStatus(params: {
     dailyBonusUnlocked,
     dailyBonusAmount,
     dailyBonusMessage,
+    dailyAssignedGame,
   };
 }
 
@@ -1484,36 +1730,37 @@ export function startCartUnlockRun(params: {
   }
   const dayKey = getKolkataDayKey(now);
 
-  // Resume existing non-expired active run without consuming another daily attempt
-  const existingActive = findActiveRun(userId, cleanKey);
-  if (existingActive) {
-    const run = hydrateRunRow(existingActive, now.getTime());
-    const prod = db
-      .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
-      .get(run.primaryProductId) as Record<string, unknown> | undefined;
-    const isStandalone3D =
-      run.selectedGameEngineKey === 'grand_meridian' ||
-      run.selectedGameEngineKey === 'survival_sprint';
-    const session =
-      !isStandalone3D && prod
-        ? buildCustomerMysterySessionResponse({
-            productRow: prod,
-            sessionKey: run.mysterySessionKey,
-            userId,
-          })
-        : undefined;
-    return {
-      ok: true,
-      resumed: true,
-      run,
-      session,
-      status: getCartUnlockStatus({
-        userId,
-        sessionKey: cleanKey,
-        productIds: params.productIds,
-        cartSnapshot: params.cartSnapshot,
-      }),
-    };
+  // Global rule: Never resume or continue an old active/paused session.
+  // Any leftover open confirmed run (from refresh, closed tab, navigation away, or disconnect)
+  // is permanently marked abandoned while its daily attempt stays consumed.
+  const leftoverActive = findActiveRun(userId, cleanKey);
+  if (leftoverActive) {
+    const leftoverId = Number(leftoverActive.id);
+    const leftoverToken = String(leftoverActive.run_token || '');
+    db.prepare(
+      `UPDATE zenze_cart_unlock_runs
+       SET status = 'abandoned',
+           is_paused = 0,
+           paused_at = NULL,
+           paused_remaining_sec = NULL,
+           completed_at = COALESCE(completed_at, ?),
+           discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'EXITED' ELSE discount_tier END,
+           updated_at = datetime('now')
+       WHERE id = ? AND status = 'active' AND COALESCE(launch_state, 'confirmed') = 'confirmed'`
+    ).run(now.toISOString(), leftoverId);
+    if (leftoverToken) {
+      try {
+        db.prepare(
+          `UPDATE survival_sprint_attempts
+           SET status = 'failed',
+               fail_reason = 'abandoned',
+               completed_at = COALESCE(completed_at, ?)
+           WHERE run_token = ? AND status = 'started'`
+        ).run(now.toISOString(), leftoverToken);
+      } catch {
+        // ignore if table not initialized
+      }
+    }
   }
 
   // Enforce daily attempt limit before product-bucket selection so exhausted users always get 429 + bonus offer
@@ -1610,38 +1857,17 @@ export function startCartUnlockRun(params: {
     };
   }
 
-  // Strictly only published, non-archived games can ever launch.
-  // Use requestedGameId only if it matches a published game; otherwise fair random rotation.
-  const explicitPublished = requestedGameId
-    ? publishedGameRows.find((g) => Number(g.id) === requestedGameId)
-    : undefined;
-  const selectedGameRow =
-    explicitPublished ?? pickFairRandomPublishedGameRow({ userId, sessionKey: cleanKey });
-  if (!selectedGameRow) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: 'No published ZENZE UNLOCK games are currently available.',
-      status: getCartUnlockStatus({
-        userId,
-        sessionKey: cleanKey,
-        productIds: params.productIds,
-        cartSnapshot: params.cartSnapshot,
-      }),
-    };
-  }
-
-  const selectedGameId = Number(selectedGameRow.id);
-  const selectedGameTitle = String(selectedGameRow.title || 'ZENZE Game');
-  const selectedGameEngineKey = String(selectedGameRow.engine_key || 'mystery_shuffled') as GameEngineKey;
-  const selectedGameEngineRef = String(selectedGameRow.engine_ref || '');
-
   const runToken = `cu_${crypto.randomBytes(12).toString('hex')}`;
   const mysterySessionKey = `${CART_UNLOCK_MYSTERY_KEY_PREFIX}${runToken}`;
   const startedAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + CART_UNLOCK_DURATION_SECONDS * 1000).toISOString();
   const eligibleIds = Array.from(new Set(eligibleUnitSnapshot.map((s) => s.productId)));
 
+  let selectedGameId = 0;
+  let selectedGameTitle = 'ZENZE Game';
+  let selectedGameEngineKey: GameEngineKey = 'mystery_shuffled';
+  let selectedGameEngineRef = '';
+  let noGameAvailable = false;
   let limitExceeded = false;
   let concurrentActive: Record<string, unknown> | undefined;
 
@@ -1653,66 +1879,86 @@ export function startCartUnlockRun(params: {
       if (usedNow >= CART_UNLOCK_DAILY_LIMIT) {
         limitExceeded = true;
       } else {
-        // Clear any previous stale unconfirmed 'launching' rows for this caller
-        const prevLaunching = userId
-          ? (db
-              .prepare(`SELECT id, run_token FROM zenze_cart_unlock_runs WHERE user_id = ? AND launch_state = 'launching'`)
-              .all(userId) as Array<{ id: number; run_token: string }>)
-          : (db
-              .prepare(
-                `SELECT id, run_token FROM zenze_cart_unlock_runs
-                 WHERE session_key = ? AND user_id IS NULL AND launch_state = 'launching'`
-              )
-              .all(cleanKey) as Array<{ id: number; run_token: string }>);
-        for (const pl of prevLaunching) {
-          db.prepare(
-            `UPDATE zenze_cart_unlock_runs
-             SET status = 'abandoned',
-                 launch_state = 'failed',
-                 discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
-                 is_paused = 0,
-                 updated_at = datetime('now')
-             WHERE id = ? AND launch_state = 'launching'`
-          ).run(Number(pl.id));
-          try {
-            db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(
-              String(pl.run_token)
-            );
-          } catch {
-            // ignore if table not initialized yet
-          }
-        }
-
-        // Insert with status='active' (satisfies SQLite CHECK constraint), launch_state='launching', paused at 300s (5:00).
-        // Timer starts & daily attempt counts ONLY when confirmCartUnlockLaunch() confirms the game initialized.
-        db.prepare(
-          `INSERT INTO zenze_cart_unlock_runs (
-            run_token, user_id, session_key, day_key, cart_id,
-            selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref,
-            primary_product_id, primary_product_slug, eligible_product_ids_json,
-            cart_snapshot_json, mystery_session_key, status, launch_state, is_paused, paused_remaining_sec,
-            duration_limit_sec, started_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'launching', 1, ?, ?, ?, ?)`
-        ).run(
-          runToken,
+        // Atomically enforce the 24-hour / Asia/Kolkata daily game lock on the backend.
+        // Once assigned for today, every remaining attempt MUST launch the exact same game
+        // (as a brand-new session) regardless of exits, refreshes, closes, or client-supplied gameId.
+        const selectedGameRow = resolveLockedDailyGameRow({
           userId,
-          cleanKey,
+          sessionKey: cleanKey,
           dayKey,
-          cleanCartId,
-          selectedGameId,
-          selectedGameTitle,
-          selectedGameEngineKey,
-          selectedGameEngineRef,
-          primarySnap.productId,
-          primarySnap.slug,
-          JSON.stringify(eligibleIds),
-          JSON.stringify(eligibleUnitSnapshot),
-          mysterySessionKey,
-          CART_UNLOCK_DURATION_SECONDS,
-          CART_UNLOCK_DURATION_SECONDS,
-          startedAt,
-          expiresAt
-        );
+          publishedGameRows,
+          requestedGameId,
+          attemptsUsed: usedNow,
+        });
+        if (!selectedGameRow) {
+          noGameAvailable = true;
+        } else {
+          selectedGameId = Number(selectedGameRow.id);
+          selectedGameTitle = String(selectedGameRow.title || 'ZENZE Game');
+          selectedGameEngineKey = String(selectedGameRow.engine_key || 'mystery_shuffled') as GameEngineKey;
+          selectedGameEngineRef = String(selectedGameRow.engine_ref || '');
+
+          // Clear any previous stale unconfirmed 'launching' rows for this caller
+          const prevLaunching = userId
+            ? (db
+                .prepare(`SELECT id, run_token FROM zenze_cart_unlock_runs WHERE user_id = ? AND launch_state = 'launching'`)
+                .all(userId) as Array<{ id: number; run_token: string }>)
+            : (db
+                .prepare(
+                  `SELECT id, run_token FROM zenze_cart_unlock_runs
+                   WHERE session_key = ? AND user_id IS NULL AND launch_state = 'launching'`
+                )
+                .all(cleanKey) as Array<{ id: number; run_token: string }>);
+          for (const pl of prevLaunching) {
+            db.prepare(
+              `UPDATE zenze_cart_unlock_runs
+               SET status = 'abandoned',
+                   launch_state = 'failed',
+                   discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
+                   is_paused = 0,
+                   updated_at = datetime('now')
+               WHERE id = ? AND launch_state = 'launching'`
+            ).run(Number(pl.id));
+            try {
+              db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(
+                String(pl.run_token)
+              );
+            } catch {
+              // ignore if table not initialized yet
+            }
+          }
+
+          // Insert fresh session with status='active' (satisfies SQLite CHECK constraint), launch_state='launching',
+          // fresh timer (300s), and zero carried-over gameplay progress.
+          db.prepare(
+            `INSERT INTO zenze_cart_unlock_runs (
+              run_token, user_id, session_key, day_key, cart_id,
+              selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref,
+              primary_product_id, primary_product_slug, eligible_product_ids_json,
+              cart_snapshot_json, mystery_session_key, status, launch_state, is_paused, paused_remaining_sec,
+              duration_limit_sec, started_at, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'launching', 1, ?, ?, ?, ?)`
+          ).run(
+            runToken,
+            userId,
+            cleanKey,
+            dayKey,
+            cleanCartId,
+            selectedGameId,
+            selectedGameTitle,
+            selectedGameEngineKey,
+            selectedGameEngineRef,
+            primarySnap.productId,
+            primarySnap.slug,
+            JSON.stringify(eligibleIds),
+            JSON.stringify(eligibleUnitSnapshot),
+            mysterySessionKey,
+            CART_UNLOCK_DURATION_SECONDS,
+            CART_UNLOCK_DURATION_SECONDS,
+            startedAt,
+            expiresAt
+          );
+        }
       }
     }
     db.exec('COMMIT');
@@ -1723,6 +1969,20 @@ export function startCartUnlockRun(params: {
       // ignore
     }
     throw err;
+  }
+
+  if (noGameAvailable) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'No published ZENZE UNLOCK games are currently available.',
+      status: getCartUnlockStatus({
+        userId,
+        sessionKey: cleanKey,
+        productIds: params.productIds,
+        cartSnapshot: params.cartSnapshot,
+      }),
+    };
   }
 
   if (concurrentActive) {
@@ -1899,6 +2159,14 @@ export function confirmCartUnlockLaunch(params: {
             } catch {
               // ignore if table not initialized yet
             }
+
+            // Persist & sync daily assignment attempt count immediately on confirmed launch
+            syncDailyGameAssignmentAttempts(
+              effectiveUserId,
+              effectiveSessionKey,
+              dayKey,
+              countUsedAttemptsToday(effectiveUserId, effectiveSessionKey, dayKey)
+            );
           }
         } else {
           errCode = 409;
@@ -2095,7 +2363,7 @@ export function getCartUnlockRunByToken(params: {
   return { ok: true, run, session };
 }
 
-export function pauseCartUnlockRun(params: {
+export function pauseCartUnlockRun(_params: {
   runToken: string;
   userId?: number | null;
   sessionKey?: string | null;
@@ -2110,210 +2378,14 @@ export function pauseCartUnlockRun(params: {
   run?: CartUnlockRunSummary;
   status?: CartUnlockStatusResponse;
 } {
-  const now = new Date();
-  const nowMs = now.getTime();
-  const nowIso = now.toISOString();
-  expireStaleCartUnlockRecords(now);
-
-  const token = String(params.runToken || '').trim();
-  if (!token) {
-    return { ok: false, statusCode: 400, error: 'Missing game session token.' };
-  }
-
-  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
-  const cleanKey = String(params.sessionKey || '').trim();
-
-  let errCode: number | undefined;
-  let errMsg: string | undefined;
-  let effectiveUserId: number | null = userId;
-  let effectiveSessionKey = cleanKey;
-
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db
-      .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
-      .get(token) as Record<string, unknown> | undefined;
-
-    if (!row) {
-      errCode = 404;
-      errMsg = 'Game session not found.';
-    } else {
-      const rowUserId = row.user_id ? Number(row.user_id) : null;
-      const isOwner =
-        (userId !== null && rowUserId === userId) ||
-        (rowUserId === null && cleanKey !== '' && String(row.session_key) === cleanKey);
-      if (!isOwner) {
-        errCode = 403;
-        errMsg = 'Not authorized to pause this game session.';
-      } else {
-        effectiveUserId = rowUserId ?? userId;
-        effectiveSessionKey = String(row.session_key);
-        const rawStatus = String(row.status || 'active');
-        const launchState = String(row.launch_state || 'confirmed');
-        if (launchState === 'launching') {
-          errCode = 409;
-          errMsg = 'Game is still initializing.';
-        } else if (rawStatus !== 'active' || launchState !== 'confirmed') {
-          errCode = 409;
-          errMsg = 'This game session is already finished.';
-        } else if (String(row.selected_game_engine_key || '') === 'survival_sprint') {
-          errCode = 400;
-          errMsg = 'SURVIVAL SPRINT cannot be paused — one life, continuous 5:00 timer!';
-        } else if (String(row.selected_game_engine_key || '') === 'grand_meridian') {
-          errCode = 400;
-          errMsg = 'GRAND MERIDIAN cannot be paused — use EXIT GAME to return to cart.';
-        } else {
-          const runId = Number(row.id);
-          const durationLimitSec = Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS);
-          const alreadyPaused = Boolean(row.is_paused);
-
-          // STRICT SERVER-CONTROLLED TIMER: completely ignore any client-sent remainingSec/expiresAt
-          let remainingSec: number;
-          if (alreadyPaused) {
-            const stored = row.paused_remaining_sec !== null && row.paused_remaining_sec !== undefined
-              ? Number(row.paused_remaining_sec)
-              : durationLimitSec;
-            remainingSec = Math.max(0, Math.min(durationLimitSec, Math.floor(stored)));
-          } else {
-            const expiresMs = parseIsoMs(row.expires_at);
-            remainingSec = expiresMs > 0 ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000)) : 0;
-            remainingSec = Math.min(durationLimitSec, remainingSec);
-            // Monotonic guard: pausing again after resume can never grant more time than last paused balance
-            if (row.paused_remaining_sec !== null && row.paused_remaining_sec !== undefined) {
-              remainingSec = Math.min(remainingSec, Math.max(0, Math.floor(Number(row.paused_remaining_sec))));
-            }
-          }
-
-          if (remainingSec <= 0) {
-            applyAfter7mRewardsIfConfigured(row, now);
-            db.prepare(
-              `UPDATE zenze_cart_unlock_runs
-               SET status = 'expired',
-                   is_paused = 0,
-                   paused_remaining_sec = 0,
-                   discount_tier = CASE WHEN discount_tier = '' THEN 'After 5:00 / Incomplete' ELSE discount_tier END,
-                   updated_at = datetime('now')
-               WHERE id = ?`
-            ).run(runId);
-          } else {
-            const sanitizedState = sanitizeSavedGameState(params.savedState);
-            let existingState: CartUnlockSavedGameState | null = null;
-            try {
-              existingState = sanitizeSavedGameState(JSON.parse(String(row.saved_state_json || '{}')));
-            } catch {
-              existingState = null;
-            }
-            const nextState = sanitizedState ?? existingState ?? {};
-
-            const nextSlotIndex = Math.max(
-              1,
-              Math.min(
-                CART_UNLOCK_LEVEL_COUNT,
-                Number(
-                  params.currentSlotIndex ??
-                    sanitizedState?.currentSlotIndex ??
-                    row.current_slot_index ??
-                    1
-                ) || 1
-              )
-            );
-            const nextLevel = Math.max(
-              1,
-              Math.min(
-                CART_UNLOCK_LEVEL_COUNT,
-                Number(params.currentLevel ?? sanitizedState?.currentLevel ?? row.current_level ?? nextSlotIndex) ||
-                  nextSlotIndex
-              )
-            );
-
-            const dbCompleted = getCompletedSlotsForMysterySession(
-              String(row.mystery_session_key),
-              Number(row.primary_product_id)
-            );
-            const clientCompleted = sanitizeLevelArray(params.completedLevels);
-            // Keep server-authoritative completed levels merged safely
-            let existingCompleted: number[] = [];
-            try {
-              existingCompleted = sanitizeLevelArray(JSON.parse(String(row.completed_levels_json || '[]')));
-            } catch {
-              existingCompleted = [];
-            }
-            const mergedCompleted = Array.from(
-              new Set([...existingCompleted, ...dbCompleted, ...clientCompleted])
-            ).sort((a, b) => a - b);
-
-            const isGrandMeridianRun = String(row.selected_game_engine_key || '') === 'grand_meridian';
-            let nextEnemiesDefeated = Math.max(0, Math.min(10, Number(row.enemies_defeated || 0)));
-            if (isGrandMeridianRun) {
-              const gmEnemies = (nextState as { grandMeridianState?: { enemies?: Array<{ hp?: number }> } })?.grandMeridianState?.enemies;
-              if (Array.isArray(gmEnemies) && gmEnemies.length > 0) {
-                let dead = 0;
-                for (const enemy of gmEnemies) {
-                  if (enemy && typeof enemy === 'object' && Number.isFinite(Number(enemy.hp)) && Number(enemy.hp) <= 0) {
-                    dead += 1;
-                  }
-                }
-                nextEnemiesDefeated = Math.max(0, Math.min(10, dead));
-              }
-            }
-
-            db.prepare(
-              `UPDATE zenze_cart_unlock_runs
-               SET is_paused = 1,
-                   paused_remaining_sec = ?,
-                   paused_at = CASE WHEN COALESCE(is_paused, 0) = 1 AND paused_at IS NOT NULL THEN paused_at ELSE ? END,
-                   current_level = ?,
-                   current_slot_index = ?,
-                   completed_levels_json = ?,
-                   saved_state_json = ?,
-                   enemies_defeated = ?,
-                   updated_at = datetime('now')
-               WHERE id = ? AND status = 'active'`
-            ).run(
-              remainingSec,
-              nowIso,
-              nextLevel,
-              nextSlotIndex,
-              JSON.stringify(mergedCompleted),
-              JSON.stringify(nextState),
-              nextEnemiesDefeated,
-              runId
-            );
-          }
-        }
-      }
-    }
-    db.exec('COMMIT');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
-
-  if (errCode) {
-    return { ok: false, statusCode: errCode, error: errMsg };
-  }
-
-  const updatedRow = db
-    .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
-    .get(token) as Record<string, unknown>;
-  const run = hydrateRunRow(updatedRow, now.getTime());
-
   return {
-    ok: true,
-    run,
-    status: getCartUnlockStatus({
-      userId: effectiveUserId,
-      sessionKey: effectiveSessionKey,
-      productIds: run.eligibleProductIds,
-    }),
+    ok: false,
+    statusCode: 410,
+    error: 'Pause is disabled across all ZENZE games. Use EXIT GAME to return directly to your cart.',
   };
 }
 
-export function resumeCartUnlockRun(params: {
+export function resumeCartUnlockRun(_params: {
   runToken: string;
   userId?: number | null;
   sessionKey?: string | null;
@@ -2325,116 +2397,10 @@ export function resumeCartUnlockRun(params: {
   session?: CustomerMysterySession;
   status?: CartUnlockStatusResponse;
 } {
-  const now = new Date();
-  const nowMs = now.getTime();
-  expireStaleCartUnlockRecords(now);
-
-  const token = String(params.runToken || '').trim();
-  if (!token) {
-    return { ok: false, statusCode: 400, error: 'Missing game session token.' };
-  }
-
-  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
-  const cleanKey = String(params.sessionKey || '').trim();
-
-  let errCode: number | undefined;
-  let errMsg: string | undefined;
-  let effectiveUserId: number | null = userId;
-  let effectiveSessionKey = cleanKey;
-
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db
-      .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
-      .get(token) as Record<string, unknown> | undefined;
-
-    if (!row) {
-      errCode = 404;
-      errMsg = 'Game session not found.';
-    } else {
-      const rowUserId = row.user_id ? Number(row.user_id) : null;
-      const isOwner =
-        (userId !== null && rowUserId === userId) ||
-        (rowUserId === null && cleanKey !== '' && String(row.session_key) === cleanKey);
-      if (!isOwner) {
-        errCode = 403;
-        errMsg = 'Not authorized to resume this game session.';
-      } else {
-        effectiveUserId = rowUserId ?? userId;
-        effectiveSessionKey = String(row.session_key);
-        const rawStatus = String(row.status || 'active');
-        if (rawStatus !== 'active') {
-          errCode = 409;
-          errMsg = 'This game session is already finished and cannot be resumed.';
-        } else if (Boolean(row.is_paused)) {
-          const durationLimitSec = Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS);
-          const remainingSec = Math.max(
-            1,
-            Math.min(
-              durationLimitSec,
-              Math.floor(
-                row.paused_remaining_sec !== null && row.paused_remaining_sec !== undefined
-                  ? Number(row.paused_remaining_sec)
-                  : durationLimitSec
-              )
-            )
-          );
-          const nextExpiresAt = new Date(nowMs + remainingSec * 1000).toISOString();
-          db.prepare(
-            `UPDATE zenze_cart_unlock_runs
-             SET is_paused = 0,
-                 paused_at = NULL,
-                 paused_remaining_sec = ?,
-                 expires_at = ?,
-                 updated_at = datetime('now')
-             WHERE id = ? AND status = 'active'`
-          ).run(remainingSec, nextExpiresAt, Number(row.id));
-        }
-      }
-    }
-    db.exec('COMMIT');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
-
-  if (errCode) {
-    return { ok: false, statusCode: errCode, error: errMsg };
-  }
-
-  const updatedRow = db
-    .prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE run_token = ?`)
-    .get(token) as Record<string, unknown>;
-  const run = hydrateRunRow(updatedRow, now.getTime());
-
-  let session: CustomerMysterySession | undefined;
-  if (run.selectedGameEngineKey !== 'grand_meridian' && run.selectedGameEngineKey !== 'survival_sprint') {
-    const prod = db
-      .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
-      .get(run.primaryProductId) as Record<string, unknown> | undefined;
-    if (!prod) {
-      return { ok: false, statusCode: 404, error: 'Associated game product is no longer available.' };
-    }
-    session = buildCustomerMysterySessionResponse({
-      productRow: prod,
-      sessionKey: run.mysterySessionKey,
-      userId: effectiveUserId,
-    });
-  }
-
   return {
-    ok: true,
-    run,
-    session,
-    status: getCartUnlockStatus({
-      userId: effectiveUserId,
-      sessionKey: effectiveSessionKey,
-      productIds: run.eligibleProductIds,
-    }),
+    ok: false,
+    statusCode: 410,
+    error: 'Resume is disabled across all ZENZE games. Start a new game session if daily attempts remain.',
   };
 }
 
@@ -2683,9 +2649,21 @@ export function abandonCartUnlockRun(params: {
                  completed_at = COALESCE(completed_at, ?),
                  is_paused = 0,
                  paused_at = NULL,
+                 paused_remaining_sec = NULL,
                  updated_at = datetime('now')
              WHERE id = ? AND status = 'active'`
           ).run(now.toISOString(), Number(row.id));
+          try {
+            db.prepare(
+              `UPDATE survival_sprint_attempts
+               SET status = 'failed',
+                   fail_reason = 'abandoned',
+                   completed_at = COALESCE(completed_at, ?)
+               WHERE run_token = ? AND status = 'started'`
+            ).run(now.toISOString(), token);
+          } catch {
+            // ignore if table not initialized
+          }
         }
       }
     }
@@ -2744,11 +2722,11 @@ export function assertCartUnlockMysteryRunActive(mysterySessionKey: string): {
   if (launchState === 'failed') {
     return { ok: false, statusCode: 409, error: 'Game failed to launch. Please try again.' };
   }
-  if (row.status === 'active' && Boolean(row.is_paused)) {
+  if (row.status === 'abandoned' || (row.status === 'active' && Boolean(row.is_paused))) {
     return {
       ok: false,
       statusCode: 409,
-      error: 'Game is paused. Click RESUME GAME to continue.',
+      error: 'This game session has ended and cannot be continued.',
       expiresAt: row.expires_at,
     };
   }

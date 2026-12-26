@@ -273,33 +273,17 @@ export function saveGMLookSensitivity(value: number): void {
 
 export function loadSavedGrandMeridian(): GrandMeridianSnapshot | null {
   try {
-    const raw = window.localStorage.getItem(GM_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<GrandMeridianSnapshot>;
-    if (
-      parsed.version !== 1 ||
-      !parsed.phase ||
-      parsed.phase === 'victory' ||
-      parsed.phase === 'gameover' ||
-      !Array.isArray(parsed.enemies) ||
-      parsed.enemies.length !== GM_ENEMY_COUNT
-    ) {
-      return null;
-    }
-    return parsed as GrandMeridianSnapshot;
+    window.localStorage.removeItem(GM_STORAGE_KEY);
   } catch {
-    return null;
+    // Ignore storage errors
   }
+  return null;
 }
 
-export function saveGrandMeridianSnapshot(snapshot: GrandMeridianSnapshot | null): void {
+export function saveGrandMeridianSnapshot(_snapshot: GrandMeridianSnapshot | null): void {
   try {
-    if (!snapshot) {
-      window.localStorage.removeItem(GM_STORAGE_KEY);
-      return;
-    }
-    window.localStorage.setItem(GM_STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.removeItem(GM_STORAGE_KEY);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 }

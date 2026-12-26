@@ -1,13 +1,17 @@
-export const DELIVERY_GUARANTEE_DAYS = 5;
+export const DELIVERY_GUARANTEE_DAYS = 7;
 
-export const DELIVERY_PROMISE_SHORT = 'Delivered within 5 days from the date of order';
-export const DELIVERY_GUARANTEE_TITLE = '5-Day Delivery Guarantee';
+export const DELIVERY_PROMISE_SHORT = 'Delivery within 7 days from the order date.';
+export const DELIVERY_GUARANTEE_TITLE = '7-Day Delivery Guarantee';
 export const DELIVERY_GUARANTEE_SUBTEXT =
-  'If we fail to deliver within 5 days, the delivery charge will be ₹0.';
+  'If your order is not delivered within 7 days, your delivery charges will be completely FREE.';
 export const DELIVERY_POLICY_INLINE_NOTE =
-  '(Delivered within 5 days from the date of order. If we fail to deliver within 5 days, the delivery charge will be ₹0.)';
+  'Delivery within 7 days from the order date. If your order is not delivered within 7 days, your delivery charges will be completely FREE.';
 export const DELIVERY_DELAYED_CUSTOMER_MESSAGE =
-  'Sorry! Your order was not delivered within 5 days. Your delivery charge has been set to ₹0.';
+  'Sorry! Your order was not delivered within 7 days. Your delivery charges are now completely FREE (₹0).';
+
+// Preserves the existing Custom Stitching delivery policy note untouched.
+export const CUSTOM_STITCHING_DELIVERY_POLICY_NOTE =
+  '(Delivered within 5 days from the date of order. If we fail to deliver within 5 days, the delivery charge will be ₹0.)';
 
 export type DeliveryGuaranteeDelayStatus =
   | 'on_time'

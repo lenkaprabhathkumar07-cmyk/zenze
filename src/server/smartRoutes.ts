@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Express, Request, Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 import { db, UPLOAD_ROOT } from './db.ts';
 import { optionalAuth, requireAdmin, type AuthenticatedRequest } from './auth.ts';
 import { hydrateProduct, slugify } from './catalog.ts';
@@ -96,8 +96,6 @@ import {
   getCartUnlockRunByToken,
   getCartUnlockSettings,
   getCartUnlockStatus,
-  pauseCartUnlockRun,
-  resumeCartUnlockRun,
   reviveCartUnlockRun,
   finalizeTimedOutCartUnlockRun,
   saveCartUnlockSettings,
@@ -1814,44 +1812,16 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/cart-unlock/pause', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as {
-      runToken?: string;
-      currentLevel?: unknown;
-      currentSlotIndex?: unknown;
-      completedLevels?: unknown;
-      savedState?: unknown;
-    };
-    const result = pauseCartUnlockRun({
-      runToken: String(body.runToken || ''),
-      userId: req.user?.id ?? null,
-      sessionKey,
-      currentLevel: body.currentLevel,
-      currentSlotIndex: body.currentSlotIndex,
-      completedLevels: body.completedLevels,
-      savedState: body.savedState,
+  app.post('/api/cart-unlock/pause', optionalAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(410).json({
+      error: 'Pause is disabled across all ZENZE games. Use EXIT GAME to return directly to your cart.',
     });
-    if (!result.ok) {
-      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to pause game session.' });
-      return;
-    }
-    res.json({ run: result.run, status: result.status });
   });
 
-  app.post('/api/cart-unlock/resume', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as { runToken?: string };
-    const result = resumeCartUnlockRun({
-      runToken: String(body.runToken || ''),
-      userId: req.user?.id ?? null,
-      sessionKey,
+  app.post('/api/cart-unlock/resume', optionalAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.status(410).json({
+      error: 'Resume is disabled across all ZENZE games. Start a new game session if daily attempts remain.',
     });
-    if (!result.ok) {
-      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to resume game session.' });
-      return;
-    }
-    res.json({ run: result.run, session: result.session, status: result.status });
   });
 
   app.post('/api/cart-unlock/revive', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1881,11 +1851,24 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/cart-unlock/abandon', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as { runToken?: string };
+  const beaconTextParser = express.text({ type: 'text/plain', limit: '32kb' });
+
+  app.post('/api/cart-unlock/abandon', beaconTextParser, optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    let parsedBody: { runToken?: string; sessionKey?: string } = {};
+    if (req.body && typeof req.body === 'object') {
+      parsedBody = req.body as { runToken?: string; sessionKey?: string };
+    } else if (typeof req.body === 'string' && req.body.trim()) {
+      try {
+        parsedBody = JSON.parse(req.body) as { runToken?: string; sessionKey?: string };
+      } catch {
+        parsedBody = {};
+      }
+    }
+    const rawHeaderKey = String(req.headers['x-zenze-task-session'] || '').trim();
+    const bodySessionKey = String(parsedBody.sessionKey || '').trim();
+    const sessionKey = rawHeaderKey || bodySessionKey || readCartUnlockSessionKey(req);
     const result = abandonCartUnlockRun({
-      runToken: String(body.runToken || ''),
+      runToken: String(parsedBody.runToken || ''),
       userId: req.user?.id ?? null,
       sessionKey,
     });
@@ -1954,14 +1937,26 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ session: result.session });
   });
 
-  app.post('/api/survival-sprint/fail', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-    const sessionKey = readCartUnlockSessionKey(req);
-    const body = (req.body || {}) as {
+  app.post('/api/survival-sprint/fail', beaconTextParser, optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    let body: {
       sessionId?: unknown;
+      sessionKey?: unknown;
       failReason?: unknown;
       stageReached?: unknown;
       collectiblesFound?: unknown;
-    };
+    } = {};
+    if (req.body && typeof req.body === 'object') {
+      body = req.body as typeof body;
+    } else if (typeof req.body === 'string' && req.body.trim()) {
+      try {
+        body = JSON.parse(req.body) as typeof body;
+      } catch {
+        body = {};
+      }
+    }
+    const rawHeaderKey = String(req.headers['x-zenze-task-session'] || '').trim();
+    const bodySessionKey = String(body.sessionKey || '').trim();
+    const sessionKey = rawHeaderKey || bodySessionKey || readCartUnlockSessionKey(req);
     const result = failSurvivalSprintAttempt({
       sessionId: String(body.sessionId || ''),
       userId: req.user?.id ?? null,
@@ -2951,7 +2946,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       rawBody.order_confirmed_at !== undefined
     ) {
       res.status(400).json({
-        error: 'Original order confirmation date and 5-day promised delivery deadline cannot be modified.',
+        error: 'Original order confirmation date and 7-day promised delivery deadline cannot be modified.',
       });
       return;
     }
@@ -3084,7 +3079,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     ).run(
       orderId,
       currentOrderStatus,
-      `5-Day Delivery Guarantee delay refund of ₹${Math.round(refundAmount)} marked as Refunded by Admin.`,
+      `7-Day Delivery Guarantee delay refund of ₹${Math.round(refundAmount)} marked as Refunded by Admin.`,
       req.user!.email
     );
 

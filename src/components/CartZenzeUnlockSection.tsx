@@ -21,10 +21,10 @@ import {
   CART_UNLOCK_LEVEL_COUNT,
   CART_UNLOCK_UPDATED_EVENT,
   formatCountdownMMSS,
+  formatDailyAttemptsStatus,
   formatDailyBonusMessage,
   formatValidityRemaining,
   type CartUnlockRunSummary,
-  type CartUnlockSavedGameState,
   type CartUnlockSnapshotItem,
   type CartUnlockStatusResponse,
 } from '../shared/cartUnlock';
@@ -100,7 +100,6 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const [startError, setStartError] = useState<string | null>(null);
 
   const [activeRun, setActiveRun] = useState<CartUnlockRunSummary | null>(null);
-  const [pausedRun, setPausedRun] = useState<CartUnlockRunSummary | null>(null);
   const [mysterySession, setMysterySession] = useState<CustomerMysterySession | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const [gmViewportOpen, setGmViewportOpen] = useState(false);
@@ -169,15 +168,9 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       } else if (!res.dailyBonusUnlocked) {
         dailyBonusNotifiedRef.current = false;
       }
-      if (res.activeRun && res.activeRun.status === 'active' && res.activeRun.remainingSec > 0) {
-        setActiveRun(res.activeRun);
-        setPausedRun(null);
-      } else if (res.pausedRun && res.pausedRun.status === 'paused' && res.pausedRun.remainingSec > 0) {
-        setPausedRun(res.pausedRun);
-        if (activeSlotIndexRef.current === null && !gmViewportOpenRef.current && !ssViewportOpenRef.current) setActiveRun(null);
-      } else if (activeSlotIndexRef.current === null && !gmViewportOpenRef.current && !ssViewportOpenRef.current) {
+      // Global rule: never restore an exited/interrupted/paused run on refresh or reconnect.
+      if (activeSlotIndexRef.current === null && !gmViewportOpenRef.current && !ssViewportOpenRef.current) {
         setActiveRun(null);
-        setPausedRun(null);
       }
     } catch {
       // Keep last known status on transient network failure
@@ -200,12 +193,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     return () => window.removeEventListener(CART_UNLOCK_UPDATED_EVENT, onUpdated);
   }, [fetchStatus]);
 
-  // Keep compact remaining timer synced for active runs (frozen for paused runs)
+  // Keep remaining timer synced only while an active game viewport is mounted
   useEffect(() => {
-    if (pausedRun && pausedRun.status === 'paused') {
-      setLiveRemainingSec(pausedRun.pausedRemainingSec ?? pausedRun.remainingSec);
-      return;
-    }
     if (!activeRun || activeRun.status !== 'active') {
       setLiveRemainingSec(0);
       return;
@@ -219,7 +208,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [activeRun, pausedRun, serverNowOffsetMs]);
+  }, [activeRun, serverNowOffsetMs]);
 
   const closeActiveViewport = useCallback(() => {
     setActiveSlotIndex(null);
@@ -339,7 +328,6 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         }
         setStatus(res.status);
         setActiveRun(null);
-        setPausedRun(null);
         setMysterySession(null);
         setResultRun(res.run);
         if (res.run.status === 'completed') {
@@ -404,7 +392,6 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       if (!resp.ok) {
         if (data.expired && data.run) {
           setActiveRun(null);
-          setPausedRun(null);
           setResultRun(data.run);
         }
         return {
@@ -425,17 +412,36 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     [activeRun, customerToken, sessionKey]
   );
 
-  const sendPauseRequest = useCallback(
-    async (
-      snapshot: {
-        currentLevel: number;
-        currentSlotIndex: number;
-        completedLevels: number[];
-        savedState: CartUnlockSavedGameState;
-      },
-      options?: { keepalive?: boolean; silent?: boolean }
-    ) => {
-      if (!activeRun) return;
+  const abandonedTokensRef = useRef<Set<string>>(new Set());
+
+  const abandonRunImmediately = useCallback(
+    async (runToAbandon: CartUnlockRunSummary | null, options?: { useBeacon?: boolean }) => {
+      if (!runToAbandon || runToAbandon.status !== 'active') return;
+      if (abandonedTokensRef.current.has(runToAbandon.runToken)) return;
+      abandonedTokensRef.current.add(runToAbandon.runToken);
+
+      const payload = JSON.stringify({
+        runToken: runToAbandon.runToken,
+        sessionKey,
+      });
+
+      if (
+        options?.useBeacon &&
+        !customerToken &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.sendBeacon === 'function'
+      ) {
+        try {
+          const sent = navigator.sendBeacon(
+            '/api/cart-unlock/abandon',
+            new Blob([payload], { type: 'text/plain' })
+          );
+          if (sent) return;
+        } catch {
+          // fall through to keepalive fetch
+        }
+      }
+
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Zenze-Task-Session': sessionKey,
@@ -444,63 +450,90 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         headers.Authorization = `Bearer ${customerToken}`;
       }
       try {
-        const resp = await fetch('/api/cart-unlock/pause', {
+        await fetch('/api/cart-unlock/abandon', {
           method: 'POST',
           headers,
-          keepalive: Boolean(options?.keepalive),
-          body: JSON.stringify({
-            runToken: activeRun.runToken,
-            sessionKey,
-            currentLevel: snapshot.currentLevel,
-            currentSlotIndex: snapshot.currentSlotIndex,
-            completedLevels: snapshot.completedLevels,
-            savedState: snapshot.savedState,
-          }),
+          keepalive: true,
+          body: payload,
         });
-        if (resp.ok && !options?.silent) {
-          const data = (await resp.json()) as {
-            run?: CartUnlockRunSummary;
-            status?: CartUnlockStatusResponse;
-          };
-          if (data?.status) setStatus(data.status);
-          if (data?.run?.status === 'paused') {
-            setPausedRun(data.run);
-            setActiveRun(null);
-            window.dispatchEvent(
-              new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
-                detail: { source: 'cart-unlock-section', viewportOpen: false, pausedRun: data.run },
-              })
-            );
-          }
-        }
       } catch {
         // Never block exit
       }
     },
-    [activeRun, sessionKey, customerToken]
+    [customerToken, sessionKey]
   );
 
+  // Global rule: refreshing, closing tab/browser, or navigating away terminates the active game session
+  // immediately and permanently keeps the consumed daily attempt.
+  const isAnyViewportOpen = gmViewportOpen || Boolean(ssSession) || activeSlotIndex !== null;
+  const activeRunRef = useRef<CartUnlockRunSummary | null>(activeRun);
+  activeRunRef.current = activeRun;
+  const ssSessionRef = useRef<SSSessionData | null>(ssSession);
+  ssSessionRef.current = ssSession;
+
+  useEffect(() => {
+    if (!isAnyViewportOpen) return;
+    const handleUnload = () => {
+      const currentRun = activeRunRef.current;
+      if (currentRun && currentRun.status === 'active') {
+        void abandonRunImmediately(currentRun, { useBeacon: true });
+      } else if (currentRun && currentRun.status === 'launching') {
+        void failLaunch(currentRun, 'Browser closed before game finished loading.', false);
+      }
+      const currentSs = ssSessionRef.current;
+      if (currentSs && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          navigator.sendBeacon(
+            '/api/survival-sprint/fail',
+            new Blob(
+              [JSON.stringify({ sessionId: currentSs.sessionId, sessionKey, failReason: 'abandoned', stageReached: 1, collectiblesFound: 0 })],
+              { type: 'text/plain' }
+            )
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [isAnyViewportOpen, abandonRunImmediately, failLaunch, sessionKey]);
+
+  // Browser back button directly exits and permanently terminates the active game session.
   useEffect(() => {
     if (activeSlotIndex === null) {
       setPopInterceptor(null);
       return;
     }
     const interceptor = () => {
-      const currentSlot = mysterySession?.slots.find(
-        (s) => s.slotIndex === activeSlotIndexRef.current
+      const closingRun = activeRunRef.current;
+      closeActiveViewport();
+      setActiveRun(null);
+      window.dispatchEvent(
+        new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+          detail: { source: 'cart-unlock-section', viewportOpen: false },
+        })
       );
-      if (!currentSlot || currentSlot.status === 'Completed') {
-        closeActiveViewport();
+      if (closingRun && closingRun.status === 'launching') {
+        void failLaunch(closingRun, 'Game exited before loading completed.', false).finally(() => {
+          void fetchStatus();
+        });
+      } else if (closingRun && closingRun.status === 'active' && (mysterySession?.completedCount ?? 0) < CART_UNLOCK_LEVEL_COUNT) {
+        void abandonRunImmediately(closingRun).finally(() => {
+          void fetchStatus();
+        });
+      } else {
         void fetchStatus();
-        return true;
       }
-      pushOverlayState('mystery-3d');
-      setExitConfirmSignal((n) => n + 1);
       return true;
     };
     setPopInterceptor(interceptor);
     return () => setPopInterceptor(null);
-  }, [activeSlotIndex, mysterySession, setPopInterceptor, pushOverlayState, closeActiveViewport, fetchStatus]);
+  }, [activeSlotIndex, mysterySession, setPopInterceptor, closeActiveViewport, abandonRunImmediately, failLaunch, fetchStatus]);
 
   const handleOpenRules = () => {
     playTapSound();
@@ -515,60 +548,36 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     setRulesOpen(false);
   };
 
-  const handleStartOrResumeGame = async () => {
+  const handleStartGame = async () => {
     playTapSound();
     setStartError(null);
     setStarting(true);
     try {
-      const targetPaused = pausedRun && pausedRun.status === 'paused' ? pausedRun : null;
-      let runOut: CartUnlockRunSummary;
-      let sessionOut: CustomerMysterySession | undefined;
-      let statusOut: CartUnlockStatusResponse;
-
-      if (targetPaused) {
-        const res = await apiRequest<{
-          run: CartUnlockRunSummary;
-          session?: CustomerMysterySession;
-          status: CartUnlockStatusResponse;
-        }>('/api/cart-unlock/resume', {
-          method: 'POST',
-          token: customerToken || undefined,
-          headers: { 'X-Zenze-Task-Session': sessionKey },
-          body: {
-            runToken: targetPaused.runToken,
-            sessionKey,
-          },
-        });
-        runOut = res.run;
-        sessionOut = res.session;
-        statusOut = res.status;
-      } else {
-        const ids = productIdsKey
-          ? productIdsKey
-              .split(',')
-              .map((v) => Number(v))
-              .filter((n) => Number.isInteger(n) && n > 0)
-          : [];
-        const res = await apiRequest<{
-          resumed: boolean;
-          run: CartUnlockRunSummary;
-          session?: CustomerMysterySession;
-          status: CartUnlockStatusResponse;
-        }>('/api/cart-unlock/start', {
-          method: 'POST',
-          token: customerToken || undefined,
-          headers: { 'X-Zenze-Task-Session': sessionKey },
-          body: {
-            sessionKey,
-            cartId: cartId || sessionKey,
-            productIds: ids,
-            cartSnapshot: cartSnapshot && cartSnapshot.length > 0 ? cartSnapshot : undefined,
-          },
-        });
-        runOut = res.run;
-        sessionOut = res.session;
-        statusOut = res.status;
-      }
+      const ids = productIdsKey
+        ? productIdsKey
+            .split(',')
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+      const res = await apiRequest<{
+        resumed: boolean;
+        run: CartUnlockRunSummary;
+        session?: CustomerMysterySession;
+        status: CartUnlockStatusResponse;
+      }>('/api/cart-unlock/start', {
+        method: 'POST',
+        token: customerToken || undefined,
+        headers: { 'X-Zenze-Task-Session': sessionKey },
+        body: {
+          sessionKey,
+          cartId: cartId || sessionKey,
+          productIds: ids,
+          cartSnapshot: cartSnapshot && cartSnapshot.length > 0 ? cartSnapshot : undefined,
+        },
+      });
+      const runOut = res.run;
+      const sessionOut = res.session;
+      const statusOut = res.status;
 
       if (statusOut?.serverNow) {
         const serverMs = Date.parse(statusOut.serverNow);
@@ -577,7 +586,6 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         }
       }
       setStatus(statusOut);
-      setPausedRun(null);
 
       // Launch internal Grand Meridian 3D game directly inside ZENZE Cart
       if (runOut.selectedGameEngineKey === 'grand_meridian') {
@@ -635,15 +643,11 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
       // Mystery Mission / Mystery 3D engines: verify playable levels exist BEFORE closing modal or starting timer
       const ordered = sessionOut ? getOrderedSlots(sessionOut.slots) : [];
-      const savedSlot = targetPaused
-        ? ordered.find((s) => s.slotIndex === runOut.currentSlotIndex)
-        : undefined;
-      const fallbackSlot =
+      const nextSlot =
         ordered.find((s, i) => {
           const prevDone = i === 0 || ordered[i - 1]?.status === 'Completed';
           return s.status !== 'Completed' && prevDone;
         }) || ordered[0];
-      const nextSlot = savedSlot && savedSlot.status !== 'Completed' ? savedSlot : fallbackSlot;
 
       if (!sessionOut || !nextSlot) {
         await failLaunch(
@@ -693,8 +697,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const dailyLimit = status?.dailyLimit ?? CART_UNLOCK_DAILY_LIMIT;
   const usedToday = status?.usedToday ?? 0;
   const remainingToday = status?.remainingToday ?? dailyLimit;
-  const hasPausedRun = Boolean(pausedRun && pausedRun.status === 'paused' && (pausedRun.pausedRemainingSec ?? pausedRun.remainingSec) > 0);
-  const hasActiveRun = hasPausedRun || Boolean(activeRun && activeRun.status === 'active' && liveRemainingSec > 0);
+  const attemptsStatusLabel = formatDailyAttemptsStatus(usedToday, dailyLimit);
   const availableGames: CartAssignedGameOption[] = status?.availableGames || [];
   const dressPreviews = status?.eligibleDressPreviews || [];
   const combinedTotals = status?.combinedTierTotals || {
@@ -706,7 +709,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const showCombinedSummary =
     dressPreviews.length > 1 ||
     dressPreviews.some((d) => (d.unrewardedQty > 0 ? d.unrewardedQty : d.quantity) > 1);
-  const canLaunchAction = hasActiveRun || Boolean(status?.canStartNewRun);
+  const canLaunchAction = Boolean(status?.canStartNewRun);
   const orderedSlots = mysterySession ? getOrderedSlots(mysterySession.slots) : [];
   const activeSlot =
     activeSlotIndex !== null
@@ -716,35 +719,35 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     ? orderedSlots.findIndex((s) => s.slotIndex === activeSlot.slotIndex)
     : -1;
 
-  // Hide ZENZE UNLOCK completely when no eligible dresses/published games exist and no run is active/paused
-  if (!loadingStatus && !hasActiveRun && availableGames.length === 0 && dressPreviews.length === 0) {
+  // Hide ZENZE UNLOCK completely when no eligible dresses/published games exist and no viewport is mounted
+  if (!loadingStatus && !isAnyViewportOpen && availableGames.length === 0 && dressPreviews.length === 0) {
     return null;
   }
-  if (loadingStatus && !hasActiveRun) {
+  if (loadingStatus && !isAnyViewportOpen) {
     return null;
   }
 
   return (
     <div className="w-full space-y-2" data-testid="zenze-unlock-section">
-      {/* Compact Green/White ZENZE UNLOCK Button ONLY — no game names, levels, descriptions, or large card */}
-      <div className="flex items-center justify-end">
+      {/* Compact Green/White ZENZE UNLOCK Button + Daily Attempt Status */}
+      <div className="flex flex-col items-end gap-1.5">
         <button
           type="button"
           onClick={handleOpenRules}
           data-testid="play-zenze-unlock-btn"
           className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F6B4E] hover:bg-[#0B543D] text-white border border-[#065F46] shadow-sm text-xs font-bold uppercase tracking-[0.12em] transition-all active:scale-[0.98] cursor-pointer"
         >
-          {hasActiveRun ? (
-            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-          ) : (
-            <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span>
-            {hasActiveRun
-              ? `ZENZE UNLOCK · ${formatCountdownMMSS(liveRemainingSec)}`
-              : 'ZENZE UNLOCK'}
-          </span>
+          <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+          <span>ZENZE UNLOCK</span>
         </button>
+        {!loadingStatus && remainingToday > 0 && (
+          <p
+            data-testid="daily-attempts-status"
+            className="text-[11px] font-mono-tabular font-semibold tracking-wide text-[#065F46] dark:text-[#6EE7B7]"
+          >
+            {attemptsStatusLabel}
+          </p>
+        )}
       </div>
 
       {!loadingStatus && remainingToday <= 0 && (
@@ -752,8 +755,11 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
           className="space-y-2"
           data-testid="daily-attempts-exhausted-panel"
         >
-          <p className="text-center text-xs font-mono-tabular font-semibold text-[#6B6862] dark:text-[#C8C3B8] px-3 py-1.5 rounded-lg bg-[#F7F4EE] dark:bg-[#1B1B21] border border-[#C6A769]/35">
-            Daily Attempts: {remainingToday}/{dailyLimit} · Used: {usedToday}
+          <p
+            data-testid="daily-attempts-status"
+            className="text-center text-xs font-mono-tabular font-semibold text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-1.5 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
+          >
+            {attemptsStatusLabel}
           </p>
           {(status?.dailyBonusUnlocked || status?.dailyBonusMessage) ? (
             <div
@@ -818,26 +824,29 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/25 border border-[#0F6B4E]/25">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>
-                    Daily Attempts:{' '}
-                    <strong className="font-mono-tabular">
-                      {remainingToday}/{dailyLimit}
+                  <span className="font-mono-tabular">{attemptsStatusLabel}</span>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                  {Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer · No Pause
+                </span>
+              </div>
+
+              {status?.dailyAssignedGame && (
+                <div
+                  data-testid="daily-assigned-game-info"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#FAF9F7] dark:bg-[#1B1B21] border border-[#C6A769]/35 text-xs"
+                >
+                  <span className="text-[#57544F] dark:text-[#B5B0A8]">
+                    Today&apos;s Assigned Game:{' '}
+                    <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                      {status.dailyAssignedGame.title}
                     </strong>
                   </span>
+                  <span className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#065F46] dark:text-[#6EE7B7]">
+                    Locked · {status.dailyAssignedGame.assignmentDate}
+                  </span>
                 </div>
-                {hasActiveRun ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular font-semibold text-[#065F46] dark:text-[#A7F3D0]">
-                    <Clock className="w-3.5 h-3.5" />
-                    {hasPausedRun && pausedRun
-                      ? `Paused · ${formatCountdownMMSS(pausedRun.pausedRemainingSec ?? pausedRun.remainingSec)} left`
-                      : `${formatCountdownMMSS(liveRemainingSec)} left`}
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
-                    {Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer
-                  </span>
-                )}
-              </div>
+              )}
 
               {/* Per-Dress Admin-Configured Discount Tiers */}
               {dressPreviews.length > 0 && (
@@ -925,11 +934,11 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
               {/* Short Verified Timing Note */}
               <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
-                Final discount is calculated using your verified backend completion time. The timer starts only after the game loads successfully. Opening this note or pressing CANCEL does not use an attempt. Exiting after gameplay begins counts as one daily attempt.
+                Final discount is calculated using your verified backend completion time. The timer starts only after the game loads successfully. Opening this note or pressing CANCEL does not use an attempt. There is no pause or resume—exiting, refreshing, or closing the game ends the session immediately and permanently uses one daily attempt.
               </p>
 
               {/* Inline eligibility / error message */}
-              {(startError || (!hasActiveRun && status?.startDisabledReason)) && (
+              {(startError || status?.startDisabledReason) && (
                 <div
                   role="alert"
                   className="flex items-start gap-2.5 p-3 rounded-lg border border-[#DC2626]/35 bg-[#FEF2F2] dark:bg-[#2A1416] text-xs text-[#991B1B] dark:text-[#FCA5A5]"
@@ -952,19 +961,13 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleStartOrResumeGame()}
+                  onClick={() => void handleStartGame()}
                   disabled={starting || !canLaunchAction}
                   data-testid="zenze-unlock-start-btn"
                   className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#0F6B4E] hover:bg-[#0B543D] text-white shadow-md text-xs font-bold uppercase tracking-[0.16em] inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>
-                    {starting
-                      ? 'Starting...'
-                      : hasActiveRun
-                        ? 'RESUME GAME'
-                        : 'START GAME'}
-                  </span>
+                  <span>{starting ? 'Starting...' : 'START GAME'}</span>
                 </button>
               </div>
             </div>
@@ -1226,14 +1229,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
               return;
             }
             if (exitingRun && exitingRun.status === 'active') {
-              void apiRequest('/api/cart-unlock/abandon', {
-                method: 'POST',
-                token: customerToken || undefined,
-                headers: { 'X-Zenze-Task-Session': sessionKey },
-                body: { runToken: exitingRun.runToken, sessionKey },
-              })
-                .catch(() => {})
-                .finally(finishExit);
+              void abandonRunImmediately(exitingRun).finally(finishExit);
               return;
             }
             finishExit();
@@ -1342,16 +1338,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
               // ignore
             }
             if (reason === 'abandoned') {
-              try {
-                await apiRequest('/api/cart-unlock/abandon', {
-                  method: 'POST',
-                  token: customerToken || undefined,
-                  headers: { 'X-Zenze-Task-Session': sessionKey },
-                  body: { runToken: activeRun.runToken, sessionKey },
-                });
-              } catch {
-                // ignore
-              }
+              await abandonRunImmediately(activeRun);
             }
           }}
           onReviveSession={async (sess) => {
@@ -1427,12 +1414,12 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
           onRetry={async () => {
             closeActiveViewport();
             setActiveRun(null);
-            await handleStartOrResumeGame();
+            await handleStartGame();
           }}
           onExit={(ctx) => {
             const exitingRun = activeRun;
-            const runToAbandon =
-              ctx?.phase === 'failed' && ctx.failReason !== 'timeout' ? activeRun : null;
+            const shouldAbandon =
+              Boolean(exitingRun && exitingRun.status === 'active') && ctx?.failReason !== 'timeout';
             closeActiveViewport();
             setActiveRun(null);
             const finishExit = () => {
@@ -1447,15 +1434,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
               void failLaunch(exitingRun, 'Game exited before loading completed.', false).finally(finishExit);
               return;
             }
-            if (runToAbandon) {
-              void apiRequest('/api/cart-unlock/abandon', {
-                method: 'POST',
-                token: customerToken || undefined,
-                headers: { 'X-Zenze-Task-Session': sessionKey },
-                body: { runToken: runToAbandon.runToken, sessionKey },
-              })
-                .catch(() => {})
-                .finally(finishExit);
+            if (shouldAbandon) {
+              void abandonRunImmediately(exitingRun).finally(finishExit);
               return;
             }
             finishExit();
@@ -1479,7 +1459,6 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             slot={activeSlot}
             initialSavedState={activeRun.savedState}
             completedLevelSlots={orderedSlots.filter((s) => s.status === 'Completed').map((s) => s.slotIndex)}
-            onPauseRequest={sendPauseRequest}
             onSessionUpdate={handleSessionUpdate}
             nextSlotTitle={nextSequentialLevel ? `LEVEL ${nextSequentialLevel}` : null}
             onNextSlot={
@@ -1517,21 +1496,28 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             onClose={() => {
               const closingRun = activeRun;
               closeActiveViewport();
-              window.dispatchEvent(
-                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
-                  detail: { source: 'cart-unlock-section', viewportOpen: false },
-                })
-              );
+              setActiveRun(null);
+              const finishExit = () => {
+                window.dispatchEvent(
+                  new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                    detail: { source: 'cart-unlock-section', viewportOpen: false },
+                  })
+                );
+                void fetchStatus();
+              };
               if (closingRun.status === 'launching') {
-                setActiveRun(null);
-                void failLaunch(closingRun, 'Game closed before loading completed.', false);
+                void failLaunch(closingRun, 'Game closed before loading completed.', false).finally(finishExit);
                 return;
               }
               if (mysterySession.completedCount >= CART_UNLOCK_LEVEL_COUNT) {
                 void finalizeRun(closingRun);
-              } else {
-                void fetchStatus();
+                return;
               }
+              if (closingRun.status === 'active') {
+                void abandonRunImmediately(closingRun).finally(finishExit);
+                return;
+              }
+              finishExit();
             }}
           />
         );

@@ -568,51 +568,7 @@ export function startSurvivalSprintAttempt(params: {
         timeLimitSec = Math.max(1, Number(runRow.duration_limit_sec || timeLimitSec));
         expiresAt = new Date(now.getTime() + timeLimitSec * 1000).toISOString();
       }
-
-      // Resume existing linked attempt on refresh/reconnect so revive_count & timer never reset
-      const existingAttempt = db
-        .prepare(
-          `SELECT * FROM survival_sprint_attempts
-           WHERE run_token = ? AND status IN ('started', 'failed')
-           ORDER BY id DESC LIMIT 1`
-        )
-        .get(cleanRunToken) as Record<string, unknown> | undefined;
-      if (existingAttempt) {
-        const exRevives = Math.max(
-          Number(existingAttempt.revive_count || 0),
-          Number(runRow.revive_count || 0)
-        );
-        const exStatus = String(existingAttempt.status || '');
-        const exReason = String(existingAttempt.fail_reason || '');
-        const revivable =
-          exStatus === 'started' ||
-          (exStatus === 'failed' &&
-            (exReason === 'fell_into_void' || exReason === 'death_zone' || exReason === 'health_zero') &&
-            exRevives < SURVIVAL_SPRINT_MAX_REVIVES_PER_SESSION);
-        if (revivable && Date.parse(String(existingAttempt.expires_at || '')) > now.getTime()) {
-          const usedToday = countUsedTodayForCaller(userId, cleanKey, dayKey);
-          return {
-            ok: true,
-            session: {
-              sessionId: String(existingAttempt.session_id),
-              runToken: cleanRunToken,
-              level,
-              doorCode: String(existingAttempt.door_code),
-              completionNonce: String(existingAttempt.completion_nonce),
-              startedAt: String(existingAttempt.started_at),
-              expiresAt: String(existingAttempt.expires_at),
-              timeLimitSec: Math.max(1, Math.ceil((Date.parse(String(existingAttempt.expires_at)) - now.getTime()) / 1000)),
-              serverNow: now.toISOString(),
-              dailyAttemptLimit: settings.dailyAttemptLimit,
-              usedToday,
-              remainingToday: Math.max(0, settings.dailyAttemptLimit - usedToday),
-              reviveCount: exRevives,
-              maxRevives: SURVIVAL_SPRINT_MAX_REVIVES_PER_SESSION,
-              revivesRemaining: Math.max(0, SURVIVAL_SPRINT_MAX_REVIVES_PER_SESSION - exRevives),
-            } as any,
-          };
-        }
-      }
+      // Global rule: exited/interrupted attempts can never be resumed; every fresh start creates a new attempt record.
     }
   }
 
