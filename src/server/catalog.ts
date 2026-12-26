@@ -308,7 +308,7 @@ export function hydrateProduct(
     rawTaskPrice !== null && rawTaskPrice !== undefined && Number(rawTaskPrice) > 0
       ? Number(rawTaskPrice)
       : null;
-  const taskCompletionPrice = includeAdminData || tasksEnabled ? parsedTaskPrice : null;
+  const taskCompletionPrice = tasksEnabled ? parsedTaskPrice : null;
 
   const reviewRows = db
     .prepare(

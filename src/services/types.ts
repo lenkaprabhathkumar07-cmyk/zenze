@@ -95,6 +95,7 @@ export interface AuthSessionResponse {
 export interface AdminSetupStatusResponse {
   requiresSetup: boolean;
   hasEnvAdmin: boolean;
+  authorizedAdminEmail?: string;
   devBypassActive?: boolean;
 }
 

@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Crosshair,
   Edit3,
+  Flame,
   Gamepad2,
   Layers,
   Play,
@@ -20,8 +21,11 @@ import {
 import { SmartImage } from '../../components/SmartImage';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
 import { GrandMeridianGame } from '../../components/grandMeridian/GrandMeridianGame';
+import { SurvivalSprintGame } from '../../components/survivalSprint/SurvivalSprintGame';
+import type { SSSessionData } from '../../components/survivalSprint/types';
 import { Mystery3DViewport } from '../../components/mystery3d/Mystery3DViewport';
 import { prewarmLevelPbrBitmaps } from '../../components/mystery3d/textures';
+import { AdminSurvivalSprintPanel } from './AdminSurvivalSprintPanel';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
@@ -189,6 +193,9 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
 
   // Isolated Admin Grand Meridian 3D test play overlay
   const [gmTestOpen, setGmTestOpen] = useState(false);
+
+  // Isolated Admin Survival Sprint 3D test play overlay
+  const [ssTestSession, setSsTestSession] = useState<SSSessionData | null>(null);
 
   const hydrateMmForms = useCallback((data: MysteryMissionAdminOverview) => {
     setMmTitle(data.game.title);
@@ -634,6 +641,7 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
             {libraryGames.map((libGame) => {
               const isMission = libGame.engineKey === 'mystery_mission';
               const isGrand = libGame.engineKey === 'grand_meridian';
+              const isSurvival = libGame.engineKey === 'survival_sprint';
               const cardStats = isMission && overview
                 ? {
                     runs: overview.stats.totalRuns,
@@ -662,13 +670,15 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
                       />
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-[#D8BA73]">
-                        {isGrand ? (
+                        {isSurvival ? (
+                          <Flame className="w-11 h-11 text-amber-400" />
+                        ) : isGrand ? (
                           <Crosshair className="w-11 h-11" />
                         ) : (
                           <Gamepad2 className="w-11 h-11" />
                         )}
                         <span className="text-[11px] uppercase tracking-[0.2em] font-semibold">
-                          {isGrand ? '3D Action Survival' : '3D Mission'}
+                          {isSurvival ? '3D Hardcore Survival' : isGrand ? '3D Action Survival' : '3D Mission'}
                         </span>
                       </div>
                     )}
@@ -684,7 +694,7 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
                         {libGame.status === 'published' ? 'Active' : 'Inactive'}
                       </span>
                       <span className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-[#0B0B0D]/85 text-[#D8BA73] border border-[#C6A769]/60">
-                        {isMission ? '5 Levels' : isGrand ? '4 Stages · 10 Hostiles' : libGame.category}
+                        {isSurvival ? '50 Levels · 1 Life · 7:00' : isMission ? '5 Levels' : isGrand ? '4 Stages · 10 Hostiles' : libGame.category}
                       </span>
                     </div>
                     <div className="absolute bottom-3.5 left-4 right-4 text-white flex items-end justify-between gap-3">
@@ -1362,6 +1372,14 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
               </div>
             )}
 
+            {/* SURVIVAL SPRINT Full Management Console */}
+            {genericDetail.game.engineKey === 'survival_sprint' && (
+              <AdminSurvivalSprintPanel
+                token={token}
+                onLaunchTestSession={(sess) => setSsTestSession(sess)}
+              />
+            )}
+
             {/* ASSIGN PRODUCTS TO THIS GAME */}
             <ProductAssignmentBox
               gameTitle={genericDetail.game.title}
@@ -1500,6 +1518,53 @@ export function AdminGamesManagement({ token, onRefresh }: Props) {
             />
           </div>
         </div>
+      )}
+
+      {/* ==================== ISOLATED ADMIN SURVIVAL SPRINT 3D TEST PLAY ==================== */}
+      {ssTestSession && (
+        <SurvivalSprintGame
+          session={ssTestSession}
+          embeddedMode="admin_preview"
+          onCompleteSession={async () => ({
+            ok: true,
+            rewardPointsEarned: ssTestSession.level.rewardPoints,
+            message: 'Admin preview completed (no customer attempts or rewards modified).',
+          })}
+          onFailSession={() => {
+            // Isolated admin preview
+          }}
+          onRetry={async () => {
+            try {
+              const res = await apiRequest<{ session: SSSessionData }>(
+                '/api/admin/survival-sprint/test-session',
+                {
+                  method: 'POST',
+                  token: token || undefined,
+                  body: { levelNumber: ssTestSession.level.levelNumber },
+                }
+              );
+              setSsTestSession(res.session);
+            } catch {
+              setSsTestSession(null);
+            }
+          }}
+          onNextLevel={async (nextLvl) => {
+            try {
+              const res = await apiRequest<{ session: SSSessionData }>(
+                '/api/admin/survival-sprint/test-session',
+                {
+                  method: 'POST',
+                  token: token || undefined,
+                  body: { levelNumber: nextLvl },
+                }
+              );
+              setSsTestSession(res.session);
+            } catch {
+              setSsTestSession(null);
+            }
+          }}
+          onExit={() => setSsTestSession(null)}
+        />
       )}
     </div>
   );

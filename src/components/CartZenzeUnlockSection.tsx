@@ -22,7 +22,9 @@ import {
   CART_UNLOCK_RULES,
   CART_UNLOCK_UPDATED_EVENT,
   GRAND_MERIDIAN_UNLOCK_RULES,
+  SURVIVAL_SPRINT_UNLOCK_RULES,
   formatCountdownMMSS,
+  formatDailyBonusMessage,
   formatValidityRemaining,
   type CartUnlockRunSummary,
   type CartUnlockSavedGameState,
@@ -38,6 +40,8 @@ import type { CartAssignedGameOption } from '../shared/gameLibrary';
 import { SmartImage } from './SmartImage';
 import { GrandMeridianGame } from './grandMeridian/GrandMeridianGame';
 import type { GrandMeridianSnapshot } from './grandMeridian/types';
+import { SurvivalSprintGame } from './survivalSprint/SurvivalSprintGame';
+import type { SSSessionData } from './survivalSprint/types';
 import { Mystery3DViewport } from './mystery3d/Mystery3DViewport';
 import { prewarmLevelPbrBitmaps } from './mystery3d/textures';
 
@@ -104,16 +108,22 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const [mysterySession, setMysterySession] = useState<CustomerMysterySession | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const [gmViewportOpen, setGmViewportOpen] = useState(false);
+  const [ssSession, setSsSession] = useState<SSSessionData | null>(null);
   const [serverNowOffsetMs, setServerNowOffsetMs] = useState<number>(0);
   const [liveRemainingSec, setLiveRemainingSec] = useState<number>(0);
   const [exitConfirmSignal, setExitConfirmSignal] = useState<number>(0);
 
   const [resultRun, setResultRun] = useState<CartUnlockRunSummary | null>(null);
   const completingRef = useRef(false);
+  const dailyBonusNotifiedRef = useRef(false);
+  const onRewardsUpdatedRef = useRef(onRewardsUpdated);
+  onRewardsUpdatedRef.current = onRewardsUpdated;
   const activeSlotIndexRef = useRef<number | null>(null);
   activeSlotIndexRef.current = activeSlotIndex;
   const gmViewportOpenRef = useRef(false);
   gmViewportOpenRef.current = gmViewportOpen;
+  const ssViewportOpenRef = useRef(false);
+  ssViewportOpenRef.current = Boolean(ssSession);
 
   const productIdsKey = useMemo(
     () => Array.from(new Set(productIds.filter((n) => n > 0))).sort((a, b) => a - b).join(','),
@@ -155,6 +165,12 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         }
       }
       setStatus(res);
+      if (res.dailyBonusUnlocked && !dailyBonusNotifiedRef.current) {
+        dailyBonusNotifiedRef.current = true;
+        onRewardsUpdatedRef.current?.();
+      } else if (!res.dailyBonusUnlocked) {
+        dailyBonusNotifiedRef.current = false;
+      }
       const gamesList = res.availableGames || [];
       if (gamesList.length > 0) {
         setSelectedGameId((prev) =>
@@ -168,8 +184,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         setPausedRun(null);
       } else if (res.pausedRun && res.pausedRun.status === 'paused' && res.pausedRun.remainingSec > 0) {
         setPausedRun(res.pausedRun);
-        if (!activeSlotIndexRef.current && !gmViewportOpenRef.current) setActiveRun(null);
-      } else if (!activeSlotIndexRef.current && !gmViewportOpenRef.current) {
+        if (!activeSlotIndexRef.current && !gmViewportOpenRef.current && !ssViewportOpenRef.current) setActiveRun(null);
+      } else if (!activeSlotIndexRef.current && !gmViewportOpenRef.current && !ssViewportOpenRef.current) {
         setActiveRun(null);
         setPausedRun(null);
       }
@@ -218,6 +234,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const closeActiveViewport = useCallback(() => {
     setActiveSlotIndex(null);
     setGmViewportOpen(false);
+    setSsSession(null);
     setExitConfirmSignal(0);
     popOverlayState();
   }, [popOverlayState]);
@@ -243,7 +260,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             grandMeridianResult: grandMeridianResult || undefined,
           },
         });
-        if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current) {
+        if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current || ssViewportOpenRef.current) {
           closeActiveViewport();
         }
         setStatus(res.status);
@@ -507,6 +524,31 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         return;
       }
 
+      // Launch SURVIVAL SPRINT (Hardcore 3D, one-life, no pause) directly inside ZENZE Cart
+      if (runOut.selectedGameEngineKey === 'survival_sprint') {
+        const ssRes = await apiRequest<{ session: SSSessionData }>('/api/survival-sprint/start', {
+          method: 'POST',
+          token: customerToken || undefined,
+          headers: { 'X-Zenze-Task-Session': sessionKey },
+          body: {
+            cartId: cartId || sessionKey,
+            runToken: runOut.runToken,
+            levelNumber: 1,
+          },
+        });
+        setMysterySession(null);
+        setActiveSlotIndex(null);
+        setGmViewportOpen(false);
+        pushOverlayState('mystery-3d');
+        setSsSession(ssRes.session);
+        window.dispatchEvent(
+          new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+            detail: { source: 'cart-unlock-section', viewportOpen: true, pausedRun: null },
+          })
+        );
+        return;
+      }
+
       if (sessionOut) {
         setMysterySession(sessionOut);
         const ordered = getOrderedSlots(sessionOut.slots);
@@ -583,145 +625,71 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   }
 
   return (
-    <div className="w-full space-y-3" data-testid="zenze-unlock-section">
-      {/* Assigned Game(s) — auto-selected when 1 game matches; selectable when cart products span multiple games */}
-      {availableGames.length === 1 && selectedGame && !hasActiveRun && (
-        <div
-          data-testid={`cart-assigned-game-${selectedGame.slug}`}
-          className="rounded-xl border border-[#C6A769]/50 bg-[#FFFFFF] dark:bg-[#16161B] p-3.5 flex items-center gap-3.5"
-        >
-          <div className="w-14 h-12 rounded-lg overflow-hidden bg-[#0D111A] shrink-0 flex items-center justify-center border border-[#C6A769]/40">
-            {selectedGame.coverImageUrl ? (
-              <SmartImage
-                src={selectedGame.coverImageUrl}
-                alt={selectedGame.title}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <Gamepad2 className="w-5 h-5 text-[#D8BA73]" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E] truncate">
-                {selectedGame.title}
-              </span>
-              <span className="shrink-0 text-[10px] font-mono-tabular font-semibold text-[#6B6862] dark:text-[#A39F97]">
-                {selectedGame.engineKey === 'grand_meridian'
-                  ? '3D Action Survival'
-                  : '5 Levels · EASY → EXTREME'}
-              </span>
-            </div>
-            <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8] truncate mt-0.5">
-              Applies to: {(selectedGame.unrewardedProductNames.length > 0 ? selectedGame.unrewardedProductNames : selectedGame.productNames).join(', ')}
-            </p>
-            {selectedGame.unrewardedUnits <= 0 && (
-              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mt-0.5">
-                All eligible items already have unlocked offers
-              </p>
-            )}
-          </div>
+    <div className="w-full space-y-2.5" data-testid="zenze-unlock-section">
+      {/* Clean Premium Cart Game Trigger — hides game names, level numbers, and technical details on Cart */}
+      <div className="rounded-xl border border-[#C6A769]/45 bg-[#FFFFFF] dark:bg-[#16161B] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3.5">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+            Unlock a Checkout Offer
+          </p>
+          <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+            Play once to earn an instant discount on eligible items in your cart.
+          </p>
         </div>
-      )}
 
-      {availableGames.length > 1 && !hasActiveRun && (
-        <div className="rounded-xl border border-[#C6A769]/50 bg-[#FFFFFF] dark:bg-[#16161B] p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
-              Choose Your Assigned Game
-            </span>
-            <span className="text-[10px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-              {availableGames.length} Games Available
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2">
-            {availableGames.map((game) => {
-              const isSelected = selectedGame?.gameId === game.gameId;
-              const isActionable = game.unrewardedUnits > 0;
-              return (
-                <button
-                  key={game.gameId}
-                  type="button"
-                  onClick={() => {
-                    playTapSound();
-                    setSelectedGameId(game.gameId);
-                  }}
-                  data-testid={`cart-assigned-game-${game.slug}`}
-                  className={`w-full text-left flex items-center gap-3 p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'border-[#C6A769] bg-[#FAF7EE] dark:bg-[#211E17]'
-                      : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111114] hover:border-[#C6A769]/60'
-                  } ${!isActionable ? 'opacity-70' : ''}`}
-                >
-                  <div className="w-14 h-12 rounded-md overflow-hidden bg-[#0D111A] shrink-0 flex items-center justify-center border border-black/10">
-                    {game.coverImageUrl ? (
-                      <SmartImage src={game.coverImageUrl} alt={game.title} className="w-full h-full object-cover" />
-                    ) : (
-                      <Gamepad2 className="w-5 h-5 text-[#D8BA73]" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs sm:text-sm font-bold text-[#141413] dark:text-[#F5F3EE] truncate">
-                        {game.title}
-                      </p>
-                      {isSelected && (
-                        <span className="shrink-0 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded bg-[#C6A769] text-[#0B0B0D]">
-                          Selected
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] truncate">
-                      {game.engineKey === 'grand_meridian' ? '3D Action Survival' : '5 Levels · EASY → EXTREME'} · Applies to: {(game.unrewardedProductNames.length > 0 ? game.unrewardedProductNames : game.productNames).join(', ')}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Primary Game-Start Button + Compact Daily Limit Line */}
-      <div className="flex flex-col items-center sm:items-stretch gap-2">
         <button
           type="button"
           onClick={handleOpenRules}
           data-testid="play-zenze-unlock-btn"
-          className="group relative w-full min-h-[60px] px-6 py-4 rounded-xl bg-gradient-to-r from-[#0B0B0D] via-[#1C1814] to-[#0B0B0D] hover:from-[#161310] hover:via-[#2A2218] hover:to-[#161310] text-white border-2 border-[#C6A769] hover:border-[#E2C98A] shadow-[0_14px_30px_-14px_rgba(198,167,105,0.55)] flex items-center justify-center gap-3 transition-all duration-200 active:scale-[0.99] cursor-pointer"
+          className="group relative shrink-0 min-h-[48px] px-6 py-3 rounded-lg bg-[#0B0B0D] hover:bg-[#1C1814] dark:bg-[#C6A769] dark:hover:bg-[#D8BA73] text-[#FBF7EE] dark:text-[#0B0B0D] border border-[#C6A769] shadow-sm inline-flex items-center justify-center gap-2.5 transition-all duration-200 active:scale-[0.99] cursor-pointer"
         >
-          <span className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#C6A769] text-[#0B0B0D] shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+          <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#C6A769] dark:bg-[#0B0B0D] text-[#0B0B0D] dark:text-[#D8BA73] shrink-0">
             {hasActiveRun ? (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
             ) : (
-              <Gamepad2 className="w-5 h-5" />
+              <Gamepad2 className="w-3.5 h-3.5" />
             )}
           </span>
-          <span className="font-display text-base sm:text-lg font-semibold uppercase tracking-[0.16em] text-[#FBF7EE]">
+          <span className="text-xs sm:text-sm font-semibold uppercase tracking-[0.14em]">
             {hasActiveRun
-              ? `RESUME ZENZE UNLOCK · ${formatCountdownMMSS(liveRemainingSec)}`
-              : 'PLAY ZENZE UNLOCK'}
+              ? `Resume Game · ${formatCountdownMMSS(liveRemainingSec)}`
+              : 'Play Game'}
           </span>
-          <Sparkles className="w-4 h-4 text-[#D8BA73] shrink-0" aria-hidden="true" />
         </button>
-
-        <p
-          data-testid="zenze-unlock-daily-stats"
-          className="text-center text-[11px] font-mono-tabular tracking-wide text-[#6B6862] dark:text-[#A39F97]"
-        >
-          {loadingStatus
-            ? `ZENZE UNLOCK · Daily Attempts: —/${dailyLimit}`
-            : `ZENZE UNLOCK · Daily Attempts: ${remainingToday}/${dailyLimit}`}
-        </p>
-        {!loadingStatus && remainingToday <= 0 && (
-          <p
-            role="alert"
-            className="text-center text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-2 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
-          >
-            {status?.exhaustedMessage || CART_UNLOCK_EXHAUSTED_MESSAGE}
-          </p>
-        )}
       </div>
+
+      {!loadingStatus && remainingToday <= 0 && (
+        <div
+          className="space-y-2"
+          data-testid="daily-attempts-exhausted-panel"
+        >
+          <p className="text-center text-xs font-mono-tabular font-semibold text-[#6B6862] dark:text-[#C8C3B8] px-3 py-1.5 rounded-lg bg-[#F7F4EE] dark:bg-[#1B1B21] border border-[#C6A769]/35">
+            Daily Attempts: {remainingToday}/{dailyLimit} · Used: {usedToday}
+          </p>
+          {(status?.dailyBonusUnlocked || status?.dailyBonusMessage) ? (
+            <div
+              role="status"
+              data-testid="daily-bonus-unlocked-banner"
+              className="flex items-center justify-center gap-2 text-center text-xs sm:text-sm font-semibold text-[#0F5132] dark:text-[#86EFAC] px-4 py-2.5 rounded-lg bg-[#ECFDF5] dark:bg-[#0D2A1F] border border-[#10B981]/45"
+            >
+              <Sparkles className="w-4 h-4 shrink-0 text-[#059669] dark:text-[#6EE7B7]" />
+              <span>
+                {status?.dailyBonusMessage ||
+                  formatDailyBonusMessage(
+                    status?.dailyBonusAmount ?? status?.minGuaranteedRewardAfter7m ?? 50
+                  )}
+              </span>
+            </div>
+          ) : (
+            <p
+              role="alert"
+              className="text-center text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-2 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
+            >
+              {status?.exhaustedMessage || CART_UNLOCK_EXHAUSTED_MESSAGE}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Rules Popup / Full-Screen Game Introduction */}
       {rulesOpen && (
@@ -743,14 +711,14 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                     id="zenze-unlock-rules-title"
                     className="font-display text-lg sm:text-xl font-semibold tracking-[0.12em] uppercase text-[#FAF7F0] truncate"
                   >
-                    ZENZE UNLOCK – GAME RULES
+                    {selectedGame?.engineKey === 'survival_sprint'
+                      ? 'SURVIVAL SPRINT'
+                      : selectedGame?.title || 'ZENZE UNLOCK'}
                   </h2>
                   <p className="text-[11px] font-mono-tabular text-[#D8BA73]">
-                    {selectedGame
-                      ? selectedGame.engineKey === 'grand_meridian'
-                        ? `${selectedGame.title} · 3D Action Survival · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer`
-                        : `${selectedGame.title} · 5 Levels (EASY → EXTREME) · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer`
-                      : `${CART_UNLOCK_LEVEL_COUNT} Levels · ${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Continuous Timer`}
+                    {selectedGame?.engineKey === 'survival_sprint'
+                      ? `7:00 Continuous Timer · Guaranteed min. ₹${status?.minGuaranteedRewardAfter7m ?? 50} on full timer`
+                      : `${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Continuous Timer`}
                   </p>
                 </div>
               </div>
@@ -765,6 +733,32 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             </div>
 
             <div className="p-5 sm:p-7 space-y-5">
+              {/* If cart spans multiple games, allow selection cleanly inside the modal */}
+              {availableGames.length > 1 && !hasActiveRun && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {availableGames.map((game) => {
+                    const isSelected = selectedGame?.gameId === game.gameId;
+                    return (
+                      <button
+                        key={game.gameId}
+                        type="button"
+                        onClick={() => {
+                          playTapSound();
+                          setSelectedGameId(game.gameId);
+                        }}
+                        className={`text-left px-3 py-2.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[#C6A769] bg-[#FAF7EE] dark:bg-[#211E17] font-semibold'
+                            : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#18181D]'
+                        }`}
+                      >
+                        <p className="truncate">{game.engineKey === 'survival_sprint' ? 'SURVIVAL SPRINT' : game.title}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Selected Game Summary */}
               {selectedGame && !hasActiveRun && (
                 <div className="flex items-center gap-3.5 p-3.5 rounded-xl border border-[#C6A769]/45 bg-[#0D111A] text-white">
@@ -780,12 +774,11 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                     </div>
                   )}
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#D8BA73]">
-                      {selectedGame.category}
+                    <p className="text-sm font-bold truncate">
+                      {selectedGame.engineKey === 'survival_sprint' ? 'SURVIVAL SPRINT' : selectedGame.title}
                     </p>
-                    <p className="text-sm font-bold truncate">{selectedGame.title}</p>
                     <p className="text-[11px] text-neutral-300 truncate">
-                      Rewards apply to: {(selectedGame.unrewardedProductNames.length > 0 ? selectedGame.unrewardedProductNames : selectedGame.productNames).join(', ')}
+                      Eligible items: {(selectedGame.unrewardedProductNames.length > 0 ? selectedGame.unrewardedProductNames : selectedGame.productNames).join(', ')}
                     </p>
                   </div>
                 </div>
@@ -824,7 +817,12 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
               {/* Rules List */}
               <ul className="space-y-2.5 text-xs sm:text-sm text-[#2E2C29] dark:text-[#E5E2DB]">
-                {(selectedGame?.engineKey === 'grand_meridian' ? GRAND_MERIDIAN_UNLOCK_RULES : CART_UNLOCK_RULES).map((rule, idx) => (
+                {(selectedGame?.engineKey === 'survival_sprint'
+                  ? SURVIVAL_SPRINT_UNLOCK_RULES
+                  : selectedGame?.engineKey === 'grand_meridian'
+                    ? GRAND_MERIDIAN_UNLOCK_RULES
+                    : CART_UNLOCK_RULES
+                ).map((rule, idx) => (
                   <li
                     key={idx}
                     className="flex items-start gap-3 p-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]"
@@ -881,104 +879,189 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         </div>
       )}
 
-      {/* Result Screen Modal */}
-      {resultRun && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="zenze-unlock-result-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-[2px]"
-        >
-          <div className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border-2 border-[#C6A769] bg-[#FAF9F7] dark:bg-[#111114] text-[#141413] dark:text-[#F5F3EE] shadow-2xl">
-            <div className="px-6 py-5 bg-[#0B0B0D] text-white border-b border-[#C6A769]/40 flex items-center gap-3">
-              {resultRun.status === 'completed' ? (
-                <Award className="w-7 h-7 text-[#D8BA73] shrink-0" />
-              ) : (
-                <Clock className="w-7 h-7 text-[#F87171] shrink-0" />
-              )}
-              <div>
-                <h2
-                  id="zenze-unlock-result-title"
-                  className="font-display text-xl font-semibold tracking-[0.1em] uppercase"
-                >
-                  {resultRun.status === 'completed'
-                    ? 'ZENZE UNLOCK COMPLETED'
-                    : 'TIME LIMIT EXPIRED'}
-                </h2>
-                <p className="text-xs font-mono-tabular text-[#D8BA73]">
-                  {resultRun.status === 'completed'
-                    ? `Completed in ${formatCountdownMMSS(resultRun.completionDurationSec ?? 0)} · ${resultRun.discountTier}`
-                    : 'The 7:00 timer ended. Previously earned valid product offers remain saved.'}
-                </p>
-              </div>
-            </div>
+      {/* Animated Discount Reward Note Modal */}
+      {resultRun && (() => {
+        const isTimedOutWithReward =
+          resultRun.status === 'expired' &&
+          resultRun.rewards.some((r) => r.rewardSource === 'after_7m');
+        const guaranteedAmount = status?.minGuaranteedRewardAfter7m ?? 50;
+        const totalSavings = resultRun.rewards.reduce((s, r) => s + r.discountAmount, 0);
+        const actualDurationSec =
+          resultRun.completionDurationSec ??
+          (resultRun.status === 'expired' ? resultRun.durationLimitSec : 0);
 
-            <div className="p-5 sm:p-6 space-y-4">
-              {resultRun.rewards.length > 0 ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
-                      Product-Specific Rewards Unlocked
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="zenze-unlock-result-title"
+            data-testid="zenze-reward-note-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-[2px]"
+          >
+            <style>{`
+              @keyframes zenzeNoteEnter {
+                0% { opacity: 0; transform: translateY(18px) scale(0.96); }
+                100% { opacity: 1; transform: translateY(0) scale(1); }
+              }
+              .zenze-note-enter {
+                animation: zenzeNoteEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+              }
+              @media (prefers-reduced-motion: reduce) {
+                .zenze-note-enter { animation: none; opacity: 1; transform: none; }
+              }
+            `}</style>
+            <div className="zenze-note-enter w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border-2 border-[#C6A769] bg-[#FAF9F7] dark:bg-[#111114] text-[#141413] dark:text-[#F5F3EE] shadow-2xl">
+              <div className="px-6 py-5 bg-[#0B0B0D] text-white border-b border-[#C6A769]/40 flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-full bg-[#C6A769]/20 border border-[#C6A769] flex items-center justify-center shrink-0 mt-0.5">
+                  {resultRun.status === 'completed' || isTimedOutWithReward ? (
+                    <Award className="w-6 h-6 text-[#D8BA73]" />
+                  ) : (
+                    <Clock className="w-6 h-6 text-[#F87171]" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <h2
+                    id="zenze-unlock-result-title"
+                    className="font-display text-lg sm:text-xl font-semibold tracking-[0.06em] uppercase text-[#FAF7F0]"
+                  >
+                    {isTimedOutWithReward
+                      ? 'YOUR GAME TIME IS COMPLETE!'
+                      : resultRun.status === 'completed'
+                        ? 'MISSION COMPLETE — REWARD UNLOCKED'
+                        : 'TIME LIMIT COMPLETE'}
+                  </h2>
+                  {isTimedOutWithReward ? (
+                    <div className="space-y-0.5 text-xs sm:text-sm">
+                      <p className="font-semibold text-[#E8C97A]">
+                        Congratulations! You have unlocked a guaranteed ₹{guaranteedAmount} OFF offer.
+                      </p>
+                      <p className="text-neutral-300 text-xs">
+                        Your effort deserves a reward. Apply your offer at checkout.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-xs font-mono-tabular text-[#D8BA73]">
+                      {resultRun.status === 'completed'
+                        ? `Time taken: ${formatCountdownMMSS(actualDurationSec)} · ${resultRun.discountTier}`
+                        : `Time taken: ${formatCountdownMMSS(actualDurationSec)}`}
                     </p>
-                    <span className="text-xs font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
-                      Total Saved: {formatINR(resultRun.rewards.reduce((s, r) => s + r.discountAmount, 0))}
+                  )}
+                </div>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-4">
+                {/* Run Summary Strip */}
+                <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      Result
+                    </span>
+                    <span className="text-xs font-bold text-[#141413] dark:text-[#F5F3EE]">
+                      {resultRun.status === 'completed'
+                        ? 'Cleared'
+                        : isTimedOutWithReward
+                          ? '7:00 Complete'
+                          : 'Ended'}
                     </span>
                   </div>
-                  {resultRun.rewards.map((reward) => (
-                    <div
-                      key={reward.id}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-emerald-600/40"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold truncate">{reward.productName}</p>
-                          <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                            Saved {formatINR(reward.discountAmount)}
-                            {reward.quantityAllocated > 1 ? ` (${reward.quantityAllocated} units)` : ''}
-                            {' · '}
+                  <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      Time Taken
+                    </span>
+                    <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                      {formatCountdownMMSS(actualDurationSec)}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                    <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                      Total Off
+                    </span>
+                    <span className="text-xs font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
+                      {formatINR(totalSavings)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Per-Dress Breakdown */}
+                {resultRun.rewards.length > 0 ? (
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
+                      Eligible Dress Rewards
+                    </p>
+                    {resultRun.rewards.map((reward) => (
+                      <div
+                        key={reward.id}
+                        className="p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-emerald-600/35 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <p className="text-sm font-semibold truncate">{reward.productName}</p>
+                          </div>
+                          <span className="text-[10px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
                             {formatValidityRemaining(reward.expiresAt)}
-                          </p>
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0EDE6] dark:border-[#24242B] text-xs font-mono-tabular">
+                          <div>
+                            <span className="block text-[10px] uppercase text-[#6B6862] dark:text-[#A39F97]">
+                              Original Price
+                            </span>
+                            <span className="font-semibold text-[#57544F] dark:text-[#B5B0A8]">
+                              {formatINR(reward.normalPrice)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] uppercase text-[#6B6862] dark:text-[#A39F97]">
+                              Discount
+                            </span>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                              -{formatINR(reward.discountPerUnit)}
+                              {reward.quantityAllocated > 1 ? ` ×${reward.quantityAllocated}` : ''}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="block text-[10px] uppercase text-[#6B6862] dark:text-[#A39F97]">
+                              Final Price
+                            </span>
+                            <span className="font-bold text-[#141413] dark:text-[#F5F3EE]">
+                              {formatINR(reward.unlockedPrice)}
+                            </span>
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right shrink-0 font-mono-tabular">
-                        <span className="block text-[11px] line-through text-[#8E8980]">
-                          {formatINR(reward.normalPrice)}
-                        </span>
-                        <span className="block text-sm font-bold text-emerald-700 dark:text-emerald-400">
-                          {formatINR(reward.unlockedPrice)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-[#57544F] dark:text-[#B5B0A8]">
-                  {resultRun.status === 'completed'
-                    ? 'All 5 levels cleared! Any eligible unrewarded products with discounts configured will receive offers automatically. Previously earned valid offers remain saved.'
-                    : 'No new rewards were added from this attempt. Previously earned valid offers in your cart remain saved.'}
-                </p>
-              )}
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-[#57544F] dark:text-[#B5B0A8]">
+                    {resultRun.status === 'completed'
+                      ? 'Your run is complete. Any eligible unrewarded products with configured discounts receive offers automatically.'
+                      : 'No new rewards were added from this attempt. Previously earned valid offers in your cart remain saved.'}
+                  </p>
+                )}
 
-              <p className="text-center text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
-                ZENZE UNLOCK · Daily Attempts: {remainingToday}/{dailyLimit}
-              </p>
-
-              <button
-                type="button"
-                onClick={() => {
-                  playTapSound();
-                  setResultRun(null);
-                  onRewardsUpdated?.();
-                }}
-                className="w-full min-h-[48px] px-6 py-3 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white text-xs font-bold uppercase tracking-[0.16em] cursor-pointer"
-              >
-                APPLY DISCOUNT &amp; CONTINUE SHOPPING
-              </button>
+                <button
+                  type="button"
+                  data-testid="apply-offer-btn"
+                  onClick={() => {
+                    playTapSound();
+                    setResultRun(null);
+                    onRewardsUpdated?.();
+                    window.dispatchEvent(
+                      new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                        detail: { source: 'cart-unlock-section', viewportOpen: false },
+                      })
+                    );
+                  }}
+                  className="w-full min-h-[48px] px-6 py-3 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white border border-[#C6A769]/60 text-xs sm:text-sm font-bold uppercase tracking-[0.16em] transition-colors cursor-pointer"
+                >
+                  APPLY OFFER
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Embedded Full 3D Action Game: Grand Meridian: Solo Survivor */}
       {gmViewportOpen && activeRun && activeRun.selectedGameEngineKey === 'grand_meridian' && (
@@ -1020,8 +1103,218 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         />
       )}
 
+      {/* Embedded Full 3D Hardcore Game: SURVIVAL SPRINT */}
+      {ssSession && activeRun && activeRun.selectedGameEngineKey === 'survival_sprint' && (
+        <SurvivalSprintGame
+          session={ssSession}
+          embeddedMode="cart"
+          serverNowOffsetMs={serverNowOffsetMs}
+          onCompleteSession={async (sess, meta) => {
+            try {
+              const comp = await apiRequest<{
+                ok?: boolean;
+                rewardPointsEarned?: number;
+                alreadyCompleted?: boolean;
+              }>('/api/survival-sprint/complete', {
+                method: 'POST',
+                token: customerToken || undefined,
+                headers: { 'X-Zenze-Task-Session': sessionKey },
+                body: {
+                  sessionId: sess.sessionId,
+                  collectiblesFound: meta.collectiblesFound,
+                  puzzleSolved: meta.puzzleSolved,
+                  doorCodeEntered: sess.doorCode,
+                  stageReached: meta.stageReached,
+                  proofToken: sess.completionNonce,
+                },
+              });
+              await finalizeRun(activeRun);
+              return {
+                ok: true,
+                rewardPointsEarned: comp.rewardPointsEarned ?? sess.level.rewardPoints,
+                message: 'Rewards unlocked and saved to your cart.',
+              };
+            } catch (err) {
+              return {
+                ok: false,
+                message: err instanceof Error ? err.message : 'Unable to validate completion.',
+              };
+            }
+          }}
+          onFailSession={async (sess, reason, meta) => {
+            if (reason === 'timeout') {
+              try {
+                const failRes = await apiRequest<{
+                  timedOutVerified?: boolean;
+                  cartUnlockRun?: CartUnlockRunSummary | null;
+                  cartUnlockStatus?: CartUnlockStatusResponse | null;
+                }>('/api/survival-sprint/fail', {
+                  method: 'POST',
+                  token: customerToken || undefined,
+                  headers: { 'X-Zenze-Task-Session': sessionKey },
+                  body: {
+                    sessionId: sess.sessionId,
+                    failReason: 'timeout',
+                    stageReached: meta.stageReached,
+                    collectiblesFound: meta.collectiblesFound,
+                  },
+                });
+                if (failRes.cartUnlockStatus) {
+                  setStatus(failRes.cartUnlockStatus);
+                }
+                if (failRes.timedOutVerified && failRes.cartUnlockRun) {
+                  closeActiveViewport();
+                  setActiveRun(null);
+                  setResultRun(failRes.cartUnlockRun);
+                  onRewardsUpdated?.();
+                  window.dispatchEvent(
+                    new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                      detail: { source: 'cart-unlock-section', viewportOpen: false },
+                    })
+                  );
+                  return;
+                }
+                await finalizeRun(activeRun);
+                return;
+              } catch {
+                await finalizeRun(activeRun);
+                return;
+              }
+            }
+            try {
+              await apiRequest('/api/survival-sprint/fail', {
+                method: 'POST',
+                token: customerToken || undefined,
+                headers: { 'X-Zenze-Task-Session': sessionKey },
+                body: {
+                  sessionId: sess.sessionId,
+                  failReason: reason,
+                  stageReached: meta.stageReached,
+                  collectiblesFound: meta.collectiblesFound,
+                },
+              });
+            } catch {
+              // ignore
+            }
+            if (reason === 'abandoned') {
+              try {
+                await apiRequest('/api/cart-unlock/abandon', {
+                  method: 'POST',
+                  token: customerToken || undefined,
+                  headers: { 'X-Zenze-Task-Session': sessionKey },
+                  body: { runToken: activeRun.runToken, sessionKey },
+                });
+              } catch {
+                // ignore
+              }
+            }
+          }}
+          onReviveSession={async (sess) => {
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+              'X-Zenze-Task-Session': sessionKey,
+            };
+            if (customerToken) {
+              headers.Authorization = `Bearer ${customerToken}`;
+            }
+            try {
+              const resp = await fetch('/api/survival-sprint/revive', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ sessionId: sess.sessionId }),
+              });
+              const data = (await resp.json().catch(() => ({}))) as {
+                ok?: boolean;
+                error?: string;
+                expired?: boolean;
+                reviveLimitReached?: boolean;
+                reviveCount?: number;
+                maxRevives?: number;
+                revivesRemaining?: number;
+              };
+              if (!resp.ok) {
+                return {
+                  ok: false,
+                  expired: Boolean(data.expired),
+                  reviveLimitReached: Boolean(data.reviveLimitReached),
+                  error: data.error || 'Unable to revive right now.',
+                  reviveCount: data.reviveCount,
+                  maxRevives: data.maxRevives,
+                  revivesRemaining: data.revivesRemaining,
+                };
+              }
+              const nextRevives = data.reviveCount ?? (sess.reviveCount ?? 0) + 1;
+              const nextMax = data.maxRevives ?? sess.maxRevives ?? 5;
+              const nextRem = data.revivesRemaining ?? Math.max(0, nextMax - nextRevives);
+              setSsSession((prev) =>
+                prev && prev.sessionId === sess.sessionId
+                  ? {
+                      ...prev,
+                      reviveCount: nextRevives,
+                      maxRevives: nextMax,
+                      revivesRemaining: nextRem,
+                    }
+                  : prev
+              );
+              setActiveRun((prev) =>
+                prev && prev.runToken === activeRun.runToken
+                  ? {
+                      ...prev,
+                      reviveCount: nextRevives,
+                      maxRevives: nextMax,
+                      revivesRemaining: nextRem,
+                    }
+                  : prev
+              );
+              return {
+                ok: true,
+                reviveCount: nextRevives,
+                maxRevives: nextMax,
+                revivesRemaining: nextRem,
+              };
+            } catch {
+              return {
+                ok: false,
+                error: 'Network error while attempting revive.',
+              };
+            }
+          }}
+          onRetry={async () => {
+            closeActiveViewport();
+            setActiveRun(null);
+            await handleStartOrResumeGame();
+          }}
+          onExit={(ctx) => {
+            const runToAbandon =
+              ctx?.phase === 'failed' && ctx.failReason !== 'timeout' ? activeRun : null;
+            closeActiveViewport();
+            setActiveRun(null);
+            const finishExit = () => {
+              window.dispatchEvent(
+                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                  detail: { source: 'cart-unlock-section', viewportOpen: false },
+                })
+              );
+              void fetchStatus();
+            };
+            if (runToAbandon) {
+              void apiRequest('/api/cart-unlock/abandon', {
+                method: 'POST',
+                token: customerToken || undefined,
+                headers: { 'X-Zenze-Task-Session': sessionKey },
+                body: { runToken: runToAbandon.runToken, sessionKey },
+              })
+                .catch(() => {})
+                .finally(finishExit);
+              return;
+            }
+            finishExit();
+          }}
+        />
+      )}
+
       {/* Existing First-Person 3D Mystery Viewport (Unchanged Gameplay, Continuous 7:00 Timer) */}
-      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && (() => {
+      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && activeRun.selectedGameEngineKey !== 'survival_sprint' && (() => {
         const isCurrentCompleted = activeSlot.status === 'Completed';
         const nextSequentialSlot =
           isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length

@@ -1,23 +1,44 @@
 import type { CartAssignedGameOption, GameEngineKey } from './gameLibrary';
 
 export const CART_UNLOCK_DAILY_LIMIT = 7;
+export const CART_UNLOCK_MAX_REVIVES_PER_SESSION = 5;
 export const CART_UNLOCK_DURATION_SECONDS = 420; // 7 minutes continuous timer
 export const CART_UNLOCK_LEVEL_COUNT = 5;
 export const CART_UNLOCK_OFFER_TTL_HOURS = 24;
+export const CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD = 50;
 export const CART_UNLOCK_MYSTERY_KEY_PREFIX = 'zk_cu_';
 
 export const CART_UNLOCK_EXHAUSTED_MESSAGE =
-  'You have used all 7 ZENZE UNLOCK attempts for today. Come back tomorrow!';
+  'Daily Attempts: 0/7 · Used: 7. Come back tomorrow!';
+
+export function formatDailyBonusMessage(amount: number = CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD): string {
+  return `YOU PLAYED THE GAME! Your guaranteed ₹${Math.round(amount)} offer is unlocked.`;
+}
+
+export function formatRevivesRemaining(
+  reviveCount: number,
+  maxRevives: number = CART_UNLOCK_MAX_REVIVES_PER_SESSION
+): string {
+  const used = Math.max(0, Math.min(maxRevives, Math.floor(Number.isFinite(reviveCount) ? reviveCount : 0)));
+  const rem = Math.max(0, maxRevives - used);
+  if (rem <= 0) return 'No revives remaining.';
+  return `${rem} remaining.`;
+}
+
+export function formatSavedTimesText(reviveCount: number): string {
+  const count = Math.max(1, Math.floor(Number.isFinite(reviveCount) ? reviveCount : 1));
+  return count === 1 ? 'You Saved 1 Time!' : `You Saved ${count} Times!`;
+}
 
 export const CART_UNLOCK_RULES: readonly string[] = [
   'Complete all 5 levels.',
   'Total time limit: 7 minutes (420 seconds).',
   'One continuous timer for all levels — it starts only after clicking START GAME and never resets between levels.',
   'Faster completion earns a higher product-specific discount based on each dress’s Admin-configured time ranges.',
-  'If the timer expires or the game is not completed, the product’s after-7-minute reward (default ₹0) applies.',
+  'If the full 7-minute timer completes, a guaranteed minimum ₹50 OFF offer (or the Admin-configured higher amount) unlocks for eligible items.',
   'Only eligible unrewarded product units in the cart snapshot can receive rewards.',
   'One attempt is counted when you press START GAME and the backend creates the game session.',
-  'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Opening instructions or pressing CANCEL does not consume an attempt.',
+  'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 daily attempts automatically unlocks a guaranteed ₹50 offer.',
   'Pausing, resuming, refreshing, or temporarily disconnecting preserves progress and never resets the timer or creates another attempt.',
   'Previously earned valid product offers remain saved (24h default validity). New eligible products can be unlocked in another available attempt.',
   'Customers cannot restart a session for a better reward. Expired or already-rewarded product units cannot receive duplicate offers.',
@@ -26,13 +47,22 @@ export const CART_UNLOCK_RULES: readonly string[] = [
 export const GRAND_MERIDIAN_UNLOCK_RULES: readonly string[] = [
   'Eliminate all 10 enemies inside Grand Meridian Hotel within the strict 7-minute (420-second) timer.',
   'Hero starts with 500 HP and 10 bullets. Each enemy hit deals 20 HP damage; each enemy takes 3 hits to defeat and drops +10 bullets.',
-  'If you die and revive during the session, your enemy elimination counter resets to 0/10 — you must eliminate 10 enemies again.',
-  'The 7-minute timer NEVER resets after death or revival. If the timer hits 0:00, the session ends.',
+  'Each session allows up to 5 revives (REVIVES: 0/5). Reviving resets your enemy elimination counter to 0/10 and never resets the 7:00 timer.',
   'Reviving inside an existing session does NOT consume another daily attempt.',
-  'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST).',
+  'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 attempts automatically unlocks a guaranteed ₹50 offer.',
   'Opening instructions or pressing CANCEL does NOT consume an attempt. One attempt is counted only when START GAME creates a new session.',
-  'Pausing, resuming, refreshing, or reopening preserves the active session and never creates duplicate attempts.',
+  'Pausing, resuming, refreshing, or reopening preserves the active session and revive count.',
   'Faster completion unlocks higher Admin-configured product-specific discounts for eligible cart items.',
+] as const;
+
+export const SURVIVAL_SPRINT_UNLOCK_RULES: readonly string[] = [
+  'Complete all 5 stages within one exact 7-minute (420-second) countdown: Extreme Run → Precision Parkour → Object Hunt → Trap Zone → Final Escape.',
+  'Each session includes up to 5 revives (REVIVES: 0/5) while time remains. Reviving never consumes another daily attempt and never resets the 7:00 timer.',
+  'NO PAUSE and NO timer restarts. The countdown runs continuously from server start until victory, 0:00, or all 5 revives are used.',
+  'Collect all 5 hidden mission items in Stage 3, survive Stage 4 traps and activate the timed console, then crack the 4-digit exit code in Stage 5.',
+  'Faster completion unlocks higher Admin-configured product-specific discounts for eligible items in your Cart.',
+  'If you play until the full 7:00 timer completes or consume all 7 daily attempts, a guaranteed ₹50 OFF offer unlocks automatically for eligible items.',
+  'Rewards do not stack, cannot be transferred across products, and are strictly verified on the backend to block duplicate claims.',
 ] as const;
 
 export const CART_UNLOCK_UPDATED_EVENT = 'zenze:cart-unlock-updated';
@@ -66,6 +96,8 @@ export interface CartUnlockSavedGameState {
   currentSlotIndex?: number;
   currentLevel?: number;
   grandMeridianState?: Record<string, unknown> | null;
+  survivalSprintSessionId?: string | null;
+  survivalSprintLevel?: number | null;
 }
 
 export interface ProductUnlockDiscountConfig {
@@ -81,6 +113,8 @@ export interface CartUnlockSettings {
   offerValidityHours: number;
   applyDiscountToDelivery: boolean;
   dailyLimit: number;
+  minGuaranteedRewardAfter7m: number;
+  maxRewardCap: number | null;
 }
 
 export interface CartUnlockSnapshotItem {
@@ -108,7 +142,7 @@ export interface CartUnlockRewardItem {
   quantityAvailable: number;
   rewardMultiplier: number;
   discountTier: string;
-  rewardSource: 'completion' | 'after_7m';
+  rewardSource: 'completion' | 'after_7m' | 'daily_limit_bonus';
   variantId?: number | null;
   sizeCode?: string;
   colorName?: string;
@@ -143,6 +177,8 @@ export interface CartUnlockRunSummary {
   pausedAt: string | null;
   deathCount?: number;
   reviveCount?: number;
+  maxRevives?: number;
+  revivesRemaining?: number;
   lastRevivedAt?: string | null;
   enemiesDefeated?: number;
   savedState: CartUnlockSavedGameState | null;
@@ -161,6 +197,8 @@ export interface CartUnlockStatusResponse {
   serverNow: string;
   offerValidityHours: number;
   applyDiscountToDelivery: boolean;
+  minGuaranteedRewardAfter7m: number;
+  maxRewardCap: number | null;
   eligibleProductIds: number[];
   unrewardedEligibleProductIds: number[];
   alreadyRewardedProductIds: number[];
@@ -173,6 +211,9 @@ export interface CartUnlockStatusResponse {
   canStartNewRun: boolean;
   startDisabledReason: string | null;
   exhaustedMessage: string | null;
+  dailyBonusUnlocked?: boolean;
+  dailyBonusAmount?: number;
+  dailyBonusMessage?: string | null;
 }
 
 export interface AdminCartUnlockOverview {

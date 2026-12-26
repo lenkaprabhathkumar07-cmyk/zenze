@@ -8,6 +8,7 @@ import {
   type MysteryMechanicFamily,
 } from '../shared/mysteryGames.ts';
 import { getVerifiedCompletedMissionStepIds } from '../shared/missionTracker.ts';
+import { verifyUniqueStageCompletionPayload } from '../shared/uniqueGames/proof.ts';
 import {
   applyMysteryHint,
   applyMysteryInteractiveAction,
@@ -1590,6 +1591,135 @@ export function resetMysterySlot(params: {
   return { ok: true };
 }
 
+export function completeUniqueMysteryStage(params: {
+  sessionKey: string;
+  targetType: 'product' | 'tailor_design';
+  targetId: number;
+  slotIndex: number;
+  payload: Record<string, unknown>;
+  userId?: number | null;
+}): {
+  passed: boolean;
+  feedback: string;
+  error?: string;
+  statusCode?: number;
+} {
+  const startRes = startMysterySlot({
+    sessionKey: params.sessionKey,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    slotIndex: params.slotIndex,
+    userId: params.userId,
+  });
+  if (!startRes.ok) {
+    return {
+      passed: false,
+      feedback: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      error: startRes.error || SEQUENTIAL_LOCK_MESSAGE,
+      statusCode: startRes.statusCode || 403,
+    };
+  }
+  const canonicalKey = startRes.sessionKey;
+
+  const row = db
+    .prepare(
+      `SELECT * FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND slot_index = ?`
+    )
+    .get(canonicalKey, params.targetType, params.targetId, params.slotIndex) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    return { passed: false, feedback: 'Level slot not found.', error: 'Level slot not found.', statusCode: 404 };
+  }
+
+  if (String(row.status) === 'Completed') {
+    return { passed: true, feedback: String(row.completed_summary || 'Level already completed.') };
+  }
+
+  const gameId = Number(row.game_id);
+  const levelNumber = Number(row.level_number);
+  const verified = verifyUniqueStageCompletionPayload({
+    gameId,
+    slotIndex: params.slotIndex,
+    levelNumber,
+    payload: params.payload,
+  });
+
+  if (!verified.ok) {
+    const nextAttempts = Number(row.attempts_used || 0) + 1;
+    db.prepare(
+      `UPDATE customer_mystery_level_states
+       SET attempts_used = ?,
+           feedback_note = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextAttempts, verified.error || 'Verification failed.', Number(row.id));
+    return {
+      passed: false,
+      feedback: verified.error || 'Please finish the level challenge to unlock it.',
+      error: verified.error || 'Please finish the level challenge to unlock it.',
+      statusCode: 400,
+    };
+  }
+
+  const prevRt = (() => {
+    try {
+      return JSON.parse(String(row.runtime_state_json || '{}')) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  })();
+  const nextRt = {
+    ...prevRt,
+    mechanismSolved: true,
+    uniqueStageEngine: String(params.payload.engine || ''),
+    uniqueStageCompletedAt: new Date().toISOString(),
+  };
+  const dur = Math.max(1, elapsedSec(row.started_at));
+
+  db.prepare(
+    `UPDATE customer_mystery_level_states
+     SET runtime_state_json = ?,
+         status = 'Completed',
+         completed_summary = ?,
+         feedback_note = ?,
+         completed_at = COALESCE(completed_at, datetime('now')),
+         completion_duration_sec = COALESCE(completion_duration_sec, ?),
+         updated_at = datetime('now')
+     WHERE id = ? AND status != 'Completed'`
+  ).run(JSON.stringify(nextRt), verified.summary, verified.summary, dur, Number(row.id));
+
+  upsertAutoMysteryJournalEntry({
+    sessionKey: canonicalKey,
+    userId: params.userId ?? null,
+    gameId,
+    levelNumber,
+    entryType: 'auto_clue',
+    title: `Stage ${params.slotIndex}/5 Cleared`,
+    content: verified.summary,
+  });
+
+  // Automatically unlock special price once all 5 slots are Completed
+  const completedCountRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM customer_mystery_level_states
+       WHERE session_key = ? AND target_type = ? AND target_id = ? AND status = 'Completed'`
+    )
+    .get(canonicalKey, params.targetType, params.targetId) as { cnt: number };
+
+  if (Number(completedCountRow.cnt) >= 5) {
+    db.prepare(
+      `UPDATE customer_mystery_assignments
+       SET unlocked_special_price = 1,
+           unlocked_at = COALESCE(unlocked_at, datetime('now')),
+           updated_at = datetime('now')
+       WHERE session_key = ? AND target_type = ? AND target_id = ?`
+    ).run(canonicalKey, params.targetType, params.targetId);
+  }
+
+  return { passed: true, feedback: verified.summary };
+}
+
 // ==================== ADMIN MYSTERY GAME MANAGEMENT ====================
 
 export function listAdminMysteryGames(): AdminMysteryGameRecord[] {
@@ -1915,3 +2045,127 @@ export function computeMysteryAnalytics() {
     games,
   };
 }
+
+// ==================== UNIQUE GAMES HINT, TUTORIAL & DIFFICULTY SETTINGS ====================
+
+import {
+  DEFAULT_UNIQUE_GAME_SETTINGS,
+  getSettingsOverrideKey,
+  sanitizeUniqueGameSettings,
+  UNIQUE_DIFFICULTY_OPTIONS,
+  type UniqueDifficultyLabel,
+  type UniqueGameGlobalSettings,
+  type UniqueGameSettingsBundle,
+  type UniqueLevelSettingsOverride,
+} from '../shared/uniqueGames/hints.ts';
+
+const UNIQUE_GAME_SETTINGS_KEY = 'zenze_unique_games_settings_v1';
+
+export function getUniqueGameSettingsBundle(): UniqueGameSettingsBundle {
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
+      .get(UNIQUE_GAME_SETTINGS_KEY) as { value_json?: string } | undefined;
+    if (!row?.value_json) {
+      return {
+        global: { ...DEFAULT_UNIQUE_GAME_SETTINGS.global },
+        overrides: {},
+      };
+    }
+    return sanitizeUniqueGameSettings(JSON.parse(row.value_json));
+  } catch {
+    return {
+      global: { ...DEFAULT_UNIQUE_GAME_SETTINGS.global },
+      overrides: {},
+    };
+  }
+}
+
+function saveUniqueGameSettingsBundle(bundle: UniqueGameSettingsBundle): UniqueGameSettingsBundle {
+  const clean = sanitizeUniqueGameSettings(bundle);
+  db.prepare(
+    `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
+     VALUES (?, ?, datetime('now'))`
+  ).run(UNIQUE_GAME_SETTINGS_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+export function updateUniqueGameGlobalSettings(
+  patch: Partial<UniqueGameGlobalSettings>
+): UniqueGameSettingsBundle {
+  const current = getUniqueGameSettingsBundle();
+  const nextHintsPerLevel =
+    patch.hintsPerLevel === 1 || patch.hintsPerLevel === 2 || patch.hintsPerLevel === 3
+      ? patch.hintsPerLevel
+      : current.global.hintsPerLevel;
+  const nextGlobal: UniqueGameGlobalSettings = {
+    hintsEnabled:
+      typeof patch.hintsEnabled === 'boolean' ? patch.hintsEnabled : current.global.hintsEnabled,
+    tutorialEnabled:
+      typeof patch.tutorialEnabled === 'boolean'
+        ? patch.tutorialEnabled
+        : current.global.tutorialEnabled,
+    hintsPerLevel: nextHintsPerLevel,
+    hintAffectsReward:
+      typeof patch.hintAffectsReward === 'boolean'
+        ? patch.hintAffectsReward
+        : current.global.hintAffectsReward,
+  };
+  return saveUniqueGameSettingsBundle({
+    global: nextGlobal,
+    overrides: current.overrides,
+  });
+}
+
+export function updateUniqueGameLevelSettings(params: {
+  gameId: number;
+  level: number;
+  hintsEnabled?: boolean;
+  difficultyLabel?: string;
+  hints?: string[];
+}): UniqueGameSettingsBundle {
+  const current = getUniqueGameSettingsBundle();
+  const key = getSettingsOverrideKey(params.gameId, params.level);
+  const existing = current.overrides[key] || {};
+  const nextEntry: UniqueLevelSettingsOverride = { ...existing };
+
+  if (typeof params.hintsEnabled === 'boolean') {
+    nextEntry.hintsEnabled = params.hintsEnabled;
+  }
+  if (
+    typeof params.difficultyLabel === 'string' &&
+    (UNIQUE_DIFFICULTY_OPTIONS as string[]).includes(params.difficultyLabel)
+  ) {
+    nextEntry.difficultyLabel = params.difficultyLabel as UniqueDifficultyLabel;
+  }
+  if (Array.isArray(params.hints)) {
+    nextEntry.hints = [
+      String(params.hints[0] ?? '').trim().slice(0, 500),
+      String(params.hints[1] ?? '').trim().slice(0, 500),
+      String(params.hints[2] ?? '').trim().slice(0, 600),
+    ];
+  }
+
+  return saveUniqueGameSettingsBundle({
+    global: current.global,
+    overrides: {
+      ...current.overrides,
+      [key]: nextEntry,
+    },
+  });
+}
+
+export function resetUniqueGameLevelSettings(
+  gameId: number,
+  level: number
+): UniqueGameSettingsBundle {
+  const current = getUniqueGameSettingsBundle();
+  const key = getSettingsOverrideKey(gameId, level);
+  const nextOverrides = { ...current.overrides };
+  delete nextOverrides[key];
+  return saveUniqueGameSettingsBundle({
+    global: current.global,
+    overrides: nextOverrides,
+  });
+}
+

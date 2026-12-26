@@ -33,6 +33,7 @@ import { BrandLogo } from '../../components/BrandLogo';
 import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
 import { apiRequest, type ApiRequestError } from '../../lib/api';
+import { authService } from '../../services/authService';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
 import {
@@ -191,7 +192,7 @@ export function AdminPanel() {
   const [setupState, setSetupState] = useState<{
     requiresSetup: boolean;
     hasEnvAdmin: boolean;
-    devBypassActive?: boolean;
+    authorizedAdminEmail?: string;
   } | null>(null);
   const [sessionChecking, setSessionChecking] = useState(!adminToken);
 
@@ -201,6 +202,18 @@ export function AdminPanel() {
   const [ownerName, setOwnerName] = useState('ZENZE Owner');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotMessage, setForgotMessage] = useState<string | null>(null);
+  const [resetToken, setResetToken] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('reset_token') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [resetNewPw, setResetNewPw] = useState('');
+  const [resetConfirmPw, setResetConfirmPw] = useState('');
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaEmail, setMfaEmail] = useState('');
@@ -256,12 +269,12 @@ export function AdminPanel() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean; devBypassActive?: boolean }>(
+      apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean; authorizedAdminEmail?: string }>(
         '/api/auth/admin/status'
       ).catch(() => ({
         requiresSetup: false,
         hasEnvAdmin: false,
-        devBypassActive: false,
+        authorizedAdminEmail: undefined,
       })),
       !adminToken
         ? apiRequest<{ authenticated: boolean; token: string | null; user: UserProfile | null }>(
@@ -271,6 +284,9 @@ export function AdminPanel() {
     ]).then(([statusRes, sessionRes]) => {
       if (!active) return;
       setSetupState(statusRes);
+      if (statusRes.requiresSetup && statusRes.authorizedAdminEmail) {
+        setEmail(statusRes.authorizedAdminEmail);
+      }
       if (sessionRes && sessionRes.authenticated && sessionRes.token && sessionRes.user) {
         setAdminAuth(sessionRes.user, sessionRes.token);
       }
@@ -448,11 +464,66 @@ export function AdminPanel() {
     }
   };
 
-  if ((sessionChecking || setupState?.devBypassActive) && (!adminUser || !adminToken)) {
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setForgotMessage(null);
+    setAuthLoading(true);
+    try {
+      const res = await authService.forgotAdminPassword(email.trim());
+      setForgotMessage(res.message);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to process password reset request.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setResetSuccess(null);
+    const strongPw =
+      resetNewPw.length >= 12 &&
+      /[a-z]/.test(resetNewPw) &&
+      /[A-Z]/.test(resetNewPw) &&
+      /[0-9]/.test(resetNewPw) &&
+      /[^A-Za-z0-9]/.test(resetNewPw);
+    if (!strongPw) {
+      setAuthError('Use at least 12 characters with uppercase, lowercase, number, and symbol.');
+      return;
+    }
+    if (resetNewPw !== resetConfirmPw) {
+      setAuthError('New password and confirmation do not match.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await authService.resetAdminPassword({ token: resetToken, newPassword: resetNewPw });
+      setResetSuccess(res.message);
+      setResetToken('');
+      setResetNewPw('');
+      setResetConfirmPw('');
+      setForgotMode(false);
+      setSetupState((prev) => (prev ? { ...prev, requiresSetup: false } : prev));
+      try {
+        const cleanUrl = window.location.pathname;
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {
+        // ignore history error
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Reset link is invalid or expired.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  if (sessionChecking && (!adminUser || !adminToken)) {
     return (
       <div className="min-h-dvh py-6 flex items-center justify-center bg-[#FAF9F7] dark:bg-[#0E0E10] px-4">
         <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-          {setupState?.devBypassActive ? 'Opening ZENZE Admin Dashboard...' : 'Verifying administrator session...'}
+          Verifying administrator session...
         </div>
       </div>
     );
@@ -470,12 +541,22 @@ export function AdminPanel() {
                 <span>ZENZE Private Administration</span>
               </div>
               <h1 className="font-display text-3xl font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                {setupState?.requiresSetup ? 'Claim Owner Admin Access' : 'Admin Login'}
+                {resetToken
+                  ? 'Set New Admin Password'
+                  : forgotMode
+                    ? 'Reset Admin Password'
+                    : setupState?.requiresSetup
+                      ? 'Claim Owner Admin Access'
+                      : 'Admin Login'}
               </h1>
               <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                {setupState?.requiresSetup
-                  ? 'Set your private administrator email and password to lock and initialize the ZENZE Owner Console.'
-                  : 'Authorized ZENZE administrators only.'}
+                {resetToken
+                  ? 'Choose a new strong password for your administrator account.'
+                  : forgotMode
+                    ? 'Enter your authorized administrator email to receive a single-use reset link.'
+                    : setupState?.requiresSetup
+                      ? 'Set a strong password for the authorized ZENZE owner email to initialize the Admin Console.'
+                      : 'Authorized ZENZE administrators only.'}
               </p>
             </div>
           </div>
@@ -489,7 +570,127 @@ export function AdminPanel() {
             </div>
           )}
 
-          {mfaChallengeToken ? (
+          {resetSuccess && (
+            <div
+              role="status"
+              className="p-3 rounded-lg bg-[#DCFCE7] dark:bg-[#143522] text-[#166534] dark:text-[#86EFAC] text-xs"
+            >
+              {resetSuccess}
+            </div>
+          )}
+
+          {resetToken ? (
+            <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
+              <div>
+                <label htmlFor="admin-reset-new-pw" className="block text-xs font-medium mb-1">
+                  New Admin Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-reset-new-pw"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    value={resetNewPw}
+                    onChange={(e) => setResetNewPw(e.target.value)}
+                    placeholder="Min 12 chars (upper, lower, number, symbol)"
+                    className="w-full pl-3.5 pr-11 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6B6862] hover:text-[#141413] dark:text-[#A39F97] dark:hover:text-[#F5F3EE] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="admin-reset-confirm-pw" className="block text-xs font-medium mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  id="admin-reset-confirm-pw"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={12}
+                  autoComplete="new-password"
+                  value={resetConfirmPw}
+                  onChange={(e) => setResetConfirmPw(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {authLoading ? 'Updating Password...' : 'Save New Password'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetToken('');
+                  setAuthError(null);
+                  try {
+                    window.history.replaceState({}, '', window.location.pathname);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="w-full py-2 text-xs text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+              >
+                Back to Admin Login
+              </button>
+            </form>
+          ) : forgotMode ? (
+            <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
+              {forgotMessage && (
+                <div
+                  role="status"
+                  className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs text-[#57544F] dark:text-[#B5B0A8]"
+                >
+                  {forgotMessage}
+                </div>
+              )}
+              <div>
+                <label htmlFor="admin-forgot-email" className="block text-xs font-medium mb-1">
+                  Admin Email Address
+                </label>
+                <input
+                  id="admin-forgot-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Enter authorized admin email"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-3 px-4 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] dark:hover:bg-[#C43E52] dark:hover:text-white rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {authLoading ? 'Sending Reset Link...' : 'Send Reset Link'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotMode(false);
+                  setForgotMessage(null);
+                  setAuthError(null);
+                }}
+                className="w-full py-2 text-xs text-[#6B6862] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
+              >
+                Back to Admin Login
+              </button>
+            </form>
+          ) : mfaChallengeToken ? (
             <form onSubmit={handleAdminMfaSubmit} className="space-y-4">
               <div className="p-3 rounded-lg bg-[#FAF9F7] dark:bg-[#0E0E10] border border-[#E8E4DC] dark:border-[#27272C] text-xs text-[#57544F] dark:text-[#B5B0A8]">
                 Enter the 6-digit code from your authenticator app or a single-use recovery code for{' '}
@@ -555,11 +756,12 @@ export function AdminPanel() {
                   id="admin-login-email"
                   type="email"
                   required
+                  readOnly={Boolean(setupState?.requiresSetup && setupState?.authorizedAdminEmail)}
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="Enter admin email address"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] read-only:opacity-80"
                 />
               </div>
               <div>
@@ -603,6 +805,20 @@ export function AdminPanel() {
                     ? 'Initialize Admin Account'
                     : 'Login'}
               </button>
+              {!setupState?.requiresSetup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode(true);
+                    setForgotMessage(null);
+                    setResetSuccess(null);
+                    setAuthError(null);
+                  }}
+                  className="w-full py-1.5 text-xs text-[#6B6862] hover:text-[#8C1D2F] dark:text-[#A39F97] dark:hover:text-[#E06D7E] cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              )}
             </form>
           )}
         </div>

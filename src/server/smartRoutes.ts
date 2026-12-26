@@ -44,6 +44,7 @@ import {
   bindGuestMysterySessionToUser,
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
+  completeUniqueMysteryStage,
   computeMysteryAnalytics,
   deletePlayerMysteryJournalNote,
   getAdminMysteryGameLevels,
@@ -57,6 +58,10 @@ import {
   submitMysterySlotAnswer,
   updateAdminMysteryGame,
   updateAdminMysteryLevelOverride,
+  getUniqueGameSettingsBundle,
+  updateUniqueGameGlobalSettings,
+  updateUniqueGameLevelSettings,
+  resetUniqueGameLevelSettings,
 } from './mysteryService.ts';
 import {
   createGameLibraryEntry,
@@ -92,9 +97,23 @@ import {
   pauseCartUnlockRun,
   resumeCartUnlockRun,
   reviveCartUnlockRun,
+  finalizeTimedOutCartUnlockRun,
   saveCartUnlockSettings,
   startCartUnlockRun,
 } from './cartUnlockService.ts';
+import {
+  completeSurvivalSprintAttempt,
+  ensureSurvivalSprintSchema,
+  failSurvivalSprintAttempt,
+  getAdminSurvivalSprintOverview,
+  getSurvivalSprintLevel,
+  getSurvivalSprintPublicCatalog,
+  getSurvivalSprintSettings,
+  reviveSurvivalSprintAttempt,
+  saveSurvivalSprintSettings,
+  startSurvivalSprintAttempt,
+  updateSurvivalSprintLevel,
+} from './survivalSprintService.ts';
 import { getLevelDifficultyTier, MYSTERY_GAME_MAP, MYSTERY_GAMES_CATALOG } from '../shared/mysteryGames.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
 import type {
@@ -1224,6 +1243,60 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json(computeMysteryAnalytics());
   });
 
+  // ==================== UNIQUE GAMES HINT, TUTORIAL & DIFFICULTY SETTINGS ====================
+
+  app.get('/api/unique-games/settings', (_req: Request, res: Response) => {
+    res.json({ settings: getUniqueGameSettingsBundle() });
+  });
+
+  app.get('/api/admin/unique-games/settings', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: getUniqueGameSettingsBundle() });
+  });
+
+  app.put('/api/admin/unique-games/settings/global', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as {
+      hintsEnabled?: boolean;
+      tutorialEnabled?: boolean;
+      hintsPerLevel?: 1 | 2 | 3;
+      hintAffectsReward?: boolean;
+    };
+    const settings = updateUniqueGameGlobalSettings(body);
+    res.json({ settings });
+  });
+
+  app.put('/api/admin/unique-games/settings/:gameId/:level', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.gameId);
+    const level = Number(req.params.level);
+    if (!Number.isInteger(gameId) || gameId < 1 || gameId > 50 || !Number.isInteger(level) || level < 1 || level > 5) {
+      res.status(400).json({ error: 'Invalid gameId (1–50) or level (1–5).' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      hintsEnabled?: boolean;
+      difficultyLabel?: string;
+      hints?: string[];
+    };
+    const settings = updateUniqueGameLevelSettings({
+      gameId,
+      level,
+      hintsEnabled: body.hintsEnabled,
+      difficultyLabel: body.difficultyLabel,
+      hints: body.hints,
+    });
+    res.json({ settings });
+  });
+
+  app.delete('/api/admin/unique-games/settings/:gameId/:level', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const gameId = Number(req.params.gameId);
+    const level = Number(req.params.level);
+    if (!Number.isInteger(gameId) || gameId < 1 || gameId > 50 || !Number.isInteger(level) || level < 1 || level > 5) {
+      res.status(400).json({ error: 'Invalid gameId (1–50) or level (1–5).' });
+      return;
+    }
+    const settings = resetUniqueGameLevelSettings(gameId, level);
+    res.json({ settings });
+  });
+
   app.post('/api/admin/products/:id/tasks', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const productId = Number(req.params.id);
     const prod = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as
@@ -1262,11 +1335,9 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     }
 
     if (b.tasksEnabled !== undefined || b.taskCompletionPrice !== undefined) {
-      db.prepare(`UPDATE products SET tasks_enabled = ?, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        nextTasksEnabled,
-        nextPriceVal,
-        productId
-      );
+      db.prepare(
+        `UPDATE products SET tasks_enabled = ?, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(nextTasksEnabled, nextPriceVal, productId);
     }
 
     const updatedProd = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
@@ -1575,11 +1646,30 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
   });
 
   app.put('/api/admin/cart-unlock/settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const body = (req.body || {}) as { offerValidityHours?: number; applyDiscountToDelivery?: boolean };
+    const body = (req.body || {}) as {
+      offerValidityHours?: number;
+      applyDiscountToDelivery?: boolean;
+      minGuaranteedRewardAfter7m?: number;
+      maxRewardCap?: number | null;
+    };
     if (body.offerValidityHours !== undefined) {
       const h = Number(body.offerValidityHours);
       if (!Number.isFinite(h) || h < 1 || h > 720) {
         res.status(400).json({ error: 'Offer validity must be between 1 and 720 hours.' });
+        return;
+      }
+    }
+    if (body.minGuaranteedRewardAfter7m !== undefined) {
+      const m = Number(body.minGuaranteedRewardAfter7m);
+      if (!Number.isFinite(m) || m < 0 || m > 5000) {
+        res.status(400).json({ error: 'Minimum guaranteed reward must be between ₹0 and ₹5,000.' });
+        return;
+      }
+    }
+    if (body.maxRewardCap !== undefined && body.maxRewardCap !== null && String(body.maxRewardCap) !== '') {
+      const cap = Number(body.maxRewardCap);
+      if (!Number.isFinite(cap) || cap < 0 || cap > 50000) {
+        res.status(400).json({ error: 'Maximum reward cap must be between ₹0 and ₹50,000.' });
         return;
       }
     }
@@ -1588,7 +1678,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       entityType: 'cart_unlock_settings',
       entityId: 'zenze_cart_unlock_settings',
       action: 'update',
-      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
+      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Guaranteed 7:00: ₹${settings.minGuaranteedRewardAfter7m}, Cap: ${settings.maxRewardCap ?? 'none'}, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
       after: settings,
       actorEmail: req.user!.email,
     });
@@ -1717,12 +1807,19 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       res.status(result.statusCode || 400).json({
         error: result.error || 'Unable to revive game session.',
         expired: Boolean(result.expired),
+        reviveLimitReached: result.statusCode === 409 && String(result.error || '').includes('5/5'),
         run: result.run,
         status: result.status,
       });
       return;
     }
-    res.json({ run: result.run, status: result.status });
+    res.json({
+      run: result.run,
+      status: result.status,
+      reviveCount: result.run?.reviveCount ?? 0,
+      maxRevives: result.run?.maxRevives ?? 5,
+      revivesRemaining: result.run?.revivesRemaining ?? 0,
+    });
   });
 
   app.post('/api/cart-unlock/abandon', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1761,6 +1858,234 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       return;
     }
     res.json({ run: result.run, status: result.status });
+  });
+
+  // -------------------- SURVIVAL SPRINT (Hardcore 3D, 50 Levels) --------------------
+  ensureSurvivalSprintSchema();
+
+  app.get('/api/survival-sprint/catalog', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const catalog = getSurvivalSprintPublicCatalog({
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    res.json({ sessionKey, ...catalog });
+  });
+
+  app.post('/api/survival-sprint/start', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as {
+      cartId?: unknown;
+      runToken?: unknown;
+      levelNumber?: unknown;
+    };
+    const runToken = typeof body.runToken === 'string' && body.runToken.trim() ? body.runToken.trim() : null;
+    const result = startSurvivalSprintAttempt({
+      userId: req.user?.id ?? null,
+      sessionKey,
+      cartId: typeof body.cartId === 'string' ? body.cartId.trim() : null,
+      runToken,
+      levelNumber: Number(body.levelNumber || 1),
+      skipDailyLimitForCartRun: Boolean(runToken),
+    });
+    if (!result.ok || !result.session) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to start SURVIVAL SPRINT.' });
+      return;
+    }
+    res.json({ session: result.session });
+  });
+
+  app.post('/api/survival-sprint/fail', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as {
+      sessionId?: unknown;
+      failReason?: unknown;
+      stageReached?: unknown;
+      collectiblesFound?: unknown;
+    };
+    const result = failSurvivalSprintAttempt({
+      sessionId: String(body.sessionId || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+      failReason: String(body.failReason || 'abandoned'),
+      stageReached: Number(body.stageReached || 1),
+      collectiblesFound: Number(body.collectiblesFound || 0),
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to record failure.' });
+      return;
+    }
+    let cartUnlockRun = null;
+    let cartUnlockStatus = null;
+    if (result.timedOutVerified && result.runToken) {
+      const finalized = finalizeTimedOutCartUnlockRun({
+        runToken: result.runToken,
+        userId: req.user?.id ?? null,
+        sessionKey,
+      });
+      if (finalized.ok) {
+        cartUnlockRun = finalized.run ?? null;
+        cartUnlockStatus = finalized.status ?? null;
+      }
+    }
+    res.json({
+      attempt: result.attempt,
+      timedOutVerified: Boolean(result.timedOutVerified),
+      cartUnlockRun,
+      cartUnlockStatus,
+    });
+  });
+
+  app.post('/api/survival-sprint/revive', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as { sessionId?: unknown };
+    const result = reviveSurvivalSprintAttempt({
+      sessionId: String(body.sessionId || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to revive in this session.',
+        expired: Boolean(result.expired),
+        reviveLimitReached: Boolean(result.reviveLimitReached),
+        reviveCount: result.reviveCount,
+        maxRevives: result.maxRevives ?? 5,
+        revivesRemaining: result.revivesRemaining ?? 0,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      attempt: result.attempt,
+      reviveCount: result.reviveCount ?? 0,
+      maxRevives: result.maxRevives ?? 5,
+      revivesRemaining: result.revivesRemaining ?? 0,
+      expiresAt: result.expiresAt,
+    });
+  });
+
+  app.post('/api/survival-sprint/complete', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as {
+      sessionId?: unknown;
+      collectiblesFound?: unknown;
+      puzzleSolved?: unknown;
+      doorCodeEntered?: unknown;
+      stageReached?: unknown;
+      proofToken?: unknown;
+    };
+    const result = completeSurvivalSprintAttempt({
+      sessionId: String(body.sessionId || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+      collectiblesFound: Number(body.collectiblesFound || 0),
+      puzzleSolved: Boolean(body.puzzleSolved),
+      doorCodeEntered: String(body.doorCodeEntered || ''),
+      stageReached: Number(body.stageReached || 0),
+      proofToken: typeof body.proofToken === 'string' ? body.proofToken : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to complete SURVIVAL SPRINT.' });
+      return;
+    }
+    res.json({
+      attempt: result.attempt,
+      alreadyCompleted: Boolean(result.alreadyCompleted),
+      rewardPointsEarned: Number(result.rewardPointsEarned || 0),
+    });
+  });
+
+  app.get('/api/admin/survival-sprint/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getAdminSurvivalSprintOverview());
+  });
+
+  app.put('/api/admin/survival-sprint/settings', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const current = getSurvivalSprintSettings();
+    const updated = saveSurvivalSprintSettings({
+      isEnabled: body.isEnabled !== undefined ? Boolean(body.isEnabled) : current.isEnabled,
+      defaultTimeLimitSec:
+        body.defaultTimeLimitSec !== undefined ? Number(body.defaultTimeLimitSec) : current.defaultTimeLimitSec,
+      dailyAttemptLimit:
+        body.dailyAttemptLimit !== undefined ? Number(body.dailyAttemptLimit) : current.dailyAttemptLimit,
+      availabilityMode:
+        body.availabilityMode === 'cart_only'
+          ? 'cart_only'
+          : body.availabilityMode === 'always'
+            ? 'always'
+            : current.availabilityMode,
+      previewImageUrl:
+        body.previewImageUrl !== undefined ? String(body.previewImageUrl || '') : current.previewImageUrl,
+      showLeaderboardHint:
+        body.showLeaderboardHint !== undefined ? Boolean(body.showLeaderboardHint) : current.showLeaderboardHint,
+    });
+    logBusinessAudit({
+      entityType: 'survival_sprint_settings',
+      entityId: 'zenze_survival_sprint_settings_v1',
+      action: 'update',
+      summary: `Updated SURVIVAL SPRINT settings (Enabled: ${updated.isEnabled}, Time: ${updated.defaultTimeLimitSec}s, Daily: ${updated.dailyAttemptLimit})`,
+      after: updated,
+      actorEmail: req.user!.email,
+    });
+    res.json({ settings: updated });
+  });
+
+  app.put('/api/admin/survival-sprint/levels/:levelNumber', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const levelNumber = Number(req.params.levelNumber);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = updateSurvivalSprintLevel(levelNumber, {
+      title: body.title !== undefined ? String(body.title) : undefined,
+      difficulty: body.difficulty as any,
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
+      timeLimitSec: body.timeLimitSec !== undefined ? Number(body.timeLimitSec) : undefined,
+      rewardPoints: body.rewardPoints !== undefined ? Number(body.rewardPoints) : undefined,
+      obstacleSpeedMult: body.obstacleSpeedMult !== undefined ? Number(body.obstacleSpeedMult) : undefined,
+      themeKey: body.themeKey as any,
+      description: body.description !== undefined ? String(body.description) : undefined,
+    });
+    if (!result.ok || !result.level) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Unable to update level.' });
+      return;
+    }
+    logBusinessAudit({
+      entityType: 'survival_sprint_level',
+      entityId: String(levelNumber),
+      action: 'update',
+      summary: `Updated SURVIVAL SPRINT Level ${levelNumber} ("${result.level.title}", ${result.level.difficulty}, active=${result.level.isActive})`,
+      after: result.level,
+      actorEmail: req.user!.email,
+    });
+    res.json({ level: result.level });
+  });
+
+  app.post('/api/admin/survival-sprint/test-session', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as { levelNumber?: unknown };
+    const lvlNum = Math.max(1, Math.min(50, Math.floor(Number(body.levelNumber || 1))));
+    const level = getSurvivalSprintLevel(lvlNum);
+    if (!level) {
+      res.status(404).json({ error: `Level ${lvlNum} not found.` });
+      return;
+    }
+    const doorCode = String(crypto.randomInt(1000, 10000));
+    const now = new Date();
+    res.json({
+      session: {
+        sessionId: `ss_admin_test_${crypto.randomBytes(6).toString('hex')}`,
+        runToken: null,
+        level,
+        doorCode,
+        completionNonce: 'admin_test',
+        startedAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + level.timeLimitSec * 1000).toISOString(),
+        timeLimitSec: level.timeLimitSec,
+        serverNow: now.toISOString(),
+        dailyAttemptLimit: 999,
+        usedToday: 0,
+        remainingToday: 999,
+        isAdminPreview: true,
+      },
+    });
   });
 
   // -------------------- Product Mystery Game Session Endpoints --------------------
@@ -1950,6 +2275,41 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       feedback: result.feedback,
       session,
     });
+  });
+
+  app.post('/api/products/:slug/mystery/:slotIndex/complete-stage', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveProductMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!Boolean(ctx.prod.tasks_enabled)) {
+      res.status(403).json({ error: 'ZENZE UNLOCK is disabled for this product.' });
+      return;
+    }
+    const slotIndex = Number(req.params.slotIndex);
+    if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
+      res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const result = completeUniqueMysteryStage({
+      sessionKey: ctx.sessionKey,
+      targetType: 'product',
+      targetId: ctx.productId,
+      slotIndex,
+      payload: (req.body || {}) as Record<string, unknown>,
+      userId: req.user?.id ?? null,
+    });
+    if (!result.passed) {
+      res.status(result.statusCode || 400).json({ error: result.error || result.feedback });
+      return;
+    }
+    const session = buildCustomerMysterySessionResponse({
+      productRow: ctx.prod,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ passed: true, feedback: result.feedback, session });
   });
 
   app.post('/api/products/:slug/mystery/:slotIndex/reset', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2208,6 +2568,37 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       feedback: result.feedback,
       session,
     });
+  });
+
+  app.post('/api/tailor-designs/:id/mystery/:slotIndex/complete-stage', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const ctx = resolveTailorMysteryRequest(req);
+    if (!ctx) {
+      res.status(404).json({ error: 'Tailor design not found.' });
+      return;
+    }
+    const slotIndex = Number(req.params.slotIndex);
+    if (!Number.isFinite(slotIndex) || slotIndex < 1 || slotIndex > 5) {
+      res.status(400).json({ error: 'Invalid slot index (must be 1–5).' });
+      return;
+    }
+    const result = completeUniqueMysteryStage({
+      sessionKey: ctx.sessionKey,
+      targetType: 'tailor_design',
+      targetId: ctx.designId,
+      slotIndex,
+      payload: (req.body || {}) as Record<string, unknown>,
+      userId: req.user?.id ?? null,
+    });
+    if (!result.passed) {
+      res.status(result.statusCode || 400).json({ error: result.error || result.feedback });
+      return;
+    }
+    const session = buildTailorDesignMysterySessionResponse({
+      designRow: ctx.designRow,
+      sessionKey: ctx.sessionKey,
+      userId: req.user?.id ?? null,
+    });
+    res.json({ passed: true, feedback: result.feedback, session });
   });
 
   app.post('/api/tailor-designs/:id/mystery/:slotIndex/reset', optionalAuth, (req: AuthenticatedRequest, res: Response) => {

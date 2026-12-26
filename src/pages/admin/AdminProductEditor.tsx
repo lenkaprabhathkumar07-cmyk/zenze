@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Gamepad2, RefreshCw, Upload } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { RefreshCw, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
@@ -7,7 +7,6 @@ import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
-import type { GameLibraryRecord } from '../../shared/gameLibrary';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
@@ -150,6 +149,14 @@ export function AdminProductEditor({
   const [deliveryChargeInput, setDeliveryChargeInput] = useState<string>(
     isEditing ? String(initialDelivery) : ''
   );
+  const [sellingType, setSellingType] = useState<'normal' | 'zenze_unlock'>(() =>
+    isEditing && initialProduct?.tasksEnabled ? 'zenze_unlock' : 'normal'
+  );
+  const [specialUnlockPriceInput, setSpecialUnlockPriceInput] = useState<string>(() =>
+    isEditing && initialProduct?.taskCompletionPrice != null && initialProduct.taskCompletionPrice > 0
+      ? String(initialProduct.taskCompletionPrice)
+      : ''
+  );
 
   // 4. Details (Optional): Colour, Cloth / Fabric, Model (Optional)
   const [color, setColor] = useState(primaryVariant?.colorName || '');
@@ -175,51 +182,6 @@ export function AdminProductEditor({
         existingInventory: v.inventory,
       }));
   });
-
-  // 6. ZENZE UNLOCK DISCOUNT SETTINGS (5 time bands per product)
-  const [unlockEnabled, setUnlockEnabled] = useState<boolean>(
-    isEditing ? Boolean(initialProduct?.tasksEnabled ?? false) : false
-  );
-  const [udUnder2m, setUdUnder2m] = useState<string>(
-    String(initialProduct?.unlockDiscounts?.under2m ?? 0)
-  );
-  const [ud2To5m, setUd2To5m] = useState<string>(
-    String(initialProduct?.unlockDiscounts?.between2And5m ?? 0)
-  );
-  const [ud5To6m, setUd5To6m] = useState<string>(
-    String(initialProduct?.unlockDiscounts?.between5And6m ?? 0)
-  );
-  const [ud6To7m, setUd6To7m] = useState<string>(
-    String(initialProduct?.unlockDiscounts?.between6And7m ?? 0)
-  );
-  const [udAfter7m, setUdAfter7m] = useState<string>(
-    String(initialProduct?.unlockDiscounts?.after7m ?? 0)
-  );
-  const [assignedGameId, setAssignedGameId] = useState<string>(
-    initialProduct?.assignedGameId ? String(initialProduct.assignedGameId) : ''
-  );
-  const [availableGames, setAvailableGames] = useState<GameLibraryRecord[]>([]);
-
-  useEffect(() => {
-    let active = true;
-    apiRequest<{ games: GameLibraryRecord[] }>('/api/admin/game-library', {
-      token: adminToken || undefined,
-    })
-      .then((res) => {
-        if (!active) return;
-        const list = res.games || [];
-        setAvailableGames(list);
-        if (unlockEnabled && !assignedGameId && list[0]) {
-          setAssignedGameId(String(list[0].id));
-        }
-      })
-      .catch(() => {
-        if (active) setAvailableGames([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [adminToken, unlockEnabled, assignedGameId]);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -299,47 +261,17 @@ export function AdminProductEditor({
         }
       }
 
-      const parsedUnlockDiscounts = {
-        under2m: Math.round(Number(udUnder2m || 0)),
-        between2And5m: Math.round(Number(ud2To5m || 0)),
-        between5And6m: Math.round(Number(ud5To6m || 0)),
-        between6And7m: Math.round(Number(ud6To7m || 0)),
-        after7m: Math.round(Number(udAfter7m || 0)),
-      };
-      const bandEntries: Array<[string, number]> = [
-        ['0 to <2 minutes', parsedUnlockDiscounts.under2m],
-        ['2 to <5 minutes', parsedUnlockDiscounts.between2And5m],
-        ['5 to <6 minutes', parsedUnlockDiscounts.between5And6m],
-        ['6 to 7 minutes', parsedUnlockDiscounts.between6And7m],
-        ['After 7 minutes / not completed', parsedUnlockDiscounts.after7m],
-      ];
-      for (const [label, val] of bandEntries) {
-        if (!Number.isFinite(val) || val < 0) {
-          setError(`ZENZE UNLOCK discount for "${label}" cannot be negative.`);
-          setSaving(false);
-          return;
-        }
-        if (val > finalCustomerPrice) {
-          setError(
-            `ZENZE UNLOCK discount for "${label}" (₹${val}) cannot exceed the selling price (${formatINR(finalCustomerPrice)}).`
-          );
+      const numericSpecialUnlock = Math.round(Number(specialUnlockPriceInput) || 0);
+      if (sellingType === 'zenze_unlock') {
+        if (numericSpecialUnlock <= 0 || numericSpecialUnlock >= finalCustomerPrice) {
+          setError('When ZENZE UNLOCK is selected, enter a Special Unlock Price greater than ₹0 and lower than the original selling price.');
           setSaving(false);
           return;
         }
       }
-      const hasAnyBand = bandEntries.some(([, v]) => v > 0);
-      const preservedTaskPrice =
-        initialProduct?.taskCompletionPrice != null &&
-        initialProduct.taskCompletionPrice > 0 &&
-        initialProduct.taskCompletionPrice < finalCustomerPrice
-          ? initialProduct.taskCompletionPrice
-          : null;
-      if (unlockEnabled && !hasAnyBand && preservedTaskPrice === null) {
-        setError('Enter at least one ZENZE UNLOCK time-band discount greater than ₹0 when enabled.');
-        setSaving(false);
-        return;
-      }
-      const effectiveTasksEnabled = unlockEnabled;
+      const preservedTasksEnabled = sellingType === 'zenze_unlock';
+      const preservedTaskPrice = preservedTasksEnabled ? numericSpecialUnlock : null;
+      const effectiveTasksEnabled = preservedTasksEnabled && preservedTaskPrice !== null;
 
       const mainVariantPayload = {
         id: primaryVariant?.id,
@@ -435,12 +367,6 @@ export function AdminProductEditor({
         customCharges: isEditing ? undefined : [],
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
-        unlockDiscounts: parsedUnlockDiscounts,
-        assignedGameId: effectiveTasksEnabled
-          ? assignedGameId
-            ? Number(assignedGameId)
-            : availableGames[0]?.id ?? null
-          : null,
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
@@ -816,6 +742,67 @@ export function AdminProductEditor({
               </div>
             </div>
           )}
+
+          {/* Selling Type: Normal Selling vs ZENZE UNLOCK */}
+          <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+            <div className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Selling Type *
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setSellingType('normal')}
+                className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                  sellingType === 'normal'
+                    ? 'border-[#0F6B4E] bg-[#ECFDF5]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                }`}
+              >
+                <div className="text-xs font-semibold text-[#0B2E22]">Normal Selling</div>
+                <p className="text-[11px] text-[#4B5563] mt-0.5">
+                  Direct purchase at original selling price without game unlock.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSellingType('zenze_unlock')}
+                className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                  sellingType === 'zenze_unlock'
+                    ? 'border-[#0F6B4E] bg-[#ECFDF5]'
+                    : 'border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                }`}
+              >
+                <div className="text-xs font-semibold text-[#0F6B4E]">ZENZE UNLOCK</div>
+                <p className="text-[11px] text-[#4B5563] mt-0.5">
+                  Customers complete the 5-level 3D Mystery World challenge to unlock a special lower price.
+                </p>
+              </button>
+            </div>
+
+            {sellingType === 'zenze_unlock' && (
+              <div className="p-4 rounded-lg border border-[#10B981]/40 bg-[#ECFDF5]/60 space-y-3">
+                <div className="max-w-xs">
+                  <label
+                    htmlFor="special-unlock-price"
+                    className="block text-xs font-semibold text-[#064E3B] mb-1"
+                  >
+                    Special Unlock Price (₹) *
+                  </label>
+                  <input
+                    id="special-unlock-price"
+                    type="number"
+                    min={1}
+                    step="1"
+                    required
+                    value={specialUnlockPriceInput}
+                    onChange={(e) => setSpecialUnlockPriceInput(e.target.value)}
+                    placeholder="Lower than original price"
+                    className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/30 bg-white"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* 4. Details (Optional) */}
@@ -940,132 +927,6 @@ export function AdminProductEditor({
               />
             </label>
           </div>
-        </section>
-
-        <section className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#111115] p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                ZENZE UNLOCK DISCOUNT SETTINGS
-              </h3>
-              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                Configure product-specific ₹ discounts earned when a customer completes the 5-level cart game within each time band. Price can never go below ₹0.
-              </p>
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={unlockEnabled}
-                onChange={(e) => setUnlockEnabled(e.target.checked)}
-                className="accent-[#8C1D2F] w-4 h-4"
-              />
-              <span>{unlockEnabled ? 'Enabled for this product' : 'Disabled'}</span>
-            </label>
-          </div>
-
-          {unlockEnabled && (
-            <div className="space-y-4">
-              {/* ASSIGN ZENZE UNLOCK GAME selector */}
-              <div className="p-3.5 rounded-lg border border-[#C6A769]/45 bg-white dark:bg-[#16161A] space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <Gamepad2 className="w-4 h-4 text-[#8C1D2F] dark:text-[#E06D7E]" />
-                  <label
-                    htmlFor="assign-zenze-unlock-game"
-                    className="text-xs font-bold uppercase tracking-[0.12em] text-[#141413] dark:text-[#F5F3EE]"
-                  >
-                    ASSIGN ZENZE UNLOCK GAME
-                  </label>
-                </div>
-                <select
-                  id="assign-zenze-unlock-game"
-                  value={assignedGameId}
-                  onChange={(e) => setAssignedGameId(e.target.value)}
-                  data-testid="assign-game-select"
-                  className="w-full px-3 py-2.5 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115] text-[#141413] dark:text-[#F5F3EE]"
-                >
-                  {availableGames.map((game) => (
-                    <option key={game.id} value={String(game.id)}>
-                      {game.title} · {game.category}
-                      {game.status !== 'published' ? ' (Inactive — hidden in Cart)' : ''}
-                    </option>
-                  ))}
-                </select>
-                {(() => {
-                  const chosen =
-                    availableGames.find((g) => String(g.id) === assignedGameId) || availableGames[0];
-                  if (!chosen) return null;
-                  return (
-                    <div className="flex items-center gap-3 pt-0.5">
-                      {chosen.coverImageUrl && (
-                        <SmartImage
-                          src={chosen.coverImageUrl}
-                          alt={chosen.title}
-                          className="w-14 h-10 rounded object-cover border border-[#E8E4DC] dark:border-[#27272C] shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 text-xs">
-                        <p className="font-bold text-[#141413] dark:text-[#F5F3EE] truncate">
-                          {chosen.title}
-                        </p>
-                        <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                          {chosen.engineKey === 'grand_meridian'
-                            ? '3D Action Survival · 4 Stages · 10 Hostiles'
-                            : '5 Levels (EASY → EXTREME)'}{' '}
-                          · {chosen.status === 'published' ? 'Active in Cart' : 'Inactive — enable in Game Management'}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              {(
-                [
-                  { label: '0 to <2 min (₹)', val: udUnder2m, set: setUdUnder2m },
-                  { label: '2 to <5 min (₹)', val: ud2To5m, set: setUd2To5m },
-                  { label: '5 to <6 min (₹)', val: ud5To6m, set: setUd5To6m },
-                  { label: '6 to 7 min (₹)', val: ud6To7m, set: setUd6To7m },
-                  { label: 'After 7m / Incomplete (₹)', val: udAfter7m, set: setUdAfter7m },
-                ] as const
-              ).map((band) => {
-                const maxP = priceDisplayMode === 'selling_price' ? numericSellingPrice : breakdownTotal;
-                const num = Number(band.val || 0);
-                const over = maxP > 0 && num > maxP;
-                return (
-                  <label key={band.label} className="block space-y-1">
-                    <span className="text-[11px] font-medium text-[#57544F] dark:text-[#B5B0A8]">
-                      {band.label}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={maxP > 0 ? maxP : undefined}
-                      value={band.val}
-                      onChange={(e) => band.set(e.target.value)}
-                      placeholder="0"
-                      className={`w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border bg-white dark:bg-[#16161A] ${
-                        over
-                          ? 'border-[#DC2626] text-[#DC2626]'
-                          : 'border-[#E8E4DC] dark:border-[#2E2E36]'
-                      }`}
-                    />
-                    {maxP > 0 && !over && num > 0 && (
-                      <span className="text-[10px] text-[#15803D] dark:text-[#86EFAC]">
-                        Final: {formatINR(Math.max(0, maxP - num))}
-                      </span>
-                    )}
-                    {over && (
-                      <span className="text-[10px] text-[#DC2626]">
-                        Max {formatINR(maxP)}
-                      </span>
-                    )}
-                  </label>
-                );
-              })}
-              </div>
-            </div>
-          )}
         </section>
       </div>
 

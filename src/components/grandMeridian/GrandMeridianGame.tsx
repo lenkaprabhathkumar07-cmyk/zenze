@@ -26,6 +26,12 @@ import {
   type GrandMeridianSnapshot,
 } from './types';
 
+import {
+  CART_UNLOCK_MAX_REVIVES_PER_SESSION,
+  formatRevivesRemaining,
+  formatSavedTimesText,
+} from '../../shared/cartUnlock';
+
 interface GrandMeridianGameProps {
   onExit: () => void;
   forceFresh?: boolean;
@@ -109,6 +115,8 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
   const [reviveCount, setReviveCount] = useState<number>(initialReviveCount);
   const [reviving, setReviving] = useState(false);
   const [reviveError, setReviveError] = useState<string | null>(null);
+  const [reviveToast, setReviveToast] = useState<{ count: number; remainingText: string } | null>(null);
+  const reviveToastTimerRef = useRef<number | null>(null);
   const timerExpiredFiredRef = useRef(false);
   const victoryFiredRef = useRef(false);
   const onPauseSessionRef = useRef(onPauseSession);
@@ -307,6 +315,10 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
   const handleReviveClick = async () => {
     if (reviving || !onReviveSessionRef.current) return;
     const currentRemaining = serverRemainingSec !== null ? serverRemainingSec : hud.remainingSec;
+    if (reviveCount >= CART_UNLOCK_MAX_REVIVES_PER_SESSION) {
+      setReviveError('No revives remaining.');
+      return;
+    }
     if (currentRemaining <= 0) {
       setReviveError('Time limit expired (7:00). Mission ended.');
       return;
@@ -327,11 +339,19 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
         }
         return;
       }
-      if (typeof result.reviveCount === 'number') {
-        setReviveCount(result.reviveCount);
-      } else {
-        setReviveCount((c) => c + 1);
+      const nextCount = typeof result.reviveCount === 'number' ? result.reviveCount : reviveCount + 1;
+      setReviveCount(nextCount);
+      setReviveToast({
+        count: nextCount,
+        remainingText: formatRevivesRemaining(nextCount, CART_UNLOCK_MAX_REVIVES_PER_SESSION),
+      });
+      if (reviveToastTimerRef.current !== null) {
+        window.clearTimeout(reviveToastTimerRef.current);
       }
+      reviveToastTimerRef.current = window.setTimeout(() => {
+        setReviveToast(null);
+        reviveToastTimerRef.current = null;
+      }, 2700);
       victoryFiredRef.current = false;
       engineRef.current?.reviveInSession();
     } catch {
@@ -668,10 +688,29 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                   ))}
                 </div>
                 <div className="mt-1 text-[9px] font-semibold tracking-[0.12em] text-neutral-300 uppercase">
-                  Eliminated: {hud.enemiesTotal - hud.enemiesRemaining}/{hud.enemiesTotal}
-                  {reviveCount > 0 ? ` · Revived ×${reviveCount}` : ''}
+                  Eliminated: {hud.enemiesTotal - hud.enemiesRemaining}/{hud.enemiesTotal} ·{' '}
+                  <span className="text-emerald-300 font-mono">
+                    REVIVES: {reviveCount}/{CART_UNLOCK_MAX_REVIVES_PER_SESSION}
+                  </span>
                 </div>
               </div>
+              {reviveToast && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="zenze-revive-pop pointer-events-none fixed top-24 left-1/2 z-50 rounded-xl border border-emerald-400/70 bg-[#081711]/95 px-6 py-3 text-center shadow-lg"
+                >
+                  <p className="text-sm font-extrabold tracking-[0.14em] uppercase text-emerald-300">
+                    YOU SAVED YOURSELF!
+                  </p>
+                  <p className="mt-0.5 text-xs font-semibold text-white">
+                    {formatSavedTimesText(reviveToast.count)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-mono text-emerald-200/90">
+                    REVIVES: {reviveToast.count}/{CART_UNLOCK_MAX_REVIVES_PER_SESSION} — {reviveToast.remainingText}
+                  </p>
+                </div>
+              )}
               <div className="flex gap-1.5">
                 <button
                   onClick={() => engineRef.current?.toggleMute()}
@@ -993,9 +1032,11 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
               displayedRemainingSec > 0 && (
                 <div className="mt-4 rounded border border-amber-400/40 bg-amber-500/10 p-3 text-left text-[11px] leading-relaxed text-amber-100">
                   <div className="font-bold tracking-[0.12em] text-amber-300 uppercase">
-                    Time Remaining: {formatMissionClock(displayedRemainingSec)}
+                    REVIVES: {reviveCount}/{CART_UNLOCK_MAX_REVIVES_PER_SESSION} —{' '}
+                    {formatRevivesRemaining(reviveCount, CART_UNLOCK_MAX_REVIVES_PER_SESSION)}
                   </div>
                   <p className="mt-1">
+                    Time Remaining: <strong className="text-white">{formatMissionClock(displayedRemainingSec)}</strong>.
                     Reviving restores your health and ammo inside this same session — no extra daily attempt is used.
                     Your enemy elimination progress resets to <strong className="text-white">0/10</strong> and the{' '}
                     <strong className="text-white">7:00 timer does not reset</strong>.
@@ -1013,11 +1054,15 @@ export const GrandMeridianGame: React.FC<GrandMeridianGameProps> = ({
                 displayedRemainingSec > 0 && (
                   <button
                     onClick={() => void handleReviveClick()}
-                    disabled={reviving}
-                    className="flex-1 inline-flex items-center justify-center gap-2 bg-amber-500 px-4 py-2.5 text-xs font-extrabold tracking-[0.14em] text-black uppercase hover:bg-amber-400 disabled:opacity-60"
+                    disabled={reviving || reviveCount >= CART_UNLOCK_MAX_REVIVES_PER_SESSION}
+                    className="flex-1 inline-flex items-center justify-center gap-2 bg-amber-500 px-4 py-2.5 text-xs font-extrabold tracking-[0.14em] text-black uppercase hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    {reviving ? 'Reviving…' : 'Revive & Reset to 0/10'}
+                    {reviveCount >= CART_UNLOCK_MAX_REVIVES_PER_SESSION
+                      ? 'No revives remaining.'
+                      : reviving
+                        ? 'Reviving…'
+                        : `Revive (${CART_UNLOCK_MAX_REVIVES_PER_SESSION - reviveCount} left)`}
                   </button>
                 )}
               {!embeddedMode && (

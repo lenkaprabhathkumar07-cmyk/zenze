@@ -1,26 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Compass, Layers, Lightbulb, Search, ShoppingBag, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Flame,
+  Gamepad2,
+  Play,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import { SmartImage } from '../components/SmartImage';
+import { SurvivalSprintGame } from '../components/survivalSprint/SurvivalSprintGame';
+import type { SSSessionData } from '../components/survivalSprint/types';
+import { UniqueGameViewport } from '../components/uniqueGames/UniqueGameViewport';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../shared/gender';
-import { MYSTERY_GAMES_CATALOG, type MysteryMechanicFamily } from '../shared/mysteryGames';
+import {
+  formatSprintClock,
+  type SurvivalSprintDifficulty,
+  type SurvivalSprintPublicCatalog,
+} from '../shared/survivalSprint';
+import { UNIQUE_GAMES_CATALOG } from '../shared/uniqueGames/catalog';
 import type { MysteryHubSessionSummary } from '../shared/types';
 
 const SESSION_STORAGE_KEY = 'zenze_task_session_id';
-
-const MECHANIC_LABELS: Record<MysteryMechanicFamily | 'all', string> = {
-  all: 'All 50 3D Worlds',
-  cipher_decode: '3D Cipher Chambers',
-  code_cracker: '3D Safe & Code Vaults',
-  grid_puzzle: '3D Light & Relay Rooms',
-  logic_deduction: '3D Alibi Investigations',
-  mines_deduction: '3D Trap Labyrinths',
-  sequence_vault: '3D Mechanism Vaults',
-  truth_tribunal: '3D Witness Tribunals',
-  path_pattern: '3D Passage Sanctums',
-};
 
 function readStoredSessionKey(): string {
   try {
@@ -31,14 +36,21 @@ function readStoredSessionKey(): string {
 }
 
 export function GamesTasksPage() {
-  const { products, customerToken, loadingStore, navigate, route, getPageState, setPageState } = useStore();
+  const { products, customerToken, navigate, route, getPageState, setPageState } = useStore();
   const [audienceFilter, setAudienceFilter] = useState<'all' | 'men' | 'girls'>(() =>
     getPageState<'all' | 'men' | 'girls'>('unlock_audience', 'all')
   );
   const [searchQuery, setSearchQuery] = useState(() => getPageState('unlock_search', ''));
-  const [mechanicFilter, setMechanicFilter] = useState<MysteryMechanicFamily | 'all'>('all');
-  const [gameSearch, setGameSearch] = useState('');
+  const [worldQuery, setWorldQuery] = useState('');
+  const [worldCategory, setWorldCategory] = useState('All');
+  const [previewGameId, setPreviewGameId] = useState<number | null>(null);
   const [activeSessions, setActiveSessions] = useState<MysteryHubSessionSummary[]>([]);
+  const [ssCatalog, setSsCatalog] = useState<SurvivalSprintPublicCatalog | null>(null);
+  const [ssTier, setSsTier] = useState<'All' | SurvivalSprintDifficulty>('All');
+  const [ssSession, setSsSession] = useState<SSSessionData | null>(null);
+  const [ssStartingLvl, setSsStartingLvl] = useState<number | null>(null);
+  const [ssError, setSsError] = useState<string | null>(null);
+  const [ssOffsetMs, setSsOffsetMs] = useState(0);
   const activeRouteRef = useRef(route);
 
   useEffect(() => {
@@ -60,20 +72,40 @@ export function GamesTasksPage() {
     })
       .then((res) => setActiveSessions(res.activeSessions || []))
       .catch(() => setActiveSessions([]));
+
+    apiRequest<SurvivalSprintPublicCatalog>(`/api/survival-sprint/catalog${qs}`, {
+      token: customerToken || undefined,
+      headers: key ? { 'X-Zenze-Task-Session': key } : undefined,
+    })
+      .then((cat) => setSsCatalog(cat))
+      .catch(() => setSsCatalog(null));
   }, [customerToken]);
+
+  const launchSurvivalSprint = async (levelNumber: number) => {
+    setSsError(null);
+    setSsStartingLvl(levelNumber);
+    try {
+      const key = readStoredSessionKey() || `zk_ts_${Math.random().toString(36).slice(2, 12)}`;
+      const res = await apiRequest<{ session: SSSessionData }>('/api/survival-sprint/start', {
+        method: 'POST',
+        token: customerToken || undefined,
+        headers: { 'X-Zenze-Task-Session': key },
+        body: { levelNumber },
+      });
+      const srv = Date.parse(res.session.serverNow);
+      if (Number.isFinite(srv)) setSsOffsetMs(srv - Date.now());
+      setSsSession(res.session);
+    } catch (err) {
+      setSsError(err instanceof Error ? err.message : 'Unable to start SURVIVAL SPRINT.');
+    } finally {
+      setSsStartingLvl(null);
+    }
+  };
 
   const eligibleProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (!p.tasksEnabled) return false;
-      const normalPrice = Math.max(
-        Number(p.priceBreakdown?.unitTotal ?? 0),
-        Number(p.priceBreakdown?.originalUnitPrice ?? 0)
-      );
-      const specialPrice = p.taskCompletionPrice != null ? Number(p.taskCompletionPrice) : 0;
-      if (!Number.isFinite(specialPrice) || specialPrice <= 0 || specialPrice >= normalPrice) {
-        return false;
-      }
       if (audienceFilter === 'men' && !isMensParentSection(p.parentSection)) return false;
       if (audienceFilter === 'girls' && !isGirlsParentSection(p.parentSection)) return false;
       if (q) {
@@ -84,142 +116,256 @@ export function GamesTasksPage() {
     });
   }, [products, audienceFilter, searchQuery]);
 
-  const filteredCatalog = useMemo(() => {
-    const q = gameSearch.trim().toLowerCase();
-    return MYSTERY_GAMES_CATALOG.filter((g) => {
-      if (mechanicFilter !== 'all' && g.mechanic !== mechanicFilter) return false;
+  const worldCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of UNIQUE_GAMES_CATALOG) set.add(g.category);
+    return ['All', ...Array.from(set).sort()];
+  }, []);
+
+  const filteredWorlds = useMemo(() => {
+    const q = worldQuery.trim().toLowerCase();
+    return UNIQUE_GAMES_CATALOG.filter((g) => {
+      if (worldCategory !== 'All' && g.category !== worldCategory) return false;
       if (q) {
-        const hay = `${g.title} ${g.category} ${g.tagline} ${g.rulesSummary}`.toLowerCase();
+        const hay = `${g.name} ${g.category} ${g.mechanicLabel} ${g.controlsSummary}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [mechanicFilter, gameSearch]);
+  }, [worldCategory, worldQuery]);
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]">
-      {/* Minimal Editorial Header */}
-      <section className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#141413] text-[#FAF9F7]">
-        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-10 sm:py-14 flex flex-col md:flex-row md:items-end justify-between gap-6">
+    <div className="min-h-screen overflow-x-clip bg-[#F4FBF7] text-[#0B2E22]">
+      {/* ZENZE Emerald & White Editorial Header */}
+      <section className="bg-[#0F6B4E] text-white border-b-4 border-[#D4AF37]">
+        <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-10 sm:py-14 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="space-y-3 max-w-2xl">
-            <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[#D8BA73] font-semibold">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>50 Unique 3D Mystery Adventure Games · 50 Levels Each (2,500 3D Chapters)</span>
+            <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[#A7F3D0] font-semibold">
+              <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>50 Unique Games · 5 Levels Each</span>
             </div>
             <h1 className="font-display text-[clamp(2rem,4vw,3.1rem)] leading-[1.06] font-semibold tracking-[0.04em]">
-              ZENZE 3D MYSTERY UNLOCK
+              ZENZE UNLOCK
             </h1>
-            <p className="text-sm text-[#D5D1C8] leading-relaxed">
-              Every eligible dress randomly shuffles into 5 connected first-person 3D chapters from one immersive Mystery World — explore rooms, open drawers, uncover secret passages, disarm traps, question 3D witnesses, and crack the Sanctum Mechanism with 3 free progressive hints per chapter.
+            <p className="text-sm text-[#ECFDF5] leading-relaxed">
+              Every location features its own playable mechanic, controls, and 5 escalating levels. Open an eligible dress to conquer its challenge and unlock the special offer price.
             </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {(
-              [
-                { key: 'all', label: 'All' },
-                { key: 'men', label: 'Men' },
-                { key: 'girls', label: 'Girls' },
-              ] as const
-            ).map((tab) => {
-              const active = audienceFilter === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setAudienceFilter(tab.key)}
-                  className={`px-4 py-2 text-xs font-medium tracking-wide border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#FAF9F7] text-[#141413] border-[#FAF9F7]'
-                      : 'bg-transparent text-[#D5D1C8] border-[#3A3937] hover:border-[#FAF9F7] hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
           </div>
         </div>
       </section>
 
-      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-12">
-        {/* Games are launched exclusively inside Cart -> ZENZE UNLOCK */}
-        <section
-          aria-label="How to Play Assigned ZENZE UNLOCK Games"
-          className="relative overflow-hidden border border-[#C6A769]/60 bg-[#0D111A] text-[#FAF9F7] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
-        >
-          <div className="space-y-2.5 max-w-2xl">
-            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.22em] text-[#D8BA73]">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Integrated Inside Your Shopping Cart</span>
+      <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-14">
+        {/* Featured Hardcore 3D Game: SURVIVAL SPRINT (Shown when Enabled & Always Available) */}
+        {ssCatalog && ssCatalog.enabled && ssCatalog.availabilityMode === 'always' && (
+          <section className="rounded-2xl bg-[#0C0F15] text-stone-100 border border-amber-500/40 p-5 sm:p-7 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+              <div className="space-y-2 max-w-2xl">
+                <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-amber-300 font-semibold">
+                  <Flame className="w-4 h-4 text-amber-400" />
+                  <span>Hardcore 3D Survival · 50 Levels · 1 Life · No Pause</span>
+                </div>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-stone-50">
+                  {ssCatalog.title || 'SURVIVAL SPRINT'}
+                </h2>
+                <p className="text-xs sm:text-sm text-stone-300 leading-relaxed">
+                  {ssCatalog.description}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono-tabular">
+                <span className="px-3 py-1.5 rounded-lg bg-stone-900 border border-stone-700 text-amber-300 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  {formatSprintClock(ssCatalog.defaultTimeLimitSec)}
+                </span>
+                <span className="px-3 py-1.5 rounded-lg bg-stone-900 border border-stone-700 text-stone-200">
+                  Attempts Left: {ssCatalog.remainingToday}/{ssCatalog.dailyAttemptLimit}
+                </span>
+                <span className="px-3 py-1.5 rounded-lg bg-stone-900 border border-emerald-700/60 text-emerald-300">
+                  {ssCatalog.totalPointsEarned} pts
+                </span>
+              </div>
             </div>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[0.04em] text-white">
-              Play Assigned 3D Games Through ZENZE UNLOCK
-            </h2>
-            <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed">
-              Every eligible dress is linked to a playable 3D game — including ZENZE MYSTERY MISSION and GRAND MERIDIAN: SOLO SURVIVOR. Add an eligible dress to your cart and launch its assigned game right from the ZENZE UNLOCK section to earn verified discounts.
-            </p>
+
+            {ssError && (
+              <div className="px-3.5 py-2.5 rounded-lg border border-red-500/40 bg-red-950/40 text-xs text-red-200">
+                {ssError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5">
+              {(['All', 'Hard', 'Very Hard', 'Expert', 'Extreme', 'Nightmare'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => setSsTier(tier)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                    ssTier === tier
+                      ? 'bg-amber-400 text-stone-950 border-amber-300'
+                      : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-amber-500/60'
+                  }`}
+                >
+                  {tier}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+              {ssCatalog.levels
+                .filter((lvl) => ssTier === 'All' || lvl.difficulty === ssTier)
+                .map((lvl) => {
+                  const best = ssCatalog.bestByLevel[lvl.levelNumber];
+                  return (
+                    <button
+                      key={lvl.levelNumber}
+                      type="button"
+                      disabled={ssStartingLvl !== null || !lvl.isActive}
+                      onClick={() => void launchSurvivalSprint(lvl.levelNumber)}
+                      className="text-left p-3 rounded-xl border border-stone-700/80 hover:border-amber-400 bg-stone-900/90 hover:bg-stone-800/90 transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-tabular">
+                        <span className="text-amber-300 font-bold">L{String(lvl.levelNumber).padStart(2, '0')}</span>
+                        <span className="text-stone-400">{lvl.difficulty}</span>
+                      </div>
+                      <p className="mt-1 text-xs font-semibold text-stone-100 truncate">{lvl.title}</p>
+                      <div className="mt-2 flex items-center justify-between text-[10px] font-mono-tabular text-stone-400">
+                        <span>{lvl.rewardPoints} pts</span>
+                        {best ? (
+                          <span className="text-emerald-400">Best {formatSprintClock(best.bestSec)}</span>
+                        ) : (
+                          <span className="text-amber-300 inline-flex items-center gap-0.5">
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                            {ssStartingLvl === lvl.levelNumber ? '...' : 'Play'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          </section>
+        )}
+
+        {/* Eligible ZENZE UNLOCK Dresses */}
+        <section className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0B2E22]">
+                Unlock Special Dress Prices
+              </h2>
+              <p className="text-xs text-[#047857] mt-1">
+                Select a dress below to play its 5 sequential mystery levels and unlock the special price.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(['all', 'men', 'girls'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setAudienceFilter(tab)}
+                  className={`px-3.5 py-1.5 text-xs font-semibold border cursor-pointer ${
+                    audienceFilter === tab
+                      ? 'bg-[#0F6B4E] text-white border-[#0F6B4E]'
+                      : 'bg-white text-[#0F6B4E] border-[#0F6B4E]/30 hover:border-[#0F6B4E]'
+                  }`}
+                >
+                  {tab === 'all' ? 'All Dresses' : tab === 'men' ? 'Boys / Men' : 'Girls / Women'}
+                </button>
+              ))}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#047857] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search dresses..."
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white border border-[#0F6B4E]/30 focus:outline-none focus:border-[#0F6B4E]"
+                />
+              </div>
+            </div>
           </div>
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={() => navigate('/cart')}
-              className="inline-flex items-center justify-center gap-2 bg-[#D8BA73] hover:bg-[#E5CA88] text-[#111318] px-6 py-3.5 text-xs font-extrabold uppercase tracking-[0.18em] transition-colors cursor-pointer"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span>Go to View My Cart</span>
-            </button>
-          </div>
+
+          {eligibleProducts.length === 0 ? (
+            <div className="p-8 bg-white border border-[#0F6B4E]/20 text-center text-sm text-[#047857]">
+              No ZENZE UNLOCK dresses match this filter right now.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {eligibleProducts.map((p) => {
+                const normalPrice = Math.max(
+                  Number(p.priceBreakdown?.unitTotal ?? 0),
+                  Number(p.priceBreakdown?.originalUnitPrice ?? 0)
+                );
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => navigate(`/product/${encodeURIComponent(p.slug)}`)}
+                    className="group text-left bg-white border border-[#0F6B4E]/20 hover:border-[#0F6B4E] shadow-sm hover:shadow-md transition-all flex flex-col cursor-pointer"
+                  >
+                    <div className="relative aspect-[3/4] bg-[#ECFDF5] overflow-hidden">
+                      {p.primaryImages[0] && (
+                        <SmartImage
+                          src={p.primaryImages[0]}
+                          alt={p.name}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      )}
+                      <div className="absolute top-2 left-2 px-2 py-1 bg-[#0F6B4E] text-white text-[10px] font-bold uppercase tracking-wider">
+                        ZENZE UNLOCK
+                      </div>
+                    </div>
+                    <div className="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                      <div className="font-display text-sm font-semibold text-[#0B2E22] line-clamp-1">
+                        {p.name}
+                      </div>
+                      <div className="pt-2 border-t border-[#ECFDF5] flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] text-gray-500 font-mono-tabular">
+                            {formatINR(normalPrice)}
+                          </div>
+                          {p.taskCompletionPrice != null && p.taskCompletionPrice > 0 && (
+                            <div className="text-xs font-bold text-[#0F6B4E] font-mono-tabular">
+                              Unlock: {formatINR(p.taskCompletionPrice)}
+                            </div>
+                          )}
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-[#0F6B4E] shrink-0" />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* Active Customer Mystery Sessions */}
+        {/* Active Customer Sessions */}
         {activeSessions.length > 0 && (
           <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-xl sm:text-2xl font-semibold">
-                Your Active Dress Mystery Challenges
-              </h2>
-              <span className="font-mono-tabular text-xs text-[#6B6862] dark:text-[#A39F97]">
-                {activeSessions.length} Dress{activeSessions.length === 1 ? '' : 'es'}
-              </span>
-            </div>
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#0B2E22]">
+              Your Active Dress Challenges
+            </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {activeSessions.map((sess) => (
                 <button
                   key={`${sess.sessionKey}-${sess.productId}`}
                   type="button"
                   onClick={() => navigate(`/product/${encodeURIComponent(sess.productSlug)}`)}
-                  className="text-left p-4 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] hover:border-[#141413] dark:hover:border-[#F5F3EE] flex items-center gap-3.5 transition-colors cursor-pointer"
+                  className="text-left p-4 bg-white border border-[#0F6B4E]/25 hover:border-[#0F6B4E] flex items-center gap-3.5 cursor-pointer"
                 >
                   {sess.productImageUrl && (
-                    <div className="w-16 h-20 bg-[#EFECE6] dark:bg-[#1E1E24] shrink-0 overflow-hidden">
-                      <SmartImage
-                        src={sess.productImageUrl}
-                        alt={sess.productName}
-                        className="w-full h-full object-cover"
-                      />
+                    <div className="w-14 h-18 bg-[#ECFDF5] shrink-0 overflow-hidden">
+                      <SmartImage src={sess.productImageUrl} alt={sess.productName} className="w-full h-full object-cover" />
                     </div>
                   )}
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="font-display font-semibold text-base truncate">{sess.productName}</div>
-                    <div className="font-mono-tabular text-xs flex items-center gap-2">
-                      <span className="font-bold text-[#8C1D2F] dark:text-[#E06D7E]">
-                        {sess.completedCount} / {sess.totalRequired} Levels
-                      </span>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="font-display font-semibold text-sm truncate">{sess.productName}</div>
+                    <div className="text-xs font-mono-tabular font-bold text-[#0F6B4E] flex items-center gap-2">
+                      <span>{sess.completedCount} / {sess.totalRequired} Levels</span>
                       {sess.unlockedSpecialPrice && (
-                        <span className="inline-flex items-center gap-1 text-[#15803D] dark:text-[#86EFAC] font-semibold">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Unlocked
+                        <span className="inline-flex items-center gap-1 text-[#10B981]">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Unlocked
                         </span>
                       )}
-                    </div>
-                    <div className="h-1 bg-[#E8E4DC] dark:bg-[#27272C] overflow-hidden">
-                      <div
-                        className="h-full bg-[#8C1D2F]"
-                        style={{
-                          width: `${Math.round((sess.completedCount / Math.max(1, sess.totalRequired)) * 100)}%`,
-                        }}
-                      />
                     </div>
                   </div>
                 </button>
@@ -228,290 +374,208 @@ export function GamesTasksPage() {
           </section>
         )}
 
-        {/* Eligible Dresses Grid */}
-        <section className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        {/* All 50 Unique Games Directory */}
+        <section className="space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div>
-              <h2 className="font-display text-2xl font-semibold">
-                Select a Dress to Unlock Special Price
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0B2E22] flex items-center gap-2">
+                <Gamepad2 className="w-6 h-6 text-[#0F6B4E]" />
+                <span>All 50 Unique Mystery Worlds</span>
               </h2>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                Open any dress below to enter its 5 connected first-person 3D Mystery chapters.
+              <p className="text-xs text-[#047857] mt-1">
+                Preview any location below to experience its unique gameplay mechanic across 5 escalating levels.
               </p>
             </div>
-            <div className="relative max-w-sm w-full">
-              <Search className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search eligible dresses..."
-                aria-label="Search eligible dresses"
-                className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#FFFFFF] dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#047857] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={worldQuery}
+                  onChange={(e) => setWorldQuery(e.target.value)}
+                  placeholder="Search games or mechanics..."
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white border border-[#0F6B4E]/30 focus:outline-none focus:border-[#0F6B4E]"
+                />
+              </div>
+              <select
+                value={worldCategory}
+                onChange={(e) => setWorldCategory(e.target.value)}
+                aria-label="Filter game category"
+                className="px-3 py-1.5 text-xs bg-white border border-[#0F6B4E]/30 focus:outline-none focus:border-[#0F6B4E]"
+              >
+                {worldCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
-          {loadingStore && products.length === 0 ? (
-            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-5">
-              {Array.from({ length: 8 }).map((_, i) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {filteredWorlds.map((game) => (
+              <div
+                key={game.gameId}
+                className="bg-white border border-[#0F6B4E]/20 hover:border-[#0F6B4E] transition-colors flex flex-col overflow-hidden shadow-sm"
+              >
                 <div
-                  key={`skel-${i}`}
-                  className="border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-hidden animate-pulse"
-                >
-                  <div className="aspect-[3/4] bg-[#EFECE6] dark:bg-[#1E1E24]" />
-                  <div className="p-3 sm:p-4 space-y-3">
-                    <div className="h-4 w-3/4 bg-[#EFECE6] dark:bg-[#1E1E24]" />
-                    <div className="h-4 w-1/2 bg-[#EFECE6] dark:bg-[#1E1E24]" />
-                    <div className="h-10 w-full bg-[#EFECE6] dark:bg-[#1E1E24]" />
+                  className="h-2 w-full"
+                  style={{
+                    background: `linear-gradient(90deg, ${game.theme.bg}, ${game.theme.accent})`,
+                  }}
+                />
+                <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-[#047857]">
+                      <span>#{game.gameId} · {game.category}</span>
+                      <span>5 Levels</span>
+                    </div>
+                    <h3 className="font-display text-sm font-semibold text-[#0B2E22]">
+                      {game.name}
+                    </h3>
+                    <div className="text-xs font-medium text-[#0F6B4E]">
+                      {game.mechanicLabel}
+                    </div>
+                    <div className="text-[11px] text-gray-500 leading-snug">
+                      {game.controlsSummary}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          ) : eligibleProducts.length === 0 ? (
-            <div className="border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-10 text-center space-y-4">
-              <h3 className="font-display text-2xl font-semibold">No Eligible Dresses Found</h3>
-              <p className="text-sm text-[#6B6862] dark:text-[#A39F97] max-w-md mx-auto">
-                There are currently no dresses matching your filter. Try switching filters or explore our collections.
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                {(audienceFilter !== 'all' || searchQuery.trim()) && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setAudienceFilter('all');
-                      setSearchQuery('');
-                    }}
-                    className="px-5 py-2.5 text-xs font-medium border border-[#141413] dark:border-[#F5F3EE] cursor-pointer"
+                    onClick={() => setPreviewGameId(game.gameId)}
+                    className="w-full min-h-[38px] px-3 bg-[#0F6B4E] hover:bg-[#0B5A40] text-white text-[11px] font-semibold uppercase tracking-[0.14em] flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    Reset Filters
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Play Preview</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => navigate('/explore')}
-                  className="px-5 py-2.5 text-xs font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] cursor-pointer"
-                >
-                  Explore Collections
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-5">
-              {eligibleProducts.map((product) => {
-                const imageUrl =
-                  product.primaryImages?.[0] || product.variants?.[0]?.images?.[0] || '';
-                const activePrice = Number(product.priceBreakdown?.unitTotal ?? 0);
-                const originalPrice = Math.max(
-                  activePrice,
-                  Number(product.priceBreakdown?.originalUnitPrice ?? activePrice)
-                );
-                const isUnlocked = Boolean(
-                  product.priceBreakdown?.taskSpecialPriceApplied || product.specialPriceUnlocked
-                );
-                const availableSizes = Array.from(
-                  new Set(
-                    product.variants.flatMap((v) =>
-                      v.inventory
-                        .filter((inv) => product.productType === 'custom_stitching' || inv.stockQty > 0)
-                        .map((inv) => inv.sizeCode)
-                    )
-                  )
-                );
-
-                return (
-                  <article
-                    key={product.id}
-                    className="group min-w-0 border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] flex flex-col justify-between overflow-hidden transition-colors hover:border-[#141413] dark:hover:border-[#F5F3EE]"
-                  >
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
-                        className="block w-full aspect-[3/4] bg-[#EFECE6] dark:bg-[#1E1E24] overflow-hidden cursor-pointer"
-                      >
-                        <SmartImage
-                          src={imageUrl}
-                          alt={product.name}
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                        />
-                      </button>
-
-                      <div className="p-3 sm:p-4 space-y-2.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
-                          className="block text-left w-full cursor-pointer min-w-0"
-                        >
-                          <h3 className="font-display text-base sm:text-lg font-medium leading-snug text-[#141413] dark:text-[#F5F3EE] line-clamp-2 break-words group-hover:text-[#8C1D2F] dark:group-hover:text-[#E06D7E] transition-colors">
-                            {product.name}
-                          </h3>
-                        </button>
-
-                        {availableSizes.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97] mr-0.5">
-                              Sizes
-                            </span>
-                            {availableSizes.map((sz) => (
-                              <span
-                                key={sz}
-                                className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-medium border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#1E1E24] text-[#141413] dark:text-[#F5F3EE]"
-                              >
-                                {sz}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {(() => {
-                          const unlockVal =
-                            product.taskCompletionPrice != null
-                              ? Math.round(Number(product.taskCompletionPrice)) + (product.variants[0]?.priceAdjustment ?? 0)
-                              : null;
-                          return isUnlocked ? (
-                            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-                              <div className="min-w-0">
-                                <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
-                                  Normal Dress Price
-                                </span>
-                                <span className="font-mono-tabular text-xs sm:text-sm text-[#8E8980] line-through">
-                                  {formatINR(originalPrice)}
-                                </span>
-                              </div>
-                              <div className="min-w-0 sm:text-right">
-                                <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#15803D] dark:text-[#86EFAC]">
-                                  ZENZE UNLOCK Price
-                                </span>
-                                <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#15803D] dark:text-[#86EFAC]">
-                                  {formatINR(activePrice)} · Unlocked
-                                </span>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex flex-wrap items-end justify-between gap-2 pt-2 border-t border-[#E8E4DC] dark:border-[#27272C]">
-                              <div className="min-w-0">
-                                <span className="block text-[10px] uppercase tracking-[0.12em] text-[#6B6862] dark:text-[#A39F97]">
-                                  Normal Dress Price
-                                </span>
-                                <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                                  {formatINR(originalPrice)}
-                                </span>
-                              </div>
-                              <div className="min-w-0 sm:text-right">
-                                <span className="block text-[10px] uppercase tracking-[0.12em] font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                                  ZENZE UNLOCK Price
-                                </span>
-                                <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#6B6862] dark:text-[#A39F97]">
-                                  {unlockVal !== null ? `${formatINR(unlockVal)} · 5 Levels` : 'Locked'}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    </div>
-
-                    <div className="px-3 sm:px-4 pb-3 sm:pb-4">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/product/${encodeURIComponent(product.slug)}`)}
-                        className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-[#141413] text-[#FAF9F7] dark:bg-[#F5F3EE] dark:text-[#141413] hover:bg-[#8C1D2F] hover:text-white dark:hover:bg-[#8C1D2F] dark:hover:text-white text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] transition-colors cursor-pointer"
-                      >
-                        <span>{isUnlocked ? 'View Unlocked Price' : 'Play 5 Mystery Levels'}</span>
-                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Full 50 Unique ZENZE Mystery Games Directory */}
-        <section className="pt-8 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.18em] text-[#8C1D2F] dark:text-[#E06D7E] font-semibold">
-                <Compass className="w-3.5 h-3.5" />
-                <span>Complete Vault Collection</span>
-              </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold">
-                50 Unique 3D Mystery Games · 50 Playable 3D Levels Each
-              </h2>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97] max-w-2xl">
-                Every 3D world features 50 escalating chapters — Level 1 is an accessible Easy tutorial chamber while Levels 2 through 50 advance through Hard, Very Hard, Extremely Hard, Brutal, and Level 50 Master Mystery.
-              </p>
-            </div>
-
-            <div className="relative w-full lg:w-72">
-              <Search className="w-4 h-4 text-[#8E8980] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={gameSearch}
-                onChange={(e) => setGameSearch(e.target.value)}
-                placeholder="Search 50 3D mystery games..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-[#E8E4DC] dark:border-[#27272C] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {(Object.keys(MECHANIC_LABELS) as Array<MysteryMechanicFamily | 'all'>).map((mech) => {
-              const active = mechanicFilter === mech;
-              return (
-                <button
-                  key={mech}
-                  type="button"
-                  onClick={() => setMechanicFilter(mech)}
-                  className={`px-3 py-1.5 text-[11px] font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#141413] text-white border-[#141413] dark:bg-[#F5F3EE] dark:text-[#141413] dark:border-[#F5F3EE]'
-                      : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C] text-[#57544F] dark:text-[#B5B0A8] hover:border-[#141413]'
-                  }`}
-                >
-                  {MECHANIC_LABELS[mech]}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {filteredCatalog.map((game) => (
-              <div
-                key={game.id}
-                className="p-4 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] space-y-2"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 min-w-0">
-                  <span className="font-mono-tabular text-[11px] font-bold text-[#8C1D2F] dark:text-[#E06D7E] break-words">
-                    3D GAME #{String(game.id).padStart(2, '0')} · {game.biome.toUpperCase()}
-                  </span>
-                  <span className="text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
-                    {game.category}
-                  </span>
-                </div>
-                <h3 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F3EE] break-words">
-                  {game.title}
-                </h3>
-                <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed break-words">
-                  {game.tagline}
-                </p>
-                <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#6B6862] dark:text-[#A39F97] font-mono-tabular">
-                  <span className="inline-flex items-center gap-1 min-w-0">
-                    <Layers className="w-3 h-3 shrink-0" />
-                    <span className="break-words">50 3D Levels (L1 Easy → L50 Master Mystery)</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 shrink-0">
-                    <Lightbulb className="w-3 h-3 shrink-0 text-[#B45309] dark:text-[#FCD34D]" />
-                    <span>3 Free Hints</span>
-                  </span>
                 </div>
               </div>
             ))}
           </div>
         </section>
       </div>
+
+      {previewGameId !== null && (
+        <UniqueGameViewport
+          previewOnly
+          previewGameId={previewGameId}
+          previewInitialLevel={1}
+          onClose={() => setPreviewGameId(null)}
+        />
+      )}
+
+      {ssSession && (
+        <SurvivalSprintGame
+          session={ssSession}
+          embeddedMode="catalog"
+          serverNowOffsetMs={ssOffsetMs}
+          onCompleteSession={async (sess, meta) => {
+            const key = readStoredSessionKey();
+            const res = await apiRequest<{ rewardPointsEarned: number }>('/api/survival-sprint/complete', {
+              method: 'POST',
+              token: customerToken || undefined,
+              headers: key ? { 'X-Zenze-Task-Session': key } : undefined,
+              body: {
+                sessionId: sess.sessionId,
+                collectiblesFound: meta.collectiblesFound,
+                puzzleSolved: meta.puzzleSolved,
+                doorCodeEntered: sess.doorCode,
+                stageReached: meta.stageReached,
+                proofToken: sess.completionNonce,
+              },
+            });
+            // Refresh catalogue best times & total points
+            const qs = key ? `?sessionKey=${encodeURIComponent(key)}` : '';
+            apiRequest<SurvivalSprintPublicCatalog>(`/api/survival-sprint/catalog${qs}`, {
+              token: customerToken || undefined,
+              headers: key ? { 'X-Zenze-Task-Session': key } : undefined,
+            })
+              .then((cat) => setSsCatalog(cat))
+              .catch(() => {});
+            return {
+              ok: true,
+              rewardPointsEarned: res.rewardPointsEarned,
+              message: `Earned +${res.rewardPointsEarned} points!`,
+            };
+          }}
+          onFailSession={async (sess, reason, meta) => {
+            const key = readStoredSessionKey();
+            try {
+              await apiRequest('/api/survival-sprint/fail', {
+                method: 'POST',
+                token: customerToken || undefined,
+                headers: key ? { 'X-Zenze-Task-Session': key } : undefined,
+                body: {
+                  sessionId: sess.sessionId,
+                  failReason: reason,
+                  stageReached: meta.stageReached,
+                  collectiblesFound: meta.collectiblesFound,
+                },
+              });
+            } catch {
+              // ignore
+            }
+          }}
+          onReviveSession={async (sess) => {
+            const key = readStoredSessionKey();
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+            };
+            if (key) headers['X-Zenze-Task-Session'] = key;
+            if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+            try {
+              const resp = await fetch('/api/survival-sprint/revive', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ sessionId: sess.sessionId }),
+              });
+              const data = (await resp.json().catch(() => ({}))) as {
+                error?: string;
+                expired?: boolean;
+                reviveLimitReached?: boolean;
+                reviveCount?: number;
+                maxRevives?: number;
+                revivesRemaining?: number;
+              };
+              if (!resp.ok) {
+                return {
+                  ok: false,
+                  expired: Boolean(data.expired),
+                  reviveLimitReached: Boolean(data.reviveLimitReached),
+                  error: data.error || 'Unable to revive right now.',
+                  reviveCount: data.reviveCount,
+                  maxRevives: data.maxRevives,
+                  revivesRemaining: data.revivesRemaining,
+                };
+              }
+              const nextRevives = data.reviveCount ?? (sess.reviveCount ?? 0) + 1;
+              const nextMax = data.maxRevives ?? sess.maxRevives ?? 5;
+              const nextRem = data.revivesRemaining ?? Math.max(0, nextMax - nextRevives);
+              setSsSession((prev) =>
+                prev && prev.sessionId === sess.sessionId
+                  ? {
+                      ...prev,
+                      reviveCount: nextRevives,
+                      maxRevives: nextMax,
+                      revivesRemaining: nextRem,
+                    }
+                  : prev
+              );
+              return {
+                ok: true,
+                reviveCount: nextRevives,
+                maxRevives: nextMax,
+                revivesRemaining: nextRem,
+              };
+            } catch {
+              return { ok: false, error: 'Network error while attempting revive.' };
+            }
+          }}
+          onRetry={() => void launchSurvivalSprint(ssSession.level.levelNumber)}
+          onNextLevel={(nextLvl) => void launchSurvivalSprint(nextLvl)}
+          onExit={() => setSsSession(null)}
+        />
+      )}
     </div>
   );
 }

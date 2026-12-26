@@ -720,3 +720,61 @@ create policy "cart_unlock_rewards_owner_or_admin" on public.zenze_cart_unlock_r
   for select using (user_id = auth.uid() or public.is_admin());
 
 
+
+-- =========================================================================
+-- SURVIVAL SPRINT (Hardcore 3D, 50 Levels) — Tables & RLS Policies
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS public.survival_sprint_levels (
+  level_number INTEGER PRIMARY KEY CHECK (level_number BETWEEN 1 AND 50),
+  title TEXT NOT NULL,
+  difficulty TEXT NOT NULL DEFAULT 'Hard',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  time_limit_sec INTEGER NOT NULL DEFAULT 420 CHECK (time_limit_sec BETWEEN 60 AND 1800),
+  reward_points INTEGER NOT NULL DEFAULT 100 CHECK (reward_points >= 0),
+  obstacle_speed_mult NUMERIC(4,2) NOT NULL DEFAULT 1.00,
+  theme_key TEXT NOT NULL DEFAULT 'obsidian_vault',
+  door_code_seed TEXT NOT NULL DEFAULT '4821',
+  subtitle TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  route_signature TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.survival_sprint_attempts (
+  id BIGSERIAL PRIMARY KEY,
+  session_id TEXT NOT NULL UNIQUE,
+  run_token TEXT,
+  user_id BIGINT,
+  session_key TEXT NOT NULL,
+  cart_id TEXT,
+  level_number INTEGER NOT NULL REFERENCES public.survival_sprint_levels(level_number),
+  status TEXT NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'completed', 'failed')),
+  fail_reason TEXT,
+  stage_reached INTEGER NOT NULL DEFAULT 1 CHECK (stage_reached BETWEEN 1 AND 5),
+  collectibles_found INTEGER NOT NULL DEFAULT 0 CHECK (collectibles_found BETWEEN 0 AND 5),
+  puzzle_solved BOOLEAN NOT NULL DEFAULT FALSE,
+  door_code TEXT NOT NULL,
+  completion_nonce TEXT NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ,
+  completion_duration_sec INTEGER,
+  reward_points_earned INTEGER NOT NULL DEFAULT 0,
+  day_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.survival_sprint_levels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.survival_sprint_attempts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS ss_levels_public_read ON public.survival_sprint_levels;
+CREATE POLICY ss_levels_public_read ON public.survival_sprint_levels
+  FOR SELECT USING (is_active = TRUE);
+
+DROP POLICY IF EXISTS ss_levels_admin_all ON public.survival_sprint_levels;
+CREATE POLICY ss_levels_admin_all ON public.survival_sprint_levels
+  FOR ALL USING ((auth.jwt() ->> 'role') = 'admin');
+
+DROP POLICY IF EXISTS ss_attempts_owner_read ON public.survival_sprint_attempts;
+CREATE POLICY ss_attempts_owner_read ON public.survival_sprint_attempts
+  FOR SELECT USING (auth.uid()::text = user_id::text OR (auth.jwt() ->> 'role') = 'admin');

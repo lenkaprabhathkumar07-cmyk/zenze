@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
 import { db, generateUnique7DigitOrderNumber, UPLOAD_ROOT } from './db.ts';
-import { validateAssignedGameId } from './gameLibraryService.ts';
 import {
   ADMIN_SESSION_COOKIE_NAME,
   CUSTOMER_SESSION_COOKIE_NAME,
   clearAdminSessionCookie,
   clearCustomerSessionCookie,
+  PRIMARY_ADMIN_EMAIL,
+  consumeAdminPasswordResetToken,
+  createAdminPasswordResetToken,
   extractBearerJti,
   getAdminSetupState,
   getAdminUserFromSessionCookie,
@@ -17,10 +19,8 @@ import {
   hashEnvSecretFingerprint,
   hashPassword,
   isAuthorizedAdminEmail,
-  isDevAdminBypassAllowed,
+  isEnvAdminActive,
   isStrongAdminPassword,
-  issueDevBypassAdminSession,
-  setAuthorizedAdminEmail,
   normalizeEnvEmail,
   normalizeEnvSecret,
   optionalAuth,
@@ -107,10 +107,6 @@ import {
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
 } from './mysteryService.ts';
-import {
-  calculateCartUnlockDiscountForLine,
-  redeemCartUnlockRewardForOrder,
-} from './cartUnlockService.ts';
 import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
@@ -172,6 +168,7 @@ import {
 import {
   getResendConfigStatus,
   sendAdminOrderEmailNotification,
+  sendAdminPasswordResetEmail,
   type AdminEmailEventType,
 } from './email.ts';
 import {
@@ -1191,7 +1188,7 @@ export function registerApiRoutes(app: Express): void {
       const taskKey = prodTasksEnabled
         ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
         : '';
-      const legacyTaskUnlocked =
+      const taskUnlocked =
         prodTasksEnabled &&
         (isProductUnlockedForCustomerOrSession({
           productId: Number(prod.id),
@@ -1201,7 +1198,6 @@ export function registerApiRoutes(app: Express): void {
           sessionKey: taskKey,
         }) ||
           (Boolean(taskKey) &&
-            !taskKey.startsWith('zk_cu_') &&
             Boolean(
               buildCustomerMysterySessionResponse({
                 productRow: prod,
@@ -1209,72 +1205,26 @@ export function registerApiRoutes(app: Express): void {
                 userId: req.user?.id ?? null,
               }).unlockedSpecialPrice
             )));
-      const qty = Math.max(1, Number(item.quantity) || 1);
-      const normalBreakdown = calculateCustomerPriceBreakdown({
+
+      const breakdown = calculateCustomerPriceBreakdown({
         productId: Number(prod.id),
         productType: prod.product_type as ProductType,
         categoryId: Number(prod.category_id),
         advancePercentage: Number(prod.advance_percentage),
         variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
-        quantity: qty,
+        quantity: Math.max(1, Number(item.quantity) || 1),
         deliveryMode,
         distanceKm,
         urgentStitching: false,
         premiumPackaging: false,
         includeDelivery: false,
         userId: req.user?.id ?? null,
-        taskUnlockedSpecialPrice: false,
+        taskUnlockedSpecialPrice: taskUnlocked,
       });
 
-      const cartUnlockCalc =
-        prodTasksEnabled && !legacyTaskUnlocked
-          ? calculateCartUnlockDiscountForLine({
-              productId: Number(prod.id),
-              quantity: qty,
-              unitNormalPrice: normalBreakdown.unitTotal,
-              userId: req.user?.id ?? null,
-              sessionKey: String(req.headers['x-zenze-task-session'] || taskKey || '').trim(),
-            })
-          : { discountedUnits: 0, totalDiscount: 0, discountPerUnit: 0, reward: null };
-
-      const taskUnlocked = legacyTaskUnlocked || cartUnlockCalc.totalDiscount > 0;
-      const baseBreakdown = legacyTaskUnlocked
-        ? calculateCustomerPriceBreakdown({
-            productId: Number(prod.id),
-            productType: prod.product_type as ProductType,
-            categoryId: Number(prod.category_id),
-            advancePercentage: Number(prod.advance_percentage),
-            variantPriceAdjustment: variant ? Number(variant.price_adjustment) : 0,
-            quantity: qty,
-            deliveryMode,
-            distanceKm,
-            urgentStitching: false,
-            premiumPackaging: false,
-            includeDelivery: false,
-            userId: req.user?.id ?? null,
-            taskUnlockedSpecialPrice: true,
-          })
-        : normalBreakdown;
-
-      const appliedCartUnlockDiscount =
-        !legacyTaskUnlocked && cartUnlockCalc.totalDiscount > 0
-          ? Math.min(baseBreakdown.lineTotal, Math.round(cartUnlockCalc.totalDiscount))
-          : 0;
-      const breakdown =
-        appliedCartUnlockDiscount > 0
-          ? {
-              ...baseBreakdown,
-              discountAmount: baseBreakdown.discountAmount + cartUnlockCalc.discountPerUnit,
-              lineTotal: Math.max(0, Math.round(baseBreakdown.lineTotal - appliedCartUnlockDiscount)),
-              remainingBalance: Math.max(0, Math.round(baseBreakdown.lineTotal - appliedCartUnlockDiscount)),
-            }
-          : baseBreakdown;
-
+      const qty = Math.max(1, Number(item.quantity) || 1);
       subtotal += (breakdown.baseDressPrice + breakdown.fabricPrice + breakdown.stitchingFee + breakdown.embroideryFee + breakdown.customizationFee) * qty;
-      discountTotal +=
-        legacyTaskUnlocked
-          ? breakdown.discountAmount * qty
-          : normalBreakdown.discountAmount * qty + appliedCartUnlockDiscount;
+      discountTotal += breakdown.discountAmount * qty;
       packagingTotal += breakdown.packagingCharge * qty;
       convenienceTotal += breakdown.convenienceCharge * qty;
       urgentStitchingTotal += breakdown.urgentStitchingCharge * qty;
@@ -1290,16 +1240,9 @@ export function registerApiRoutes(app: Express): void {
         sizeCode: item.sizeCode,
         quantity: qty,
         taskUnlocked,
-        normalLineTotal: normalBreakdown.lineTotal,
-        cartUnlockDiscount: appliedCartUnlockDiscount,
-        cartUnlockUnitsDiscounted: cartUnlockCalc.discountedUnits,
-        cartUnlockTier: cartUnlockCalc.reward?.discountTier || null,
-        cartUnlockExpiresAt: cartUnlockCalc.reward?.expiresAt || null,
         breakdown,
       };
     });
-
-    const cartUnlockDiscountTotal = itemBreakdowns.reduce((s, ib) => s + (ib.cartUnlockDiscount || 0), 0);
 
     const couponDiscountTotal = 0;
     const appliedCouponCode = '';
@@ -1318,7 +1261,6 @@ export function registerApiRoutes(app: Express): void {
       items: itemBreakdowns,
       subtotal,
       discountTotal,
-      cartUnlockDiscountTotal,
       couponDiscountTotal,
       couponCode: appliedCouponCode,
       couponTitle,
@@ -1642,19 +1584,6 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/auth/admin/session', (req: Request, res: Response) => {
     const session = getAdminUserFromSessionCookie(req);
     if (!session) {
-      if (isDevAdminBypassAllowed()) {
-        const devSession = issueDevBypassAdminSession();
-        if (devSession) {
-          setAdminSessionCookie(req, res, devSession.token);
-          res.json({
-            authenticated: true,
-            token: devSession.token,
-            user: devSession.user,
-            devBypass: true,
-          });
-          return;
-        }
-      }
       if (req.headers.cookie && req.headers.cookie.includes('zenze_admin_session=')) {
         clearAdminSessionCookie(req, res);
       }
@@ -1722,18 +1651,8 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'Provide a valid administrator email address.' });
       return;
     }
-    const configuredEmail = getAuthorizedAdminEmail();
-    if (configuredEmail && cleanEmail !== configuredEmail) {
-      recordSecurityEvent({
-        eventType: 'admin_login_failed',
-        severity: 'warn',
-        actorEmail: cleanEmail,
-        ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
-        userAgent: String(req.headers['user-agent'] || ''),
-        path: req.path,
-        detail: 'Blocked admin setup attempt for unauthorized email.',
-      });
-      res.status(403).json({ error: 'This email address is not authorized for Admin access.' });
+    if (cleanEmail !== PRIMARY_ADMIN_EMAIL) {
+      res.status(403).json({ error: 'Only the designated owner administrator email can claim this account.' });
       return;
     }
     const pwCheck = isStrongAdminPassword(rawPass);
@@ -1742,47 +1661,47 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const hash = hashPassword(rawPass);
+    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
     let adminId = 0;
-    let claimConflict: 'already_claimed' | 'customer_exists' | null = null;
-    db.exec('BEGIN IMMEDIATE');
     try {
-      const existingAdmin = db.prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1`).get();
-      if (existingAdmin) {
-        claimConflict = 'already_claimed';
-      } else {
-        const existingUser = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
-        if (existingUser) {
-          claimConflict = 'customer_exists';
-        } else {
-          const hash = hashPassword(rawPass);
-          const info = db
-            .prepare(`INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, ?, '', ?, 'admin', 1)`)
-            .run(cleanEmail, cleanName, hash);
-          adminId = Number(info.lastInsertRowid);
-          setAuthorizedAdminEmail(cleanEmail);
-        }
+      db.exec('BEGIN IMMEDIATE');
+      const lockedState = getAdminSetupState();
+      if (!lockedState.requiresSetup) {
+        db.exec('ROLLBACK');
+        res.status(403).json({ error: 'Admin account is already configured.' });
+        return;
       }
+      const existing = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
+      if (existing) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Email is already registered as a customer account.' });
+        return;
+      }
+      const info = db
+        .prepare(`INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, ?, '', ?, 'admin', 1)`)
+        .run(cleanEmail, cleanName, hash);
+      adminId = Number(info.lastInsertRowid);
+      if (envPass) {
+        db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
+          'admin_env_override_fingerprint',
+          JSON.stringify({ fp: hashEnvSecretFingerprint(envPass), claimedAt: new Date().toISOString() })
+        );
+      }
+      db.prepare(`DELETE FROM admin_mfa`).run();
       db.exec('COMMIT');
     } catch (err) {
       try {
         db.exec('ROLLBACK');
       } catch {
-        // ignore
+        // ignore rollback error
       }
       throw err;
     }
 
-    if (claimConflict === 'already_claimed') {
-      res.status(403).json({ error: 'Admin account is already configured.' });
-      return;
-    }
-    if (claimConflict === 'customer_exists') {
-      res.status(409).json({ error: 'Email is already registered as a customer account.' });
-      return;
-    }
-
-    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
-    const ua = String(req.headers['user-agent'] || '');
+    clearAdminLoginFailures(cleanEmail, ip);
     const token = signAuthToken(
       { id: adminId, email: cleanEmail, role: 'admin' },
       { ipHash: hashClientIp(ip), userAgent: ua }
@@ -1907,8 +1826,10 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    if (envPass && envEmail.includes('@') && !envSecretOverridden) {
+    let matchedEnvAdminEmail = false;
+    if (envPass && envEmail === PRIMARY_ADMIN_EMAIL && isEnvAdminActive() && !envSecretOverridden) {
       const emailMatches = envEmail === cleanEmail;
+      matchedEnvAdminEmail = emailMatches;
       const passBuf = Buffer.from(rawPass, 'utf8');
       const envBuf = Buffer.from(envPass, 'utf8');
       const passMatches = passBuf.length === envBuf.length && crypto.timingSafeEqual(passBuf, envBuf);
@@ -1979,7 +1900,12 @@ export function registerApiRoutes(app: Express): void {
       .get(cleanEmail) as Record<string, unknown> | undefined;
 
     if (!dbAdminRow) {
-      const fail = recordAdminLoginFailure(cleanEmail, ip, ua, 'invalid_account');
+      const fail = recordAdminLoginFailure(
+        cleanEmail,
+        ip,
+        ua,
+        matchedEnvAdminEmail ? 'invalid_password' : 'invalid_account'
+      );
       res.status(fail.lockedOut ? 429 : 401).json({
         error: fail.lockedOut
           ? 'Too many failed attempts. Admin login is temporarily locked for 15 minutes.'
@@ -2137,7 +2063,10 @@ export function registerApiRoutes(app: Express): void {
     const curBuf = Buffer.from(rawCurrent, 'utf8');
     const envBuf = Buffer.from(envPass, 'utf8');
     const matchesEnv =
-      envPass.length > 0 && curBuf.length === envBuf.length && crypto.timingSafeEqual(curBuf, envBuf);
+      isEnvAdminActive() &&
+      envPass.length > 0 &&
+      curBuf.length === envBuf.length &&
+      crypto.timingSafeEqual(curBuf, envBuf);
 
     if (!matchesDb && !matchesEnv) {
       res.status(401).json({ error: 'Current administrator password is incorrect.' });
@@ -2187,6 +2116,201 @@ export function registerApiRoutes(app: Express): void {
         phone: adminRow.phone || '',
         role: 'admin',
       },
+    });
+  });
+
+  // In-memory cooldown to prevent spamming admin password reset emails (per process)
+  const adminResetCooldownMap = new Map<string, number>();
+
+  app.post('/api/auth/admin/forgot-password', async (req: Request, res: Response) => {
+    const { email } = req.body as { email?: string };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      res.status(400).json({ error: 'Enter a valid administrator email address.' });
+      return;
+    }
+
+    const now = Date.now();
+    const lastSent = adminResetCooldownMap.get(ip) || 0;
+    if (now - lastSent < 45_000) {
+      res.status(429).json({ error: 'Please wait a moment before requesting another reset link.' });
+      return;
+    }
+    adminResetCooldownMap.set(ip, now);
+
+    const authorizedEmail = getAuthorizedAdminEmail();
+    const emailMatches = cleanEmail === authorizedEmail;
+    const resendStatus = getResendConfigStatus();
+    const emailReady = resendStatus.hasApiKey && resendStatus.hasFromEmail;
+    const neutralMessage =
+      'If that email matches the authorized administrator account, a single-use password reset link has been sent.';
+
+    if (!emailMatches) {
+      recordSecurityEvent({
+        eventType: 'admin_password_reset_requested',
+        severity: 'warn',
+        actorEmail: cleanEmail,
+        ip,
+        userAgent: ua,
+        path: req.path,
+        detail: 'Password reset requested for a non-authorized email address.',
+      });
+      res.json({ ok: true, emailConfigured: emailReady, message: neutralMessage });
+      return;
+    }
+
+    if (!emailReady) {
+      recordSecurityEvent({
+        eventType: 'admin_password_reset_requested',
+        severity: 'warn',
+        actorEmail: cleanEmail,
+        ip,
+        userAgent: ua,
+        path: req.path,
+        detail: 'Password reset requested but outbound email delivery is not configured.',
+      });
+      res.json({
+        ok: true,
+        emailConfigured: false,
+        message:
+          'Password reset email is not configured on this server yet. Configure RESEND_API_KEY and RESEND_FROM_EMAIL in server secrets, or reset your password via Change Password (when signed in) or the server admin reset tool.',
+      });
+      return;
+    }
+
+    const { token } = createAdminPasswordResetToken(cleanEmail);
+    const configuredAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const baseUrl = configuredAppUrl || (host ? `${proto}://${host}` : '');
+    const resetUrl = `${baseUrl}/admin?reset_token=${encodeURIComponent(token)}`;
+
+    const result = await sendAdminPasswordResetEmail(cleanEmail, resetUrl);
+    recordSecurityEvent({
+      eventType: 'admin_password_reset_requested',
+      severity: 'info',
+      actorEmail: cleanEmail,
+      ip,
+      userAgent: ua,
+      path: req.path,
+      detail: result.sent
+        ? 'Single-use admin password reset link emailed successfully.'
+        : 'Admin password reset email failed to send.',
+    });
+
+    if (!result.sent) {
+      res.json({
+        ok: true,
+        emailConfigured: result.configured,
+        message:
+          'We could not deliver the reset email right now. Please check your email provider settings or try again shortly.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, emailConfigured: true, message: neutralMessage });
+  });
+
+  app.post('/api/auth/admin/reset-password', (req: Request, res: Response) => {
+    const { token, newPassword } = req.body as { token?: string; newPassword?: string };
+    const rawToken = String(token || '').trim();
+    const rawNew = String(newPassword || '');
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+
+    if (!rawToken) {
+      res.status(400).json({ error: 'Password reset token is required.' });
+      return;
+    }
+
+    const pwCheck = isStrongAdminPassword(rawNew);
+    if (!pwCheck.valid) {
+      res.status(400).json({ error: pwCheck.error || 'Use a stronger administrator password.' });
+      return;
+    }
+
+    let targetAdminId = 0;
+    let verifiedEmail = '';
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const verified = consumeAdminPasswordResetToken(rawToken);
+      if (!verified.ok) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: verified.error });
+        return;
+      }
+      verifiedEmail = verified.email;
+
+      if (verifiedEmail !== getAuthorizedAdminEmail()) {
+        db.exec('ROLLBACK');
+        res.status(403).json({ error: 'Reset link does not match the authorized administrator account.' });
+        return;
+      }
+
+      const existingAdmin = db
+        .prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND role = 'admin' LIMIT 1`)
+        .get(verifiedEmail) as { id: number } | undefined;
+
+      const hashed = hashPassword(rawNew);
+      if (existingAdmin) {
+        db.prepare(`UPDATE users SET password_hash = ?, is_active = 1, updated_at = datetime('now') WHERE id = ? AND role = 'admin'`).run(
+          hashed,
+          existingAdmin.id
+        );
+        targetAdminId = Number(existingAdmin.id);
+      } else {
+        const nonAdminConflict = db
+          .prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)
+          .get(verifiedEmail) as { id: number } | undefined;
+        if (nonAdminConflict) {
+          db.exec('ROLLBACK');
+          res.status(409).json({ error: 'Email is registered as a non-admin account.' });
+          return;
+        }
+        const info = db
+          .prepare(`INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, 'ZENZE Owner', '', ?, 'admin', 1)`)
+          .run(verifiedEmail, hashed);
+        targetAdminId = Number(info.lastInsertRowid);
+      }
+
+      const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+      if (envPass) {
+        db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
+          'admin_env_override_fingerprint',
+          JSON.stringify({ fp: hashEnvSecretFingerprint(envPass), resetAt: new Date().toISOString() })
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+
+    revokeAllAdminSessions(null, 'admin_password_reset');
+    clearAdminLoginFailures(verifiedEmail, ip);
+    clearAdminSessionCookie(req, res);
+    recordSecurityEvent({
+      eventType: 'admin_password_reset_completed',
+      severity: 'warn',
+      actorUserId: targetAdminId,
+      actorEmail: verifiedEmail,
+      ip,
+      userAgent: ua,
+      path: req.path,
+      detail: 'Administrator password was reset via single-use recovery link and all previous sessions revoked.',
+      sendAlert: true,
+    });
+
+    res.json({
+      reset: true,
+      message: 'Your administrator password has been updated. Please sign in with your new password.',
     });
   });
 
@@ -2949,7 +3073,6 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const ifNotExists = Boolean(b.ifNotExists);
     const existing = db
       .prepare(
         `SELECT id, quantity FROM cart_items
@@ -2959,16 +3082,6 @@ export function registerApiRoutes(app: Express): void {
       .get(req.user!.id, productId, variantId, sizeCode, urgentStitching, premiumPackaging, taskSessionKey) as
       | { id: number; quantity: number }
       | undefined;
-
-    if (existing && ifNotExists) {
-      res.json({
-        duplicate: true,
-        existingItemId: existing.id,
-        existingQuantity: existing.quantity,
-        items: loadHydratedUserCart(req.user!.id),
-      });
-      return;
-    }
 
     const targetQty = existing ? existing.quantity + Math.max(1, Math.floor(quantity || 1)) : Math.max(1, Math.floor(quantity || 1));
     const clampedQty = clampCartItemStock(productId, variantId, sizeCode, targetQty);
@@ -3537,7 +3650,7 @@ export function registerApiRoutes(app: Express): void {
         const taskKey = prodTasksEnabled
           ? String(item.taskSessionKey || req.headers['x-zenze-task-session'] || '').trim()
           : '';
-        const legacyTaskUnlocked =
+        const taskUnlocked =
           prodTasksEnabled &&
           (isProductUnlockedForCustomerOrSession({
             productId: Number(prod.id),
@@ -3547,7 +3660,6 @@ export function registerApiRoutes(app: Express): void {
             sessionKey: taskKey,
           }) ||
             (Boolean(taskKey) &&
-              !taskKey.startsWith('zk_cu_') &&
               Boolean(
                 buildCustomerMysterySessionResponse({
                   productRow: prod,
@@ -3555,6 +3667,13 @@ export function registerApiRoutes(app: Express): void {
                   userId: req.user!.id,
                 }).unlockedSpecialPrice
               )));
+        if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
+          res.status(403).json({
+            error: `Complete all 5 ZENZE Mystery Game levels before ordering ${String(prod.name)} at the special price.`,
+          });
+          return;
+        }
+
         const normalBreakdown = calculateCustomerPriceBreakdown({
           productId: Number(prod.id),
           productType: prod.product_type as ProductType,
@@ -3571,30 +3690,7 @@ export function registerApiRoutes(app: Express): void {
           taskUnlockedSpecialPrice: false,
         });
 
-        const cartUnlockCalc =
-          prodTasksEnabled && !legacyTaskUnlocked
-            ? calculateCartUnlockDiscountForLine({
-                productId: Number(prod.id),
-                quantity: qty,
-                unitNormalPrice: normalBreakdown.unitTotal,
-                userId: req.user!.id,
-                sessionKey: String(req.headers['x-zenze-task-session'] || taskKey || '').trim(),
-              })
-            : { discountedUnits: 0, totalDiscount: 0, discountPerUnit: 0, reward: null };
-
-        const taskUnlocked = legacyTaskUnlocked || cartUnlockCalc.totalDiscount > 0;
-        if (prodTasksEnabled && requestedSpecial && !taskUnlocked) {
-          res.status(403).json({
-            error: `Complete all 5 ZENZE Mystery Game levels before ordering ${String(prod.name)} at the special price.`,
-          });
-          return;
-        }
-
-        const appliedCartUnlockDiscount =
-          !legacyTaskUnlocked && cartUnlockCalc.totalDiscount > 0
-            ? Math.min(normalBreakdown.lineTotal, Math.round(cartUnlockCalc.totalDiscount))
-            : 0;
-        const effectiveLineTotal = legacyTaskUnlocked
+        const breakdown = taskUnlocked
           ? calculateCustomerPriceBreakdown({
               productId: Number(prod.id),
               productType: prod.product_type as ProductType,
@@ -3610,15 +3706,7 @@ export function registerApiRoutes(app: Express): void {
               userId: req.user!.id,
               taskUnlockedSpecialPrice: true,
             })
-          : appliedCartUnlockDiscount > 0
-            ? {
-                ...normalBreakdown,
-                discountAmount: normalBreakdown.discountAmount + cartUnlockCalc.discountPerUnit,
-                lineTotal: Math.max(0, Math.round(normalBreakdown.lineTotal - appliedCartUnlockDiscount)),
-                remainingBalance: Math.max(0, Math.round(normalBreakdown.lineTotal - appliedCartUnlockDiscount)),
-              }
-            : normalBreakdown;
-        const breakdown = effectiveLineTotal;
+          : normalBreakdown;
 
         subtotal +=
           (breakdown.baseDressPrice +
@@ -3627,9 +3715,7 @@ export function registerApiRoutes(app: Express): void {
             breakdown.embroideryFee +
             breakdown.customizationFee) *
           qty;
-        discountTotal += legacyTaskUnlocked
-          ? breakdown.discountAmount * qty
-          : normalBreakdown.discountAmount * qty + appliedCartUnlockDiscount;
+        discountTotal += breakdown.discountAmount * qty;
         taxTotal += breakdown.taxAmount;
         deliveryCharge += breakdown.deliveryCharge;
         packagingCharge += breakdown.packagingCharge * qty;
@@ -3646,12 +3732,7 @@ export function registerApiRoutes(app: Express): void {
           pricingMode: taskUnlocked ? ('task_completion' as const) : ('normal' as const),
           tasksEnabledSnapshot: prodTasksEnabled ? 1 : 0,
           normalUnitPrice: normalBreakdown.unitTotal,
-          specialUnitPrice:
-            legacyTaskUnlocked
-              ? breakdown.unitTotal
-              : appliedCartUnlockDiscount > 0
-                ? Math.max(0, Math.round(breakdown.lineTotal / qty))
-                : null,
+          specialUnitPrice: taskUnlocked ? breakdown.unitTotal : null,
           taskKey,
         } as unknown as (typeof preparedItems)[number]);
       }
@@ -3880,15 +3961,6 @@ export function registerApiRoutes(app: Express): void {
             item.specialUnitPrice
           );
           const orderItemId = Number(itemRes.lastInsertRowid);
-          if (item.pricingMode === 'task_completion') {
-            redeemCartUnlockRewardForOrder({
-              productId: Number(item.product.id),
-              quantity: Number(item.input.quantity || 1),
-              orderId: createdOrderId,
-              userId: req.user!.id,
-              sessionKey: String(req.headers['x-zenze-task-session'] || item.taskKey || '').trim(),
-            });
-          }
 
           persistedItems.push({
             id: orderItemId,
@@ -5629,42 +5701,11 @@ export function registerApiRoutes(app: Express): void {
             Number(b.taskCompletionPrice) > 0
           ? Math.round(Number(b.taskCompletionPrice))
           : null;
-      const createAssignedGameCheck = validateAssignedGameId(b.assignedGameId);
-      if (!createAssignedGameCheck.ok) {
-        res.status(400).json({ error: createAssignedGameCheck.error });
-        return;
-      }
-      const createAssignedGameId = createAssignedGameCheck.gameId;
 
-      const rawUnlockDiscounts =
-        b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
-          ? (b.unlockDiscounts as Record<string, unknown>)
-          : null;
-      const cleanBand = (val: unknown, label: string): { n: number; err?: string } => {
-        if (val === undefined || val === null || val === '') return { n: 0 };
-        const n = Math.round(Number(val));
-        if (!Number.isFinite(n) || n < 0) return { n: 0, err: `${label} cannot be negative.` };
-        if (plannedSellingPrice > 0 && n > plannedSellingPrice) {
-          return { n: 0, err: `${label} (₹${n}) cannot exceed the selling price (₹${Math.round(plannedSellingPrice)}).` };
-        }
-        return { n };
-      };
-      const udU2 = cleanBand(rawUnlockDiscounts?.under2m, '0 to <2 min discount');
-      if (udU2.err) { res.status(400).json({ error: udU2.err }); return; }
-      const ud25 = cleanBand(rawUnlockDiscounts?.between2And5m, '2 to <5 min discount');
-      if (ud25.err) { res.status(400).json({ error: ud25.err }); return; }
-      const ud56 = cleanBand(rawUnlockDiscounts?.between5And6m, '5 to <6 min discount');
-      if (ud56.err) { res.status(400).json({ error: ud56.err }); return; }
-      const ud67 = cleanBand(rawUnlockDiscounts?.between6And7m, '6 to 7 min discount');
-      if (ud67.err) { res.status(400).json({ error: ud67.err }); return; }
-      const udA7 = cleanBand(rawUnlockDiscounts?.after7m, 'After 7 min discount');
-      if (udA7.err) { res.status(400).json({ error: udA7.err }); return; }
-      const hasAnyUnlockBand = udU2.n > 0 || ud25.n > 0 || ud56.n > 0 || ud67.n > 0 || udA7.n > 0;
-
-      if (requestedTasksEnabled && !hasAnyUnlockBand) {
+      if (requestedTasksEnabled) {
         if (rawCreateTaskPrice === null || rawCreateTaskPrice <= 0 || rawCreateTaskPrice >= plannedSellingPrice) {
           res.status(400).json({
-            error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
+            error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
           });
           return;
         }
@@ -5704,8 +5745,7 @@ export function registerApiRoutes(app: Express): void {
           `INSERT INTO products (
             slug, product_code, supplier_id, supplier_name, supplier_contact,
             name, product_type, category_id, collection_name, description,
-            tasks_enabled, task_completion_price, assigned_game_id,
-            unlock_discount_under_2m, unlock_discount_2_to_5m, unlock_discount_5_to_6m, unlock_discount_6_to_7m, unlock_discount_after_7m,
+            tasks_enabled, task_completion_price,
             is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
             fabric_name, dress_model, price_display_mode, fabric_composition, fabric_quality, dress_material,
@@ -5713,7 +5753,7 @@ export function registerApiRoutes(app: Express): void {
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -5728,12 +5768,6 @@ export function registerApiRoutes(app: Express): void {
           String(b.description || ''),
           requestedTasksEnabled ? 1 : 0,
           rawCreateTaskPrice,
-          createAssignedGameId,
-          udU2.n,
-          ud25.n,
-          ud56.n,
-          ud67.n,
-          udA7.n,
           effectivePublished,
           b.isTrending ? 1 : 0,
           b.isNewArrival ? 1 : 0,
@@ -6095,51 +6129,25 @@ export function registerApiRoutes(app: Express): void {
           ? Number(existing.task_completion_price)
           : null;
 
-    const existingPricingRowForUd = db.prepare(`SELECT selling_price, customer_dress_price, company_profit, delivery_charges FROM product_pricing WHERE product_id = ?`).get(productId) as
-      | { selling_price: number; customer_dress_price?: number | null; company_profit?: number | null; delivery_charges?: number | null }
-      | undefined;
-    const incomingPricingForUd = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
-    const hasIncomingSimpleUd =
-      incomingPricingForUd?.customerDressPrice !== undefined &&
-      incomingPricingForUd.customerDressPrice !== null &&
-      incomingPricingForUd.customerDressPrice !== '';
-    const effectiveSellingForUd = hasIncomingSimpleUd
-      ? Math.max(0, Number(incomingPricingForUd!.customerDressPrice) || 0) +
-        Math.max(0, Number(incomingPricingForUd!.companyProfit ?? incomingPricingForUd!.companyCommission ?? 0) || 0) +
-        Math.max(0, Number(incomingPricingForUd!.deliveryCharges ?? incomingPricingForUd!.deliveryExpense ?? 0) || 0)
-      : incomingPricingForUd?.sellingPrice !== undefined && incomingPricingForUd.sellingPrice !== ''
-        ? Number(incomingPricingForUd.sellingPrice)
-        : Number(existingPricingRowForUd?.selling_price ?? 499);
-
-    const rawUpdUd =
-      b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
-        ? (b.unlockDiscounts as Record<string, unknown>)
-        : null;
-    const cleanUpdBand = (val: unknown, fallback: number, label: string): { n: number; err?: string } => {
-      if (val === undefined || val === null || val === '') return { n: fallback };
-      const n = Math.round(Number(val));
-      if (!Number.isFinite(n) || n < 0) return { n: fallback, err: `${label} cannot be negative.` };
-      if (effectiveSellingForUd > 0 && n > effectiveSellingForUd) {
-        return { n: fallback, err: `${label} (₹${n}) cannot exceed the selling price (₹${Math.round(effectiveSellingForUd)}).` };
-      }
-      return { n };
-    };
-    const nextUdU2 = cleanUpdBand(rawUpdUd?.under2m, Number(existing.unlock_discount_under_2m || 0), '0 to <2 min discount');
-    if (nextUdU2.err) { res.status(400).json({ error: nextUdU2.err }); return; }
-    const nextUd25 = cleanUpdBand(rawUpdUd?.between2And5m, Number(existing.unlock_discount_2_to_5m || 0), '2 to <5 min discount');
-    if (nextUd25.err) { res.status(400).json({ error: nextUd25.err }); return; }
-    const nextUd56 = cleanUpdBand(rawUpdUd?.between5And6m, Number(existing.unlock_discount_5_to_6m || 0), '5 to <6 min discount');
-    if (nextUd56.err) { res.status(400).json({ error: nextUd56.err }); return; }
-    const nextUd67 = cleanUpdBand(rawUpdUd?.between6And7m, Number(existing.unlock_discount_6_to_7m || 0), '6 to 7 min discount');
-    if (nextUd67.err) { res.status(400).json({ error: nextUd67.err }); return; }
-    const nextUdA7 = cleanUpdBand(rawUpdUd?.after7m, Number(existing.unlock_discount_after_7m || 0), 'After 7 min discount');
-    if (nextUdA7.err) { res.status(400).json({ error: nextUdA7.err }); return; }
-    const hasAnyUpdBand = nextUdU2.n > 0 || nextUd25.n > 0 || nextUd56.n > 0 || nextUd67.n > 0 || nextUdA7.n > 0;
-
-    if (nextTasksEnabled === 1 && !hasAnyUpdBand) {
-      if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSellingForUd) {
+    if (nextTasksEnabled === 1) {
+      const existingPricingRow = db.prepare(`SELECT selling_price, customer_dress_price, company_profit, delivery_charges FROM product_pricing WHERE product_id = ?`).get(productId) as
+        | { selling_price: number; customer_dress_price?: number | null; company_profit?: number | null; delivery_charges?: number | null }
+        | undefined;
+      const incomingPricing = b.pricing && typeof b.pricing === 'object' ? (b.pricing as Record<string, unknown>) : null;
+      const hasIncomingSimple =
+        incomingPricing?.customerDressPrice !== undefined &&
+        incomingPricing.customerDressPrice !== null &&
+        incomingPricing.customerDressPrice !== '';
+      const effectiveSelling = hasIncomingSimple
+        ? Math.max(0, Number(incomingPricing!.customerDressPrice) || 0) +
+          Math.max(0, Number(incomingPricing!.companyProfit ?? incomingPricing!.companyCommission ?? 0) || 0) +
+          Math.max(0, Number(incomingPricing!.deliveryCharges ?? incomingPricing!.deliveryExpense ?? 0) || 0)
+        : incomingPricing?.sellingPrice !== undefined && incomingPricing.sellingPrice !== ''
+          ? Number(incomingPricing.sellingPrice)
+          : Number(existingPricingRow?.selling_price ?? 499);
+      if (nextTaskCompletionPrice === null || nextTaskCompletionPrice <= 0 || nextTaskCompletionPrice >= effectiveSelling) {
         res.status(400).json({
-          error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
+          error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
         });
         return;
       }
@@ -6165,27 +6173,10 @@ export function registerApiRoutes(app: Express): void {
         ? String(b.dressModel || '').trim().slice(0, 160)
         : String(existing.dress_model || '');
 
-    const nextAssignedGameCheck =
-      b.assignedGameId !== undefined
-        ? validateAssignedGameId(b.assignedGameId)
-        : ({
-            ok: true as const,
-            gameId:
-              existing.assigned_game_id !== null && existing.assigned_game_id !== undefined
-                ? Number(existing.assigned_game_id)
-                : null,
-          });
-    if (!nextAssignedGameCheck.ok) {
-      res.status(400).json({ error: nextAssignedGameCheck.error });
-      return;
-    }
-    const nextAssignedGameId = nextAssignedGameCheck.gameId;
-
     db.prepare(
       `UPDATE products SET
         name = ?, product_type = ?, category_id = ?, collection_name = ?, description = ?,
-        tasks_enabled = ?, task_completion_price = ?, assigned_game_id = ?,
-        unlock_discount_under_2m = ?, unlock_discount_2_to_5m = ?, unlock_discount_5_to_6m = ?, unlock_discount_6_to_7m = ?, unlock_discount_after_7m = ?,
+        tasks_enabled = ?, task_completion_price = ?,
         supplier_id = ?, supplier_name = ?, supplier_contact = ?,
         is_published = ?, is_trending = ?, is_new_arrival = ?, is_best_seller = ?, four_day_guarantee_enabled = ?, style_tags_json = ?, estimated_stitching_days = ?,
         approval_status = ?,
@@ -6206,12 +6197,6 @@ export function registerApiRoutes(app: Express): void {
       String(b.description ?? existing.description),
       nextTasksEnabled,
       nextTaskCompletionPrice,
-      nextAssignedGameId,
-      nextUdU2.n,
-      nextUd25.n,
-      nextUd56.n,
-      nextUd67.n,
-      nextUdA7.n,
       supplierInfo.supplierId,
       supplierInfo.supplierName,
       supplierInfo.supplierContact,
@@ -6527,59 +6512,19 @@ export function registerApiRoutes(app: Express): void {
       : b.sellingPrice !== undefined
         ? Number(b.sellingPrice)
         : Number(prevPricing?.selling_price ?? 499);
-    const rawCostingUd =
-      b.unlockDiscounts && typeof b.unlockDiscounts === 'object'
-        ? (b.unlockDiscounts as Record<string, unknown>)
-        : null;
-    const cleanCostingBand = (val: unknown, fallback: number, label: string): { n: number; err?: string } => {
-      if (val === undefined || val === null || val === '') return { n: fallback };
-      const n = Math.round(Number(val));
-      if (!Number.isFinite(n) || n < 0) return { n: fallback, err: `${label} cannot be negative.` };
-      if (effectiveCostingSelling > 0 && n > effectiveCostingSelling) {
-        return { n: fallback, err: `${label} (₹${n}) cannot exceed selling price (₹${Math.round(effectiveCostingSelling)}).` };
-      }
-      return { n };
-    };
-    const cU2 = cleanCostingBand(rawCostingUd?.under2m, Number(existing.unlock_discount_under_2m || 0), '0 to <2 min discount');
-    if (cU2.err) { res.status(400).json({ error: cU2.err }); return; }
-    const c25 = cleanCostingBand(rawCostingUd?.between2And5m, Number(existing.unlock_discount_2_to_5m || 0), '2 to <5 min discount');
-    if (c25.err) { res.status(400).json({ error: c25.err }); return; }
-    const c56 = cleanCostingBand(rawCostingUd?.between5And6m, Number(existing.unlock_discount_5_to_6m || 0), '5 to <6 min discount');
-    if (c56.err) { res.status(400).json({ error: c56.err }); return; }
-    const c67 = cleanCostingBand(rawCostingUd?.between6And7m, Number(existing.unlock_discount_6_to_7m || 0), '6 to 7 min discount');
-    if (c67.err) { res.status(400).json({ error: c67.err }); return; }
-    const cA7 = cleanCostingBand(rawCostingUd?.after7m, Number(existing.unlock_discount_after_7m || 0), 'After 7 min discount');
-    if (cA7.err) { res.status(400).json({ error: cA7.err }); return; }
-    const hasCostingBand = cU2.n > 0 || c25.n > 0 || c56.n > 0 || c67.n > 0 || cA7.n > 0;
-
-    if (
-      nextTasksEnabled === 1 &&
-      !hasCostingBand &&
-      (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)
-    ) {
+    if (nextTasksEnabled === 1 && (costingTaskPrice === null || costingTaskPrice <= 0 || costingTaskPrice >= effectiveCostingSelling)) {
       res.status(400).json({
-        error: 'When ZENZE UNLOCK is enabled, enter at least one time-band discount (or a valid Special Price lower than selling price).',
+        error: 'When Tasks & Games is enabled, enter a Special Price greater than ₹0 and lower than the normal selling price.',
       });
       return;
     }
 
-    if (
-      b.taskCompletionPrice !== undefined ||
-      rawCostingUd !== null ||
-      (canControlTasks && b.tasksEnabled !== undefined)
-    ) {
-      db.prepare(
-        `UPDATE products
-         SET tasks_enabled = ?,
-             task_completion_price = ?,
-             unlock_discount_under_2m = ?,
-             unlock_discount_2_to_5m = ?,
-             unlock_discount_5_to_6m = ?,
-             unlock_discount_6_to_7m = ?,
-             unlock_discount_after_7m = ?,
-             updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(nextTasksEnabled, costingTaskPrice, cU2.n, c25.n, c56.n, c67.n, cA7.n, productId);
+    if (b.taskCompletionPrice !== undefined || (canControlTasks && b.tasksEnabled !== undefined)) {
+      db.prepare(`UPDATE products SET tasks_enabled = ?, task_completion_price = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        nextTasksEnabled,
+        costingTaskPrice,
+        productId
+      );
     }
 
     const computed = computeProductCostSummary({

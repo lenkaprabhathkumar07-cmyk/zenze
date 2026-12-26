@@ -396,3 +396,52 @@ export async function sendAdminOrderEmailNotification(params: {
     return null;
   }
 }
+
+export async function sendAdminPasswordResetEmail(
+  recipientEmail: string,
+  resetUrl: string
+): Promise<{ sent: boolean; configured: boolean; error?: string }> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = (process.env.RESEND_FROM_EMAIL || '').trim();
+  if (!apiKey || !fromEmail) {
+    return { sent: false, configured: false, error: 'Email delivery is not configured.' };
+  }
+  const safeUrl = escapeHtml(resetUrl);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [recipientEmail],
+        subject: 'ZENZE Admin — Reset Your Password',
+        text: `A password reset was requested for your ZENZE Admin account.\n\nUse this single-use link (expires in 15 minutes):\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e8e4dc;border-radius:12px;">
+          <h2 style="margin:0 0 12px;color:#141413;">Reset Your ZENZE Admin Password</h2>
+          <p style="font-size:14px;color:#4b5563;line-height:1.6;">A password reset was requested for your ZENZE Administrator account. This single-use link expires in 15 minutes.</p>
+          <p style="margin:24px 0;"><a href="${safeUrl}" style="background:#8C1D2F;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block;">Reset Admin Password</a></p>
+          <p style="font-size:12px;color:#6b7280;">If you did not request this reset, you can safely ignore this email.</p>
+        </div>`,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const json = (await resp.json().catch(() => ({}))) as { message?: string };
+      return { sent: false, configured: true, error: json.message || `Email provider returned HTTP ${resp.status}.` };
+    }
+    return { sent: true, configured: true };
+  } catch (err) {
+    return {
+      sent: false,
+      configured: true,
+      error: err instanceof Error ? err.message : 'Unable to reach email provider.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}

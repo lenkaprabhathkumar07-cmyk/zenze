@@ -4,6 +4,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import { db, initDatabase } from './src/server/db.ts';
+import { consumePendingAdminCredentialReset } from './src/server/auth.ts';
 import { startBackupScheduler } from './src/server/backup.ts';
 import { startDeliveryGuaranteeScheduler } from './src/server/deliveryGuaranteeService.ts';
 import { validateEnvironmentOnStartup } from './src/server/envConfig.ts';
@@ -43,6 +44,15 @@ const isProd = process.env.NODE_ENV === 'production';
 async function startServer(): Promise<void> {
   validateEnvironmentOnStartup();
   initDatabase();
+  const resetResult = consumePendingAdminCredentialReset();
+  if (resetResult.executed) {
+    logger.security(
+      'INFO',
+      'admin_credentials_reset',
+      'Previous admin login credentials were reset and invalidated. Ready for new credentials.',
+      { meta: { revokedEnvAdmin: resetResult.revokedEnvAdmin, revokedSessions: resetResult.revokedSessions } }
+    );
+  }
   startDeliveryGuaranteeScheduler();
   startBackupScheduler();
 

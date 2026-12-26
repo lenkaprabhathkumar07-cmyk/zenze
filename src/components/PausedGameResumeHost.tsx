@@ -740,7 +740,7 @@ export function PausedGameResumeHost({ offsetBottomNav = false }: { offsetBottom
         />
       )}
 
-      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && (() => {
+      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && activeRun.selectedGameEngineKey !== 'survival_sprint' && (() => {
         const isCurrentCompleted = activeSlot.status === 'Completed';
         const nextSequentialSlot =
           isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length

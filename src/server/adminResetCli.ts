@@ -3,10 +3,9 @@ import { db, initDatabase } from './db.ts';
 import {
   hashEnvSecretFingerprint,
   hashPassword,
-  normalizeEnvEmail,
+  isStrongAdminPassword,
   normalizeEnvSecret,
   revokeAllAdminSessions,
-  setAuthorizedAdminEmail,
 } from './auth.ts';
 
 dotenv.config({ quiet: true });
@@ -26,24 +25,21 @@ function main(): void {
   const password = parseArg('--password');
   const name = parseArg('--name').trim() || 'ZENZE Owner';
 
-  if (!email || !email.includes('@') || !password || password.length < 12) {
+  if (!email || !email.includes('@') || !password) {
     console.error(
-      'Usage: npm run admin:reset -- --email <authorized-admin-email> --password <min-12-char-password> [--name "Owner Name"]'
+      'Usage: npm run admin:reset -- --email <admin-email> --password <strong-password> [--name "Owner Name"]'
     );
     process.exit(1);
   }
 
-  const envAdminEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  if (envAdminEmail.includes('@') && email !== envAdminEmail) {
-    console.error(
-      `Error: ADMIN_EMAIL is set in environment. Only ${envAdminEmail} can be configured via admin:reset.`
-    );
+  const pwCheck = isStrongAdminPassword(password);
+  if (!pwCheck.valid) {
+    console.error(`Error: ${pwCheck.error || 'Use a stronger administrator password.'}`);
     process.exit(1);
   }
 
   initDatabase();
-  revokeAllAdminSessions('admin_credentials_rotated');
-  setAuthorizedAdminEmail(email);
+  revokeAllAdminSessions(null, 'admin_credentials_rotated');
 
   const conflict = db
     .prepare(`SELECT id, role FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)

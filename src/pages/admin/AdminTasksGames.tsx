@@ -18,7 +18,6 @@ import {
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
-import type { AdminCartUnlockOverview } from '../../shared/cartUnlock';
 import type {
   AdminMysteryAssignmentRecord,
   AdminMysteryGameRecord,
@@ -27,6 +26,7 @@ import type {
   MysteryMechanicType,
   Product,
 } from '../../shared/types';
+import { AdminUniqueGameHintsTab } from './AdminUniqueGameHintsTab';
 
 interface Props {
   token: string;
@@ -56,15 +56,11 @@ function tierPillClass(tier: string): string {
 }
 
 export function AdminTasksGames({ token, products, onRefresh }: Props) {
-  const [subTab, setSubTab] = useState<'games' | 'assignments' | 'products' | 'cart_unlock' | 'analytics'>('games');
+  const [subTab, setSubTab] = useState<'games' | 'assignments' | 'products' | 'hints' | 'analytics'>('games');
 
   const [games, setGames] = useState<AdminMysteryGameRecord[]>([]);
   const [assignments, setAssignments] = useState<AdminMysteryAssignmentRecord[]>([]);
   const [analytics, setAnalytics] = useState<MysteryAnalyticsSummary | null>(null);
-  const [cartUnlockOverview, setCartUnlockOverview] = useState<AdminCartUnlockOverview | null>(null);
-  const [validityHoursDraft, setValidityHoursDraft] = useState<string>('24');
-  const [applyToDeliveryDraft, setApplyToDeliveryDraft] = useState<boolean>(false);
-  const [savingSettings, setSavingSettings] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -95,40 +91,21 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
   // Assignment reshuffle busy id
   const [reshufflingId, setReshufflingId] = useState<number | null>(null);
 
-  // Product 5-band unlock discount inline drafts
-  const [priceDrafts, setPriceDrafts] = useState<
-    Record<
-      number,
-      {
-        enabled: boolean;
-        price: string;
-        under2m: string;
-        between2And5m: string;
-        between5And6m: string;
-        between6And7m: string;
-        after7m: string;
-      }
-    >
-  >({});
+  // Product Special Price inline drafts
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, { enabled: boolean; price: string }>>({});
   const [savingProductId, setSavingProductId] = useState<number | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [gRes, aRes, anRes, cuRes] = await Promise.all([
+      const [gRes, aRes, anRes] = await Promise.all([
         apiRequest<{ games: AdminMysteryGameRecord[] }>('/api/admin/mystery-games', { token }),
         apiRequest<{ assignments: AdminMysteryAssignmentRecord[] }>('/api/admin/mystery-assignments', { token }),
         apiRequest<MysteryAnalyticsSummary>('/api/admin/mystery-analytics', { token }),
-        apiRequest<AdminCartUnlockOverview>('/api/admin/cart-unlock/overview', { token }),
       ]);
       setGames(gRes.games || []);
       setAssignments(aRes.assignments || []);
       setAnalytics(anRes || null);
-      setCartUnlockOverview(cuRes || null);
-      if (cuRes?.settings) {
-        setValidityHoursDraft(String(cuRes.settings.offerValidityHours));
-        setApplyToDeliveryDraft(Boolean(cuRes.settings.applyDiscountToDelivery));
-      }
     } catch (err) {
       setNotice({
         type: 'err',
@@ -144,16 +121,11 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
   }, [loadAll]);
 
   useEffect(() => {
-    const next: typeof priceDrafts = {};
+    const next: Record<number, { enabled: boolean; price: string }> = {};
     for (const p of products) {
       next[p.id] = {
         enabled: Boolean(p.tasksEnabled),
         price: p.taskCompletionPrice != null ? String(p.taskCompletionPrice) : '',
-        under2m: String(p.unlockDiscounts?.under2m ?? 0),
-        between2And5m: String(p.unlockDiscounts?.between2And5m ?? 0),
-        between5And6m: String(p.unlockDiscounts?.between5And6m ?? 0),
-        between6And7m: String(p.unlockDiscounts?.between6And7m ?? 0),
-        after7m: String(p.unlockDiscounts?.after7m ?? 0),
       };
     }
     setPriceDrafts(next);
@@ -317,59 +289,26 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
     setSavingProductId(product.id);
     setNotice(null);
     try {
-      await apiRequest(`/api/admin/products/${product.id}/unlock-discounts`, {
-        method: 'PUT',
+      await apiRequest(`/api/admin/products/${product.id}/tasks`, {
+        method: 'POST',
         token,
         body: {
           tasksEnabled: draft.enabled,
-          under2m: Number(draft.under2m || 0),
-          between2And5m: Number(draft.between2And5m || 0),
-          between5And6m: Number(draft.between5And6m || 0),
-          between6And7m: Number(draft.between6And7m || 0),
-          after7m: Number(draft.after7m || 0),
+          taskCompletionPrice: draft.price.trim() ? Number(draft.price) : null,
         },
       });
       setNotice({
         type: 'ok',
-        text: `Updated ZENZE UNLOCK time-band discounts for "${product.name}".`,
+        text: `Updated ZENZE UNLOCK pricing for "${product.name}".`,
       });
       await onRefresh();
     } catch (err) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to update product unlock discounts.',
+        text: err instanceof Error ? err.message : 'Unable to update product unlock price.',
       });
     } finally {
       setSavingProductId(null);
-    }
-  };
-
-  const handleSaveCartUnlockSettings = async () => {
-    setSavingSettings(true);
-    setNotice(null);
-    try {
-      const hours = Number(validityHoursDraft);
-      if (!Number.isFinite(hours) || hours < 1 || hours > 720) {
-        setNotice({ type: 'err', text: 'Offer validity must be between 1 and 720 hours.' });
-        return;
-      }
-      await apiRequest('/api/admin/cart-unlock/settings', {
-        method: 'PUT',
-        token,
-        body: {
-          offerValidityHours: Math.round(hours),
-          applyDiscountToDelivery: applyToDeliveryDraft,
-        },
-      });
-      setNotice({ type: 'ok', text: 'Saved ZENZE UNLOCK global settings.' });
-      await loadAll();
-    } catch (err) {
-      setNotice({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save ZENZE UNLOCK settings.',
-      });
-    } finally {
-      setSavingSettings(false);
     }
   };
 
@@ -415,15 +354,15 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       {/* Studio Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E8E4DC] dark:border-[#27272C]">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#8C1D2F] dark:text-[#E06D7E]">
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0F6B4E]">
             <Gamepad2 className="w-4 h-4" />
-            <span>ZENZE 3D Mystery Adventure Studio</span>
+            <span>ZENZE UNLOCK Studio</span>
           </div>
           <h2 className="font-display text-2xl font-semibold">
-            50 3D Mystery Worlds · 2,500 Playable Levels · Connected 5-Chapter Shuffle
+            100 Unique Games · 500 Core Levels (50 Preserved 3D Worlds + 50 New Canvas Games)
           </h2>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            Manage all 50 first-person 3D Mystery Adventure Games (50 chambers each), customize 3 free progressive hints per level, inspect live connected 5-chapter dress assignments, and configure dress Special Prices.
+            Manage persistent dress-to-game assignments, shuffle or reassign playable games, control hidden special unlock prices, and manage all 50 preserved 3D Mystery Worlds with 2,500 chapters.
           </p>
         </div>
 
@@ -458,10 +397,10 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
       <div className="flex flex-wrap gap-2 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3">
         {(
           [
-            { id: 'games', label: `50 Mystery Games (${games.length || 50})`, icon: Layers },
-            { id: 'assignments', label: `Shuffled Assignments (${assignments.length})`, icon: Shuffle },
+            { id: 'games', label: `3D Mystery Worlds (${games.length || 50})`, icon: Layers },
+            { id: 'assignments', label: `3D Sessions (${assignments.length})`, icon: Shuffle },
             { id: 'products', label: `Dress Unlock Pricing (${products.length})`, icon: Tag },
-            { id: 'cart_unlock', label: `Cart Unlock Monitor (${cartUnlockOverview?.totals.totalAttempts ?? 0})`, icon: SlidersHorizontal },
+            { id: 'hints', label: 'Hints & Tutorial Settings', icon: Lightbulb },
             { id: 'analytics', label: 'Analytics & Telemetry', icon: BarChart3 },
           ] as const
         ).map((tab) => {
@@ -474,8 +413,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
               onClick={() => setSubTab(tab.id)}
               className={`inline-flex items-center gap-2 px-4 py-2 border text-xs font-semibold transition-colors cursor-pointer ${
                 active
-                  ? 'bg-[#141413] text-white border-[#141413] dark:bg-[#F5F3EE] dark:text-[#141413] dark:border-[#F5F3EE]'
-                  : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C] text-[#57544F] dark:text-[#B5B0A8] hover:border-[#141413]'
+                  ? 'bg-[#0F6B4E] text-white border-[#0F6B4E]'
+                  : 'bg-white dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C] text-[#57544F] dark:text-[#B5B0A8] hover:border-[#0F6B4E]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -718,12 +657,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                 <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#121216] text-[10px] uppercase tracking-[0.14em] text-[#6B6862] dark:text-[#A39F97]">
                   <th className="py-3 px-3">Dress</th>
                   <th className="py-3 px-3 font-mono-tabular">Normal Price</th>
-                  <th className="py-3 px-3">Enable Unlock</th>
-                  <th className="py-3 px-2 text-left">0–&lt;2m</th>
-                  <th className="py-3 px-2 text-left">2–&lt;5m</th>
-                  <th className="py-3 px-2 text-left">5–&lt;6m</th>
-                  <th className="py-3 px-2 text-left">6–7m</th>
-                  <th className="py-3 px-2 text-left">After 7m</th>
+                  <th className="py-3 px-3">Enable Mystery Unlock</th>
+                  <th className="py-3 px-3">Special Price (₹)</th>
                   <th className="py-3 px-3 text-right">Save</th>
                 </tr>
               </thead>
@@ -732,29 +667,9 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                   const draft = priceDrafts[p.id] || {
                     enabled: Boolean(p.tasksEnabled),
                     price: p.taskCompletionPrice != null ? String(p.taskCompletionPrice) : '',
-                    under2m: String(p.unlockDiscounts?.under2m ?? 0),
-                    between2And5m: String(p.unlockDiscounts?.between2And5m ?? 0),
-                    between5And6m: String(p.unlockDiscounts?.between5And6m ?? 0),
-                    between6And7m: String(p.unlockDiscounts?.between6And7m ?? 0),
-                    after7m: String(p.unlockDiscounts?.after7m ?? 0),
                   };
                   const normalPrice = p.priceBreakdown?.originalUnitPrice ?? p.priceBreakdown?.unitTotal ?? 0;
                   const img = p.primaryImages?.[0] || p.variants?.[0]?.images?.[0] || '';
-                  const bandInput = (field: 'under2m' | 'between2And5m' | 'between5And6m' | 'between6And7m' | 'after7m') => (
-                    <input
-                      type="number"
-                      min={0}
-                      max={normalPrice > 0 ? normalPrice : undefined}
-                      value={draft[field]}
-                      onChange={(e) =>
-                        setPriceDrafts((prev) => ({
-                          ...prev,
-                          [p.id]: { ...draft, [field]: e.target.value },
-                        }))
-                      }
-                      className="w-20 px-2 py-1.5 border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] font-mono-tabular"
-                    />
-                  );
                   return (
                     <tr key={p.id}>
                       <td className="py-3 px-3">
@@ -765,7 +680,7 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                             </div>
                           )}
                           <div className="min-w-0">
-                            <div className="font-semibold truncate max-w-[180px]">{p.name}</div>
+                            <div className="font-semibold truncate max-w-xs">{p.name}</div>
                             <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">{p.categoryName}</div>
                           </div>
                         </div>
@@ -784,14 +699,24 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
                             }
                             className="accent-[#8C1D2F]"
                           />
-                          <span>{draft.enabled ? 'On' : 'Off'}</span>
+                          <span>{draft.enabled ? 'Enabled' : 'Disabled'}</span>
                         </label>
                       </td>
-                      <td className="py-3 px-2">{bandInput('under2m')}</td>
-                      <td className="py-3 px-2">{bandInput('between2And5m')}</td>
-                      <td className="py-3 px-2">{bandInput('between5And6m')}</td>
-                      <td className="py-3 px-2">{bandInput('between6And7m')}</td>
-                      <td className="py-3 px-2">{bandInput('after7m')}</td>
+                      <td className="py-3 px-3">
+                        <input
+                          type="number"
+                          min={1}
+                          value={draft.price}
+                          onChange={(e) =>
+                            setPriceDrafts((prev) => ({
+                              ...prev,
+                              [p.id]: { ...draft, price: e.target.value },
+                            }))
+                          }
+                          placeholder="e.g. 699"
+                          className="w-32 px-2.5 py-1.5 border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] font-mono-tabular"
+                        />
+                      </td>
                       <td className="py-3 px-3 text-right">
                         <button
                           type="button"
@@ -816,220 +741,8 @@ export function AdminTasksGames({ token, products, onRefresh }: Props) {
         </div>
       )}
 
-      {/* TAB: CART UNLOCK MONITOR */}
-      {subTab === 'cart_unlock' && cartUnlockOverview && (
-        <div className="space-y-6">
-          {/* Global Settings */}
-          <div className="p-4 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#8C1D2F] dark:text-[#E06D7E]">
-                Global ZENZE UNLOCK Settings
-              </div>
-              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                Changes only affect future unlocked offers and never rewrite historical rewards or completed orders. Daily limit is fixed at 7 attempts per account (resets 12:00 AM IST).
-              </p>
-            </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="space-y-1">
-                <span className="text-[11px] text-[#6B6862] block">Offer Validity (Hours)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={720}
-                  value={validityHoursDraft}
-                  onChange={(e) => setValidityHoursDraft(e.target.value)}
-                  className="w-28 px-2.5 py-1.5 border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#121216] font-mono-tabular"
-                />
-              </label>
-              <label className="inline-flex items-center gap-2 pb-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyToDeliveryDraft}
-                  onChange={(e) => setApplyToDeliveryDraft(e.target.checked)}
-                  className="accent-[#8C1D2F]"
-                />
-                <span>Allow discount on delivery fee</span>
-              </label>
-              <button
-                type="button"
-                disabled={savingSettings}
-                onClick={handleSaveCartUnlockSettings}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {savingSettings ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                <span>Save Settings</span>
-              </button>
-            </div>
-          </div>
-
-          {/* KPI Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-            {[
-              { label: 'Total Attempts', value: cartUnlockOverview.totals.totalAttempts },
-              { label: 'Completed Games', value: cartUnlockOverview.totals.completedGames },
-              { label: 'Expired / Incomplete', value: cartUnlockOverview.totals.expiredOrFailedGames },
-              { label: 'Active In-Progress', value: cartUnlockOverview.totals.activeGames },
-              { label: 'Total Discounts Earned', value: formatINR(cartUnlockOverview.totals.totalDiscountsEarned) },
-              { label: 'Waiting Active Offers', value: cartUnlockOverview.totals.activeWaitingOffers },
-              { label: 'Expired Offers', value: cartUnlockOverview.totals.expiredOffers },
-              { label: 'Redeemed Offers', value: cartUnlockOverview.totals.redeemedOffers },
-              { label: 'Orders Using Unlock', value: cartUnlockOverview.totals.ordersUsingUnlock },
-              { label: 'Current Day Key (IST)', value: cartUnlockOverview.dayKey },
-            ].map((kpi) => (
-              <div key={kpi.label} className="p-3.5 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]">
-                <div className="text-[10px] uppercase tracking-[0.12em] text-[#6B6862]">{kpi.label}</div>
-                <div className="font-mono-tabular text-xl font-bold mt-1">{kpi.value}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Customer Daily Usage */}
-          <div className="border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] overflow-x-auto">
-            <div className="px-4 py-3 border-b border-[#E8E4DC] dark:border-[#27272C] font-semibold">
-              Customer Daily Attempts ({cartUnlockOverview.dayKey})
-            </div>
-            <table className="w-full text-xs">
-              <thead className="bg-[#FAF9F7] dark:bg-[#121216] text-[10px] uppercase tracking-[0.12em] text-[#6B6862]">
-                <tr>
-                  <th className="py-2.5 px-3 text-left">Customer</th>
-                  <th className="py-2.5 px-3 text-left">Used Today</th>
-                  <th className="py-2.5 px-3 text-left">Remaining</th>
-                  <th className="py-2.5 px-3 text-left">Completed Today</th>
-                  <th className="py-2.5 px-3 text-left">Expired Today</th>
-                  <th className="py-2.5 px-3 text-left">Lifetime</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E8E4DC] dark:divide-[#27272C]">
-                {cartUnlockOverview.customerDailyUsage.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-6 text-center text-[#6B6862]">
-                      No ZENZE UNLOCK attempts recorded yet.
-                    </td>
-                  </tr>
-                ) : (
-                  cartUnlockOverview.customerDailyUsage.map((c, idx) => (
-                    <tr key={`${c.customerEmail}-${idx}`}>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold">{c.customerName}</div>
-                        <div className="text-[11px] text-[#6B6862]">{c.customerEmail}</div>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono-tabular">{c.usedToday} / 5</td>
-                      <td className="py-2.5 px-3 font-mono-tabular">{c.remainingToday}</td>
-                      <td className="py-2.5 px-3 font-mono-tabular">{c.completedToday}</td>
-                      <td className="py-2.5 px-3 font-mono-tabular">{c.expiredToday}</td>
-                      <td className="py-2.5 px-3 font-mono-tabular">{c.totalLifetimeAttempts}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Product Discounts Summary + Orders Using Unlock */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] overflow-x-auto">
-              <div className="px-4 py-3 border-b border-[#E8E4DC] dark:border-[#27272C] font-semibold">
-                Products Receiving Discounts
-              </div>
-              <table className="w-full text-xs">
-                <thead className="bg-[#FAF9F7] dark:bg-[#121216] text-[10px] uppercase tracking-[0.12em] text-[#6B6862]">
-                  <tr>
-                    <th className="py-2 px-3 text-left">Product</th>
-                    <th className="py-2 px-3 text-left">Offers</th>
-                    <th className="py-2 px-3 text-left">Active</th>
-                    <th className="py-2 px-3 text-left">Redeemed</th>
-                    <th className="py-2 px-3 text-right">Total ₹</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E8E4DC] dark:divide-[#27272C]">
-                  {cartUnlockOverview.productDiscountsSummary.length === 0 ? (
-                    <tr><td colSpan={5} className="py-5 text-center text-[#6B6862]">No offers earned yet.</td></tr>
-                  ) : (
-                    cartUnlockOverview.productDiscountsSummary.map((p) => (
-                      <tr key={p.productId}>
-                        <td className="py-2 px-3 font-medium">{p.productName}</td>
-                        <td className="py-2 px-3 font-mono-tabular">{p.offerCount}</td>
-                        <td className="py-2 px-3 font-mono-tabular">{p.activeCount}</td>
-                        <td className="py-2 px-3 font-mono-tabular">{p.redeemedCount}</td>
-                        <td className="py-2 px-3 text-right font-mono-tabular font-semibold">{formatINR(p.totalDiscountAmount)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] overflow-x-auto">
-              <div className="px-4 py-3 border-b border-[#E8E4DC] dark:border-[#27272C] font-semibold">
-                Orders Using ZENZE UNLOCK Offers
-              </div>
-              <table className="w-full text-xs">
-                <thead className="bg-[#FAF9F7] dark:bg-[#121216] text-[10px] uppercase tracking-[0.12em] text-[#6B6862]">
-                  <tr>
-                    <th className="py-2 px-3 text-left">Order</th>
-                    <th className="py-2 px-3 text-left">Customer</th>
-                    <th className="py-2 px-3 text-right">Discount</th>
-                    <th className="py-2 px-3 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E8E4DC] dark:divide-[#27272C]">
-                  {cartUnlockOverview.ordersWithUnlock.length === 0 ? (
-                    <tr><td colSpan={4} className="py-5 text-center text-[#6B6862]">No orders with unlocked offers yet.</td></tr>
-                  ) : (
-                    cartUnlockOverview.ordersWithUnlock.map((o) => (
-                      <tr key={o.orderId}>
-                        <td className="py-2 px-3 font-mono-tabular font-semibold">{o.orderNumber}</td>
-                        <td className="py-2 px-3">{o.customerName}</td>
-                        <td className="py-2 px-3 text-right font-mono-tabular text-[#15803D]">-{formatINR(o.discountTotal)}</td>
-                        <td className="py-2 px-3 text-right font-mono-tabular">{formatINR(o.totalAmount)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Recent Runs */}
-          <div className="border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] overflow-x-auto">
-            <div className="px-4 py-3 border-b border-[#E8E4DC] dark:border-[#27272C] font-semibold">
-              Recent ZENZE UNLOCK Game Sessions
-            </div>
-            <table className="w-full text-xs">
-              <thead className="bg-[#FAF9F7] dark:bg-[#121216] text-[10px] uppercase tracking-[0.12em] text-[#6B6862]">
-                <tr>
-                  <th className="py-2 px-3 text-left">Customer</th>
-                  <th className="py-2 px-3 text-left">Day</th>
-                  <th className="py-2 px-3 text-left">Status</th>
-                  <th className="py-2 px-3 text-left">Duration</th>
-                  <th className="py-2 px-3 text-left">Time Band</th>
-                  <th className="py-2 px-3 text-right">Rewards</th>
-                  <th className="py-2 px-3 text-right">Total Discount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E8E4DC] dark:divide-[#27272C]">
-                {cartUnlockOverview.recentRuns.length === 0 ? (
-                  <tr><td colSpan={7} className="py-5 text-center text-[#6B6862]">No game sessions recorded yet.</td></tr>
-                ) : (
-                  cartUnlockOverview.recentRuns.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-2 px-3 truncate max-w-[180px]">{r.customerLabel}</td>
-                      <td className="py-2 px-3 font-mono-tabular">{r.dayKey}</td>
-                      <td className="py-2 px-3 uppercase font-semibold">{r.status}</td>
-                      <td className="py-2 px-3 font-mono-tabular">
-                        {r.completionDurationSec != null ? `${r.completionDurationSec}s` : '—'}
-                      </td>
-                      <td className="py-2 px-3">{r.discountTier || '—'}</td>
-                      <td className="py-2 px-3 text-right font-mono-tabular">{r.rewardCount}</td>
-                      <td className="py-2 px-3 text-right font-mono-tabular font-semibold">{formatINR(r.totalDiscount)}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      {/* TAB: HINTS, TUTORIAL & DIFFICULTY SETTINGS */}
+      {subTab === 'hints' && <AdminUniqueGameHintsTab token={token} />}
 
       {/* TAB 4: ANALYTICS & TELEMETRY */}
       {subTab === 'analytics' && analytics && (

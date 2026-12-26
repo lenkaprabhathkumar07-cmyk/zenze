@@ -4828,6 +4828,71 @@ function seedInitialData(): void {
     }
   }
 
+  // One-time safe integration: register SURVIVAL SPRINT (Hardcore 3D) inside Admin -> Game Management
+  const ssIntegrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'survival_sprint_integrated_v1'`)
+    .get();
+  if (!ssIntegrated) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingSs = db
+        .prepare(
+          `SELECT id FROM zenze_game_library
+           WHERE slug = 'survival-sprint' OR engine_key = 'survival_sprint'
+           ORDER BY id ASC LIMIT 1`
+        )
+        .get() as { id: number } | undefined;
+
+      let ssGameId: number;
+      if (existingSs) {
+        ssGameId = Number(existingSs.id);
+        db.prepare(
+          `UPDATE zenze_game_library
+           SET is_archived = 0,
+               status = 'published',
+               sort_order = 3,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(ssGameId);
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO zenze_game_library (
+              slug, title, cover_image_url, description, category, engine_key, engine_ref,
+              status, is_system, is_archived, sort_order
+            ) VALUES (?, ?, ?, ?, ?, 'survival_sprint', '', 'published', 1, 0, 3)`
+          )
+          .run(
+            'survival-sprint',
+            'SURVIVAL SPRINT',
+            '/challenge-art/world-labyrinth.svg',
+            'Hardcore 3D third-person survival gauntlet across 50 progressively harder levels. One life, no pause, exact 7-minute timer, 5 stages, 5 hidden relics, and final door-code escape.',
+            '3D Hardcore Survival'
+          );
+        ssGameId = Number(info.lastInsertRowid);
+      }
+
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
+         VALUES ('survival_sprint_integrated_v1', ?, datetime('now'))`
+      ).run(
+        JSON.stringify({
+          migratedAt: new Date().toISOString(),
+          survivalSprintGameId: ssGameId,
+          levelsCount: 50,
+        })
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
   if (!mystery3dMigrated) {
     // Clean any uncompleted 2D mystery assignments so customers get connected 5-chapter 3D mystery worlds
     db.prepare(

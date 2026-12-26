@@ -1,10 +1,16 @@
 export type GameLibraryStatus = 'draft' | 'published';
 
-export type GameEngineKey = 'mystery_mission' | 'grand_meridian' | 'mystery_shuffled' | 'mystery_world';
+export type GameEngineKey =
+  | 'mystery_mission'
+  | 'grand_meridian'
+  | 'survival_sprint'
+  | 'mystery_shuffled'
+  | 'mystery_world';
 
 export const GAME_LIBRARY_CATEGORIES = [
   '3D Mystery Mission',
   '3D Action Survival',
+  '3D Hardcore Survival',
   '3D Mystery Adventure',
   '3D Puzzle Vault',
   '3D Escape Room',
@@ -36,6 +42,14 @@ export const AVAILABLE_GAME_ENGINES: readonly GameEngineOption[] = [
       'Playable 3D hotel emergency survival mission with cinematic intro, 10 cover-using enemies, 500 HP, 10 starting rounds, and +10 ammo crate drops.',
     requiresRef: false,
     defaultCategory: '3D Action Survival',
+  },
+  {
+    key: 'survival_sprint',
+    label: 'SURVIVAL SPRINT (Hardcore 3D 50-Level Runner)',
+    description:
+      'One-life, no-pause 7-minute hardcore 3D third-person obstacle gauntlet across 50 levels and 5 stages with precision parkour, 5 hidden relics, traps, and door-code escape.',
+    requiresRef: false,
+    defaultCategory: '3D Hardcore Survival',
   },
   {
     key: 'mystery_shuffled',

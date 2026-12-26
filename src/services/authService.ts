@@ -84,6 +84,26 @@ export const authService = {
     });
   },
 
+  forgotAdminPassword(email: string): Promise<{ ok: boolean; emailConfigured?: boolean; message: string }> {
+    return apiRequest<{ ok: boolean; emailConfigured?: boolean; message: string }>(
+      '/api/auth/admin/forgot-password',
+      {
+        method: 'POST',
+        body: { email },
+      }
+    );
+  },
+
+  resetAdminPassword(payload: {
+    token: string;
+    newPassword: string;
+  }): Promise<{ reset: boolean; message: string }> {
+    return apiRequest<{ reset: boolean; message: string }>('/api/auth/admin/reset-password', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
   logoutAdmin(token: string): Promise<void> {
     return apiRequest<void>('/api/auth/admin/logout', {
       method: 'POST',

@@ -321,9 +321,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const hasTasksOffer = Boolean(
     product &&
       product.tasksEnabled &&
-      product.taskCompletionPrice != null &&
-      product.taskCompletionPrice > 0 &&
-      product.taskCompletionPrice < normalCompareBasePrice
+      ((product.taskCompletionPrice != null &&
+        product.taskCompletionPrice > 0 &&
+        product.taskCompletionPrice < normalCompareBasePrice) ||
+        (specialPriceValue != null && specialPriceValue > 0 && specialPriceValue < normalCompareBasePrice))
   );
 
   // Recalculate price breakdown dynamically from backend pricing engine when colour/qty/options/task unlock change

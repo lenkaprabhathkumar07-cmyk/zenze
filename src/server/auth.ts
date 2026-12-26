@@ -374,9 +374,6 @@ function getBearerUser(req: Request): UserProfile | null {
   const token = header.slice(7).trim();
   const payload = verifyAuthToken(token);
   if (!payload) return null;
-  if (payload.uid === 0 && payload.role === 'admin' && isDevAdminBypassAllowed()) {
-    return buildDevEphemeralAdminProfile(payload.email);
-  }
   const row = db
     .prepare(`SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at FROM users WHERE id = ?`)
     .get(payload.uid) as
@@ -484,44 +481,140 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
-const AUTHORIZED_ADMIN_EMAIL_SETTING_KEY = 'authorized_admin_email';
+export function isEnvAdminSecretOverridden(envPass: string): boolean {
+  if (!envPass) return false;
+  try {
+    const overrideRow = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = 'admin_env_override_fingerprint'`)
+      .get() as { value_json: string } | undefined;
+    if (!overrideRow) return false;
+    const parsed = JSON.parse(overrideRow.value_json) as { fp?: string };
+    return Boolean(parsed.fp && parsed.fp === hashEnvSecretFingerprint(envPass));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Single permanent owner administrator email identity (not a secret).
+ * Passwords are NEVER hardcoded; they are initialized securely via first-run
+ * claim, rotated via secure password reset, or provided via server-side
+ * process.env.ADMIN_PASSWORD when ADMIN_EMAIL matches this account.
+ */
+export const PRIMARY_ADMIN_EMAIL = 'lenkaprabhathkumar16@gmail.com';
+
+export function isEnvAdminActive(): boolean {
+  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
+  const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+  if (!envPass || !envEmail.includes('@')) return false;
+  // Ignore stale/conflicting ADMIN_EMAIL secrets pointing to a retired admin address
+  if (envEmail !== PRIMARY_ADMIN_EMAIL) return false;
+  return !isEnvAdminSecretOverridden(envPass);
+}
+
+export function consumePendingAdminCredentialReset(): {
+  executed: boolean;
+  revokedEnvAdmin: boolean;
+  revokedSessions: number;
+} {
+  try {
+    const pendingRow = db
+      .prepare(`SELECT value_json FROM admin_settings WHERE key = 'admin_credentials_reset_pending'`)
+      .get() as { value_json: string } | undefined;
+    if (!pendingRow) {
+      return { executed: false, revokedEnvAdmin: false, revokedSessions: 0 };
+    }
+
+    let revokedEnvAdmin = false;
+    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
+    if (envPass) {
+      db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
+        'admin_env_override_fingerprint',
+        JSON.stringify({
+          fp: hashEnvSecretFingerprint(envPass),
+          resetAt: new Date().toISOString(),
+        })
+      );
+      revokedEnvAdmin = true;
+    }
+
+    db.prepare(`DELETE FROM admin_mfa`).run();
+    const revokedSessions = revokeAllAdminSessions(null, 'admin_credentials_reset');
+    db.prepare(`DELETE FROM admin_settings WHERE key = 'admin_credentials_reset_pending'`).run();
+    return { executed: true, revokedEnvAdmin, revokedSessions };
+  } catch {
+    return { executed: false, revokedEnvAdmin: false, revokedSessions: 0 };
+  }
+}
 
 export function getAuthorizedAdminEmail(): string {
-  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  if (envEmail.includes('@')) return envEmail;
-  try {
-    const row = db
-      .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
-      .get(AUTHORIZED_ADMIN_EMAIL_SETTING_KEY) as { value_json: string } | undefined;
-    if (row?.value_json) {
-      const parsed = JSON.parse(row.value_json) as { email?: string };
-      const stored = normalizeEnvEmail(parsed?.email);
-      if (stored.includes('@')) return stored;
-    }
-  } catch {
-    // ignore malformed setting
+  const claimedRow = db
+    .prepare(`SELECT email FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1`)
+    .get() as { email: string } | undefined;
+  if (claimedRow) {
+    return String(claimedRow.email).trim().toLowerCase();
   }
-  return '';
-}
-
-export function setAuthorizedAdminEmail(email: string): void {
-  const normalized = normalizeEnvEmail(email);
-  if (!normalized.includes('@')) return;
-  db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
-    AUTHORIZED_ADMIN_EMAIL_SETTING_KEY,
-    JSON.stringify({ email: normalized, updatedAt: new Date().toISOString() })
-  );
-}
-
-export function clearAuthorizedAdminEmail(): void {
-  db.prepare(`DELETE FROM admin_settings WHERE key = ?`).run(AUTHORIZED_ADMIN_EMAIL_SETTING_KEY);
+  return PRIMARY_ADMIN_EMAIL;
 }
 
 export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  const configured = getAuthorizedAdminEmail();
-  if (!configured) return false;
-  return Boolean(normalized) && normalized === configured;
+  const authorized = getAuthorizedAdminEmail();
+  return Boolean(normalized) && Boolean(authorized) && normalized === authorized;
+}
+
+const ADMIN_PW_RESET_SETTING_KEY = 'admin_password_reset_token';
+const ADMIN_PW_RESET_TTL_MS = 1000 * 60 * 15; // 15 minutes
+
+export function createAdminPasswordResetToken(email: string): { token: string; expiresAt: string } {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+  const expiresAt = new Date(Date.now() + ADMIN_PW_RESET_TTL_MS).toISOString();
+  db.prepare(`INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`).run(
+    ADMIN_PW_RESET_SETTING_KEY,
+    JSON.stringify({
+      email: String(email).trim().toLowerCase(),
+      tokenHash,
+      expiresAt,
+      createdAt: new Date().toISOString(),
+    })
+  );
+  return { token, expiresAt };
+}
+
+export function consumeAdminPasswordResetToken(rawToken: string): { ok: true; email: string } | { ok: false; error: string } {
+  const cleanToken = String(rawToken || '').trim();
+  if (cleanToken.length < 24) {
+    return { ok: false, error: 'Reset link is invalid or expired.' };
+  }
+  const row = db
+    .prepare(`SELECT value_json FROM admin_settings WHERE key = ? LIMIT 1`)
+    .get(ADMIN_PW_RESET_SETTING_KEY) as { value_json: string } | undefined;
+  if (!row) {
+    return { ok: false, error: 'Reset link is invalid, expired, or has already been used.' };
+  }
+  try {
+    const parsed = JSON.parse(row.value_json) as {
+      email?: string;
+      tokenHash?: string;
+      expiresAt?: string;
+    };
+    const expiresMs = Date.parse(String(parsed.expiresAt || ''));
+    if (!parsed.email || !parsed.tokenHash || !Number.isFinite(expiresMs) || expiresMs < Date.now()) {
+      db.prepare(`DELETE FROM admin_settings WHERE key = ?`).run(ADMIN_PW_RESET_SETTING_KEY);
+      return { ok: false, error: 'Reset link has expired. Please request a new one.' };
+    }
+    const candidateHash = crypto.createHash('sha256').update(cleanToken, 'utf8').digest('hex');
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(String(parsed.tokenHash), 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, error: 'Reset link is invalid.' };
+    }
+    db.prepare(`DELETE FROM admin_settings WHERE key = ?`).run(ADMIN_PW_RESET_SETTING_KEY);
+    return { ok: true, email: String(parsed.email).trim().toLowerCase() };
+  } catch {
+    return { ok: false, error: 'Reset link could not be verified.' };
+  }
 }
 
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -815,39 +908,14 @@ export function getCustomerUserFromSessionCookie(req: Request): { token: string;
   };
 }
 
-// TEMPORARY DEV-ONLY BYPASS: Set to false to restore the Admin login screen in development.
-// Production (NODE_ENV === 'production' or non-development environments) ALWAYS rejects bypass.
-export const TEMP_DEV_ADMIN_BYPASS_ENABLED = false;
-
+// Ephemeral dev-bypass admin login has been permanently removed so every environment
+// (local development, preview, and production) uses the same database-verified Admin auth.
 export function isDevAdminBypassAllowed(): boolean {
-  if (!TEMP_DEV_ADMIN_BYPASS_ENABLED) return false;
-  const nodeEnv = String(process.env.NODE_ENV || '').trim().toLowerCase();
-  if (nodeEnv !== 'development') return false;
-  const appUrl = String(process.env.APP_URL || '').trim().toLowerCase();
-  if (appUrl.includes('ais-pre-')) return false;
-  return true;
-}
-
-function buildDevEphemeralAdminProfile(emailOverride?: string): UserProfile {
-  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  const email = emailOverride || envEmail;
-  return {
-    id: 0,
-    email,
-    name: 'ZENZE Owner (Dev)',
-    phone: '',
-    role: 'admin',
-    isActive: true,
-    permissions: [...ALL_PERMISSION_KEYS],
-    preferredFashionSection: '',
-    createdAt: new Date().toISOString(),
-  };
+  return false;
 }
 
 export function loadActiveAdminProfileById(adminId: number): UserProfile | null {
-  if (adminId === 0 && isDevAdminBypassAllowed()) {
-    return buildDevEphemeralAdminProfile();
-  }
+  if (!Number.isInteger(adminId) || adminId <= 0) return null;
   const row = db
     .prepare(
       `SELECT id, email, name, phone, role, is_active, preferred_fashion_section, created_at
@@ -896,60 +964,26 @@ export function getAdminUserFromSessionCookie(req: Request): { token: string; us
   return { token: rawToken, user };
 }
 
-export function issueDevBypassAdminSession(): { token: string; user: UserProfile } | null {
-  if (!isDevAdminBypassAllowed()) return null;
-  const existingRow = db
-    .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1`)
-    .get() as { id: number } | undefined;
-
-  let user: UserProfile | null = existingRow ? loadActiveAdminProfileById(existingRow.id) : null;
-
-  if (!user) {
-    const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
-    const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-    if (envPass && envEmail.includes('@')) {
-      const conflict = db
-        .prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND role != 'admin' LIMIT 1`)
-        .get(envEmail);
-      if (!conflict) {
-        const info = db
-          .prepare(
-            `INSERT INTO users (email, name, phone, password_hash, role, is_active) VALUES (?, 'ZENZE Owner', '', ?, 'admin', 1)`
-          )
-          .run(envEmail, hashPassword(envPass));
-        user = loadActiveAdminProfileById(Number(info.lastInsertRowid));
-      }
-    }
-  }
-
-  if (!user) {
-    user = buildDevEphemeralAdminProfile();
-  }
-
-  const token = signAuthToken({ id: user.id, email: user.email, role: 'admin' });
-  return { token, user };
-}
-
 export function getAdminSetupState(): {
   hasEnvAdmin: boolean;
   isClaimed: boolean;
   requiresSetup: boolean;
+  authorizedAdminEmail: string;
   devBypassActive: boolean;
 } {
-  const envPass = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
-  const envEmail = normalizeEnvEmail(process.env.ADMIN_EMAIL);
-  const hasEnvAdmin = envPass.length > 0 && envEmail.includes('@');
-  const authorizedEmail = getAuthorizedAdminEmail();
-  const claimedRow = authorizedEmail
-    ? (db
-        .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND LOWER(email) = ? LIMIT 1`)
-        .get(authorizedEmail) as { id: number } | undefined)
-    : undefined;
+  const hasEnvAdmin = isEnvAdminActive();
+  const claimedRow = db
+    .prepare(`SELECT id, email FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1`)
+    .get() as { id: number; email: string } | undefined;
   const isClaimed = Boolean(claimedRow);
+  const authorizedAdminEmail = claimedRow
+    ? String(claimedRow.email).trim().toLowerCase()
+    : PRIMARY_ADMIN_EMAIL;
   return {
     hasEnvAdmin,
     isClaimed,
     requiresSetup: !hasEnvAdmin && !isClaimed,
-    devBypassActive: isDevAdminBypassAllowed(),
+    authorizedAdminEmail,
+    devBypassActive: false,
   };
 }
