@@ -6,8 +6,11 @@ import {
   getOrCreateCartUnlockSessionKey,
 } from '../components/CartZenzeUnlockSection';
 import { DeliveryGuaranteeBadge } from '../components/DeliveryGuaranteeBadge';
-import { IpAddressInput } from '../components/IpAddressInput';
-import { IpAddressTutorialBox } from '../components/IpAddressTutorialBox';
+import {
+  DeliveryCoordinatesInput,
+  type SelectedDeliveryCoordinates,
+} from '../components/DeliveryCoordinatesInput';
+import { GpsCoordinatesTutorialBox } from '../components/GpsCoordinatesTutorialBox';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -15,9 +18,9 @@ import { formatINR } from '../lib/format';
 import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
+  parseCoordinatesPairInput,
   validateCheckoutAddress,
 } from '../shared/checkoutValidation';
-import { normalizeIpAddressInput } from '../shared/ipAddress';
 import {
   calculatePromisedDeliveryDeadline,
   type DeliveryGuaranteeSummary,
@@ -129,8 +132,8 @@ export function CartCheckoutPage() {
   const [street, setStreet] = useState('');
   const [area, setArea] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [ipAddress, setIpAddress] = useState('');
-  const [ipAttempted, setIpAttempted] = useState(false);
+  const [coordsText, setCoordsText] = useState('');
+  const [gpsLocation, setGpsLocation] = useState<SelectedDeliveryCoordinates | null>(null);
   const [distanceKm] = useState(12);
 
   const [submitting, setSubmitting] = useState(false);
@@ -200,7 +203,14 @@ export function CartCheckoutPage() {
     ]
       .filter(Boolean)
       .join(', ');
-    setIpAttempted(true);
+    const coordsCheck = parseCoordinatesPairInput(coordsText);
+    if (coordsCheck.error) {
+      setError(coordsCheck.error);
+      showToast(coordsCheck.error);
+      return;
+    }
+    const effectiveLat = gpsLocation?.latitude ?? coordsCheck.coords?.latitude;
+    const effectiveLng = gpsLocation?.longitude ?? coordsCheck.coords?.longitude;
     const validation = validateCheckoutAddress({
       fullName,
       phone,
@@ -212,7 +222,14 @@ export function CartCheckoutPage() {
       streetArea: streetAreaCombined,
       city: ALLOWED_DELIVERY_CITY,
       state: ALLOWED_DELIVERY_STATE,
-      ipAddress: normalizeIpAddressInput(ipAddress),
+      ...(effectiveLat != null && effectiveLng != null
+        ? {
+            deliveryLatitude: effectiveLat,
+            deliveryLongitude: effectiveLng,
+            ...(gpsLocation?.accuracyM != null ? { deliveryLocationAccuracyM: gpsLocation.accuracyM } : {}),
+            ...(gpsLocation?.capturedAt ? { deliveryLocationCapturedAt: gpsLocation.capturedAt } : {}),
+          }
+        : {}),
     });
     if (!validation.address) {
       const msg = validation.error || 'Please enter a complete delivery address.';
@@ -867,19 +884,17 @@ export function CartCheckoutPage() {
                 </select>
               </div>
 
-              {/* Mandatory IP Address (Reference only — never treated as physical delivery location) */}
               <div className="sm:col-span-2 space-y-3">
-                <IpAddressInput
-                  id="checkout-ip-address"
-                  label="IP Address"
-                  value={ipAddress}
-                  onChange={setIpAddress}
-                  placeholder="Enter or paste IPv4 / IPv6 address (e.g. 192.168.1.10)"
-                  required
-                  showErrorWhenEmpty={ipAttempted}
+                <DeliveryCoordinatesInput
+                  id="checkout-lat-lng"
+                  value={coordsText}
+                  onChange={(nextText, parsed) => {
+                    setCoordsText(nextText);
+                    setGpsLocation(parsed);
+                  }}
                   onNotify={(msg) => showToast(msg)}
                 />
-                <IpAddressTutorialBox />
+                <GpsCoordinatesTutorialBox />
               </div>
             </div>
 

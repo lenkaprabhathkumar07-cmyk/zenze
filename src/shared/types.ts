@@ -376,6 +376,10 @@ export interface Address {
   country: string;
   distanceKm: number;
   isDefault: boolean;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
+  deliveryLocationAccuracyM?: number | null;
+  deliveryLocationCapturedAt?: string | null;
 }
 
 export interface WebsiteSettings {

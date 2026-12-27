@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Clock,
+  Download,
   FileImage,
   Globe,
   Heart,
+  History,
+  KeyRound,
   MapPin,
   MessageSquare,
   Package,
@@ -13,12 +17,14 @@ import {
   Save,
   Scissors,
   Search,
+  ShieldCheck,
   ShoppingCart,
   Star,
   User,
   Users,
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
+import { getApiBaseUrl } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
 import { formatUploadFileSize as formatFileSize } from '../../shared/mediaUpload';
@@ -34,10 +40,13 @@ interface CustomerSummary {
   isActive: boolean;
   emailVerified: boolean;
   lastLoginAt: string | null;
+  trackedLoginCount?: number | null;
+  activeSessionsCount?: number;
   createdAt: string;
   updatedAt: string;
   latestIpAddress: string;
   postalCodes: string;
+  primaryAddress?: string;
   ordersCount: number;
   totalSpent: number;
   totalOrderValue: number;
@@ -85,9 +94,12 @@ interface CustomerDossier {
     isActive: boolean;
     emailVerified: boolean;
     lastLoginAt: string | null;
+    trackedLoginCount?: number | null;
+    activeSessionsCount?: number;
     createdAt: string;
     updatedAt: string;
   };
+  loginHistory?: LoginHistoryItem[];
   addresses: Array<{
     id: number;
     label: string;
@@ -266,6 +278,55 @@ type DossierTab =
   | 'support'
   | 'attachments';
 
+interface CustomerDashboardStats {
+  dataSource: 'supabase' | 'local_db';
+  supabaseNotice: string | null;
+  totalRegisteredCustomers: number;
+  customersLoggedInAtLeastOnce: number;
+  customersLoggedInToday: number;
+  customersLoggedInLast7Days: number;
+  customersLoggedInLast30Days: number;
+  currentlyActiveSessions: number | null;
+  activeSessionsNote: string;
+  newAccountsToday: number;
+  newAccountsThisMonth: number;
+  trackingStartedAt: string | null;
+  totalTrackedLoginEvents: number;
+  totalTrackedFailedAttempts: number;
+  computedAt: string;
+}
+
+interface LoginHistoryItem {
+  id: number | string;
+  userId: number | string | null;
+  customerName: string;
+  customerEmail: string;
+  loginMethod: string;
+  status: 'success' | 'failed';
+  failureReason: string;
+  sessionStatus: 'active' | 'revoked' | 'expired' | 'unknown';
+  ipHash: string;
+  userAgent: string;
+  createdAt: string;
+}
+
+function formatLoginMethodLabel(method: string): string {
+  switch (method) {
+    case 'email_password':
+      return 'Email & Password';
+    case 'phone_password':
+      return 'Phone & Password';
+    case 'registration':
+      return 'Account Registration';
+    case 'supabase_auth':
+      return 'Supabase Auth';
+    case 'otp':
+      return 'OTP Verification';
+    default:
+      return method || 'Other';
+  }
+}
+
 export function AdminCustomers({
   token,
   onOpenSupportTickets,
@@ -273,13 +334,30 @@ export function AdminCustomers({
   token: string;
   onOpenSupportTickets?: () => void;
 }) {
-  const [viewMode, setViewMode] = useState<'customers' | 'attachments'>('customers');
+  const [viewMode, setViewMode] = useState<'customers' | 'login_history' | 'attachments'>('customers');
   const [customers, setCustomers] = useState<CustomerSummary[]>([]);
+  const [stats, setStats] = useState<CustomerDashboardStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
   const [guestTicketsCount, setGuestTicketsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
+  const [lastLoginFilter, setLastLoginFilter] = useState('all');
+  const [registeredFrom, setRegisteredFrom] = useState('');
+  const [registeredTo, setRegisteredTo] = useState('');
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  const [loginEvents, setLoginEvents] = useState<LoginHistoryItem[]>([]);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginSource, setLoginSource] = useState<'supabase' | 'local_db'>('local_db');
+  const [loginTrackingStart, setLoginTrackingStart] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [loginSearch, setLoginSearch] = useState('');
+  const [loginStatusFilter, setLoginStatusFilter] = useState('all');
+  const [loginMethodFilter, setLoginMethodFilter] = useState('all');
+  const [loginDateFrom, setLoginDateFrom] = useState('');
+  const [loginDateTo, setLoginDateTo] = useState('');
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [dossier, setDossier] = useState<CustomerDossier | null>(null);
@@ -288,6 +366,9 @@ export function AdminCustomers({
   const [notesDraft, setNotesDraft] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
   const [notesMessage, setNotesMessage] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [allAttachments, setAllAttachments] = useState<AttachmentRow[]>([]);
   const [attLoading, setAttLoading] = useState(false);
@@ -295,13 +376,33 @@ export function AdminCustomers({
   const [attCategory, setAttCategory] = useState('all');
   const [attMediaType, setAttMediaType] = useState('all');
 
+  const buildCustomerQueryParams = useCallback(() => {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (filter !== 'all') params.set('filter', filter);
+    if (lastLoginFilter !== 'all') params.set('lastLogin', lastLoginFilter);
+    if (registeredFrom) params.set('registeredFrom', registeredFrom);
+    if (registeredTo) params.set('registeredTo', registeredTo);
+    return params;
+  }, [search, filter, lastLoginFilter, registeredFrom, registeredTo]);
+
+  const loadStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const res = await apiRequest<CustomerDashboardStats>('/api/admin/customers/stats', { token });
+      setStats(res);
+    } catch {
+      // keep existing error UI focused on primary list errors
+    } finally {
+      setStatsLoading(false);
+    }
+  }, [token]);
+
   const loadCustomers = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (filter !== 'all') params.set('filter', filter);
+      const params = buildCustomerQueryParams();
       const res = await apiRequest<{
         customers: CustomerSummary[];
         guestSupportTicketsCount?: number;
@@ -313,7 +414,70 @@ export function AdminCustomers({
     } finally {
       setLoading(false);
     }
-  }, [token, search, filter]);
+  }, [token, buildCustomerQueryParams]);
+
+  const loadLoginHistory = useCallback(async () => {
+    setLoginLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      if (loginSearch.trim()) params.set('search', loginSearch.trim());
+      if (loginStatusFilter !== 'all') params.set('status', loginStatusFilter);
+      if (loginMethodFilter !== 'all') params.set('method', loginMethodFilter);
+      if (loginDateFrom) params.set('dateFrom', loginDateFrom);
+      if (loginDateTo) params.set('dateTo', loginDateTo);
+      const res = await apiRequest<{
+        dataSource: 'supabase' | 'local_db';
+        supabaseNotice: string | null;
+        events: LoginHistoryItem[];
+        trackingStartedAt: string | null;
+      }>(`/api/admin/customers/login-history${params.toString() ? `?${params.toString()}` : ''}`, { token });
+      setLoginEvents(Array.isArray(res.events) ? res.events : []);
+      setLoginSource(res.dataSource || 'local_db');
+      setLoginTrackingStart(res.trackingStartedAt || null);
+      setLoginNotice(res.supabaseNotice || null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load customer login history.');
+    } finally {
+      setLoginLoading(false);
+    }
+  }, [token, loginSearch, loginStatusFilter, loginMethodFilter, loginDateFrom, loginDateTo]);
+
+  const exportCsv = useCallback(async () => {
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const params = buildCustomerQueryParams();
+      const baseUrl = getApiBaseUrl();
+      const resp = await fetch(
+        `${baseUrl}/api/admin/customers/export${params.toString() ? `?${params.toString()}` : ''}`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: {
+            'X-Requested-With': 'fetch',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }
+      );
+      if (!resp.ok) {
+        throw new Error(`CSV export failed (HTTP ${resp.status}).`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `zenze-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export customer CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
+  }, [buildCustomerQueryParams, token]);
 
   const loadAttachments = useCallback(async () => {
     setAttLoading(true);
@@ -336,9 +500,19 @@ export function AdminCustomers({
   }, [token, attSearch, attCategory, attMediaType]);
 
   useEffect(() => {
+    void loadStats();
+  }, [loadStats]);
+
+  useEffect(() => {
     if (viewMode === 'customers') {
       const timer = setTimeout(() => {
         void loadCustomers();
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+    if (viewMode === 'login_history') {
+      const timer = setTimeout(() => {
+        void loadLoginHistory();
       }, 150);
       return () => clearTimeout(timer);
     }
@@ -346,7 +520,7 @@ export function AdminCustomers({
       void loadAttachments();
     }, 150);
     return () => clearTimeout(timer);
-  }, [viewMode, loadCustomers, loadAttachments]);
+  }, [viewMode, loadCustomers, loadLoginHistory, loadAttachments]);
 
   const openCustomer = useCallback(
     async (id: number) => {
@@ -354,6 +528,8 @@ export function AdminCustomers({
       setDossierTab('profile');
       setDossierLoading(true);
       setNotesMessage(null);
+      setResetFeedback(null);
+      setConfirmResetOpen(false);
       setError(null);
       try {
         const res = await apiRequest<CustomerDossier>(`/api/admin/customers/${id}`, { token });
@@ -368,6 +544,27 @@ export function AdminCustomers({
     },
     [token]
   );
+
+  const handleAdminPasswordReset = async () => {
+    if (!dossier) return;
+    setResettingPassword(true);
+    setResetFeedback(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; deliveryStatus: string; message: string }>(
+        `/api/admin/customers/${dossier.customer.id}/reset-password`,
+        { method: 'POST', token }
+      );
+      setResetFeedback({ ok: Boolean(res.ok), message: res.message });
+      setConfirmResetOpen(false);
+    } catch (err) {
+      setResetFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to initiate password reset.',
+      });
+    } finally {
+      setResettingPassword(false);
+    }
+  };
 
   const saveNotes = async () => {
     if (!dossier) return;
@@ -447,14 +644,20 @@ export function AdminCustomers({
                 <p className="text-[#6B6862] dark:text-[#A39F97]">
                   ID #{dossier.customer.id} · {dossier.customer.email} · {dossier.customer.phone || 'No phone'}
                 </p>
-                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] inline-flex items-center gap-1.5">
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] inline-flex flex-wrap items-center gap-1.5">
                   <Clock className="w-3 h-3" /> Registered: {formatDate(dossier.customer.createdAt)}
-                  {dossier.customer.lastLoginAt && ` · Last login: ${formatDate(dossier.customer.lastLoginAt)}`}
+                  {dossier.customer.lastLoginAt
+                    ? ` · Last login: ${formatDate(dossier.customer.lastLoginAt)}`
+                    : ' · Last login: Never recorded'}
+                  {typeof dossier.customer.trackedLoginCount === 'number'
+                    ? ` · Tracked logins: ${dossier.customer.trackedLoginCount}`
+                    : ' · Tracked logins: Not yet recorded'}
                 </p>
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
                 {[
                   { label: 'Orders', value: dossier.orders.length },
+                  { label: 'Sessions', value: dossier.customer.activeSessionsCount ?? 0 },
                   { label: 'Cart', value: dossier.cart.reduce((s, i) => s + i.quantity, 0) },
                   { label: 'Wishlist', value: dossier.wishlist.length },
                   { label: 'Returns', value: dossier.returns.length },
@@ -586,6 +789,59 @@ export function AdminCustomers({
                       </button>
                     </div>
                   </div>
+
+                  {/* Password Security & Reset Workflow (Never shows passwords or hashes) */}
+                  <div className="pt-3 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#6B6862]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> Password Security
+                    </div>
+                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                      Customer passwords and hashes are never stored in plaintext or accessible from the admin panel. Initiate a secure, single-use reset link instead.
+                    </p>
+                    {resetFeedback && (
+                      <div
+                        className={`rounded-lg border p-2.5 text-[11px] ${
+                          resetFeedback.ok
+                            ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                            : 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-red-800 dark:text-red-200'
+                        }`}
+                      >
+                        {resetFeedback.message}
+                      </div>
+                    )}
+                    {!confirmResetOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#19191F] hover:border-[#8C1D2F] text-[#141413] dark:text-[#FAF9F7] font-medium cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-[#8C1D2F] dark:text-[#D4B475]" /> Initiate Password Reset
+                      </button>
+                    ) : (
+                      <div className="rounded-lg border border-[#D4B475]/50 bg-[#FAF7F0] dark:bg-[#1C1A15] p-3 space-y-2">
+                        <p className="text-[11px] text-[#141413] dark:text-[#FAF9F7]">
+                          Send a single-use password reset link to <span className="font-semibold break-all">{dossier.customer.email}</span>?
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={resettingPassword}
+                            onClick={() => void handleAdminPasswordReset()}
+                            className="px-3 py-1.5 rounded-lg bg-[#8C1D2F] text-white font-medium cursor-pointer disabled:opacity-60"
+                          >
+                            {resettingPassword ? 'Sending...' : 'Confirm & Send Reset'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResetOpen(false)}
+                            className="px-3 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-4">
@@ -655,6 +911,53 @@ export function AdminCustomers({
                       </div>
                     )}
                   </div>
+
+                  {/* Customer Login Activity */}
+                  <div className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 space-y-3">
+                    <h3 className="font-semibold text-sm text-[#141413] dark:text-[#FAF9F7] flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-[#8C1D2F] dark:text-[#D4B475]" /> Login Activity ({dossier.loginHistory?.length || 0})
+                    </h3>
+                    {!dossier.loginHistory || dossier.loginHistory.length === 0 ? (
+                      <p className="text-[#6B6862]">
+                        No tracked login events recorded yet for this account. Historical logins before tracking began are not fabricated.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                        {dossier.loginHistory.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#19191F] p-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    ev.status === 'success'
+                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                      : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                  }`}
+                                >
+                                  {ev.status === 'success' ? 'Success' : 'Failed'}
+                                </span>
+                                <span className="font-medium text-[#141413] dark:text-[#FAF9F7]">
+                                  {formatLoginMethodLabel(ev.loginMethod)}
+                                </span>
+                                {ev.sessionStatus !== 'unknown' && (
+                                  <span className="text-[10px] text-[#6B6862] capitalize">
+                                    · Session: {ev.sessionStatus}
+                                  </span>
+                                )}
+                              </div>
+                              {ev.failureReason && (
+                                <p className="text-[10px] text-[#6B6862]">Reason: {ev.failureReason.replace(/_/g, ' ')}</p>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-[#6B6862] whitespace-nowrap">{formatDate(ev.createdAt)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -682,7 +985,6 @@ export function AdminCustomers({
                         <p className="text-[11px] text-[#6B6862]">
                           Placed: {formatDate(ord.createdAt)}
                           {ord.deliveredAt ? ` · Delivered: ${formatDate(ord.deliveredAt)}` : ''}
-                          {ord.deliveryIpAddress ? ` · Submitted IP: ${ord.deliveryIpAddress}` : ''}
                         </p>
                         <p className="text-[#57544F] dark:text-[#C9C3B8]">
                           Delivery: {String(ord.deliveryAddress.line1 || '')}, {String(ord.deliveryAddress.city || '')}{' '}
@@ -1032,11 +1334,24 @@ export function AdminCustomers({
     <div className="space-y-5 text-xs">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl text-[#141413] dark:text-[#FAF9F7]">
-            Customers &amp; Uploaded Attachments
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-2xl text-[#141413] dark:text-[#FAF9F7]">
+              Customer Management &amp; Login Analytics
+            </h1>
+            {stats && (
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider ${
+                  stats.dataSource === 'supabase'
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'bg-[#FAF7F0] text-[#8C1D2F] border border-[#D4B475]/50 dark:bg-[#1C1A15] dark:text-[#D4B475]'
+                }`}
+              >
+                {stats.dataSource === 'supabase' ? 'Supabase Live' : 'Local Database'}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-            View complete customer profiles, addresses, submitted IPs, orders, carts, wishlists, measurements, reviews, returns, enquiries, and uploaded files.
+            Live customer statistics, account profiles, login activity, order history, and uploaded attachments. Passwords and tokens are never exposed.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1053,6 +1368,17 @@ export function AdminCustomers({
           </button>
           <button
             type="button"
+            onClick={() => setViewMode('login_history')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border cursor-pointer ${
+              viewMode === 'login_history'
+                ? 'bg-[#141413] text-[#FAF9F7] border-[#141413] dark:bg-[#D4B475] dark:text-[#0B0B0D] font-medium'
+                : 'bg-[#FFFFFF] dark:bg-[#16161A] border-[#E8E4DC] dark:border-[#27272C] text-[#141413] dark:text-[#FAF9F7]'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" /> Login History
+          </button>
+          <button
+            type="button"
             onClick={() => setViewMode('attachments')}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border cursor-pointer ${
               viewMode === 'attachments'
@@ -1063,6 +1389,53 @@ export function AdminCustomers({
             <FileImage className="w-3.5 h-3.5" /> All Uploads
           </button>
         </div>
+      </div>
+
+      {/* Live Customer Dashboard Statistics */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {[
+            { label: 'Total Registered', value: stats ? stats.totalRegisteredCustomers : '—', sub: 'Customer accounts' },
+            { label: 'Logged In (Ever)', value: stats ? stats.customersLoggedInAtLeastOnce : '—', sub: 'At least once' },
+            { label: 'Logged In Today', value: stats ? stats.customersLoggedInToday : '—', sub: 'UTC day' },
+            { label: 'Last 7 Days', value: stats ? stats.customersLoggedInLast7Days : '—', sub: 'Unique logins' },
+            { label: 'Last 30 Days', value: stats ? stats.customersLoggedInLast30Days : '—', sub: 'Unique logins' },
+            {
+              label: 'Active Sessions',
+              value: stats ? (stats.currentlyActiveSessions !== null ? stats.currentlyActiveSessions : 'N/A') : '—',
+              sub: stats?.currentlyActiveSessions === null ? 'Not exposed by provider' : 'Unexpired & active',
+            },
+            { label: 'New Today', value: stats ? stats.newAccountsToday : '—', sub: 'Accounts created' },
+            { label: 'New This Month', value: stats ? stats.newAccountsThisMonth : '—', sub: 'Accounts created' },
+          ].map((card) => (
+            <div
+              key={card.label}
+              className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-4 space-y-1"
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                {card.label}
+              </p>
+              <p className="font-mono-tabular text-2xl font-semibold text-[#141413] dark:text-[#FAF9F7]">
+                {statsLoading && !stats ? '…' : card.value}
+              </p>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">{card.sub}</p>
+            </div>
+          ))}
+        </div>
+        {stats?.supabaseNotice && (
+          <div className="rounded-lg border border-[#D4B475]/40 bg-[#FAF7F0] dark:bg-[#1C1A15] px-3.5 py-2 text-[11px] text-[#57544F] dark:text-[#D4B475] flex flex-wrap items-center justify-between gap-2">
+            <span>{stats.supabaseNotice}</span>
+            {stats.trackingStartedAt ? (
+              <span className="text-[#6B6862] dark:text-[#A39F97]">
+                Login events tracked from {formatDate(stats.trackingStartedAt)}
+              </span>
+            ) : (
+              <span className="text-[#6B6862] dark:text-[#A39F97]">
+                Future logins are recorded automatically; historical counts are not fabricated.
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {guestTicketsCount > 0 && onOpenSupportTickets && viewMode === 'customers' && (
@@ -1088,39 +1461,100 @@ export function AdminCustomers({
 
       {viewMode === 'customers' ? (
         <>
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by name, email, phone, PIN code, city, IP, or customer ID..."
-                className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
-              />
+          <div className="space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search by name, email, phone, PIN code, city, IP, or account ID..."
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </div>
+              <select
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                className="min-h-[40px] px-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+              >
+                <option value="all">All Customers</option>
+                <option value="with_orders">With Orders</option>
+                <option value="with_cart">With Cart Items</option>
+                <option value="with_wishlist">With Wishlist</option>
+                <option value="with_measurements">With Measurements / Custom</option>
+                <option value="with_returns">With Return Requests</option>
+                <option value="with_tickets">With Support Tickets</option>
+                <option value="active">Active Only</option>
+                <option value="inactive">Inactive Only</option>
+              </select>
+              <button
+                type="button"
+                disabled={exportingCsv}
+                onClick={() => void exportCsv()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-lg bg-[#141413] text-[#FAF9F7] dark:bg-[#D4B475] dark:text-[#0B0B0D] font-medium cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" /> {exportingCsv ? 'Exporting...' : 'Export CSV'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void loadStats();
+                  void loadCustomers();
+                }}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
             </div>
-            <select
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              className="min-h-[40px] px-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
-            >
-              <option value="all">All Customers</option>
-              <option value="with_orders">With Orders</option>
-              <option value="with_cart">With Cart Items</option>
-              <option value="with_wishlist">With Wishlist</option>
-              <option value="with_measurements">With Measurements / Custom</option>
-              <option value="with_returns">With Return Requests</option>
-              <option value="with_tickets">With Support Tickets</option>
-              <option value="active">Active Only</option>
-              <option value="inactive">Inactive Only</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void loadCustomers()}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={lastLoginFilter}
+                onChange={(e) => setLastLoginFilter(e.target.value)}
+                aria-label="Filter by last login"
+                className="min-h-[36px] px-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+              >
+                <option value="all">Last Login: Any</option>
+                <option value="today">Logged in Today</option>
+                <option value="7d">Logged in Last 7 Days</option>
+                <option value="30d">Logged in Last 30 Days</option>
+                <option value="logged_in">Has Logged In</option>
+                <option value="never">Never Logged In</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#6B6862]">
+                <span>Registered from</span>
+                <input
+                  type="date"
+                  value={registeredFrom}
+                  onChange={(e) => setRegisteredFrom(e.target.value)}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#6B6862]">
+                <span>to</span>
+                <input
+                  type="date"
+                  value={registeredTo}
+                  onChange={(e) => setRegisteredTo(e.target.value)}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </label>
+              {(search || filter !== 'all' || lastLoginFilter !== 'all' || registeredFrom || registeredTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setFilter('all');
+                    setLastLoginFilter('all');
+                    setRegisteredFrom('');
+                    setRegisteredTo('');
+                  }}
+                  className="text-[11px] text-[#8C1D2F] dark:text-[#D4B475] font-medium underline cursor-pointer px-1"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
@@ -1129,14 +1563,16 @@ export function AdminCustomers({
             ) : customers.length === 0 ? (
               <div className="p-8 text-center text-[#6B6862]">No matching customer records found.</div>
             ) : (
-              <table className="w-full text-left border-collapse min-w-[820px]">
+              <table className="w-full text-left border-collapse min-w-[1040px]">
                 <thead>
                   <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#19191F] text-[11px] uppercase tracking-wider text-[#6B6862]">
-                    <th className="py-3 px-4 font-semibold">Customer</th>
-                    <th className="py-3 px-4 font-semibold">Contact &amp; PIN</th>
-                    <th className="py-3 px-4 font-semibold">Activity</th>
-                    <th className="py-3 px-4 font-semibold">Latest IP</th>
-                    <th className="py-3 px-4 font-semibold">Registered</th>
+                    <th className="py-3 px-4 font-semibold">Customer &amp; ID</th>
+                    <th className="py-3 px-4 font-semibold">Phone &amp; Address</th>
+                    <th className="py-3 px-4 font-semibold">Status</th>
+                    <th className="py-3 px-4 font-semibold">Created</th>
+                    <th className="py-3 px-4 font-semibold">Last Login</th>
+                    <th className="py-3 px-4 font-semibold">Logins</th>
+                    <th className="py-3 px-4 font-semibold">Orders &amp; Spent</th>
                     <th className="py-3 px-4 font-semibold text-right">Details</th>
                   </tr>
                 </thead>
@@ -1149,32 +1585,190 @@ export function AdminCustomers({
                     >
                       <td className="py-3 px-4">
                         <p className="font-semibold text-[#141413] dark:text-[#FAF9F7]">
-                          {c.name || 'Unnamed'} <span className="font-normal text-[#6B6862]">#{c.id}</span>
+                          {c.name || 'Unnamed'} <span className="font-mono-tabular font-normal text-[#6B6862]">#{c.id}</span>
                         </p>
                         <p className="text-[#6B6862] break-all">{c.email}</p>
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-mono-tabular text-[#141413] dark:text-[#FAF9F7]">{c.phone || '—'}</p>
-                        <p className="text-[11px] text-[#6B6862] truncate max-w-[180px]">
-                          {c.postalCodes ? `PIN: ${c.postalCodes}` : c.defaultCity || 'No address'}
+                        <p className="text-[11px] text-[#6B6862] truncate max-w-[210px]" title={c.primaryAddress || ''}>
+                          {c.primaryAddress || (c.postalCodes ? `PIN: ${c.postalCodes}` : c.defaultCity || 'No address saved')}
                         </p>
                       </td>
                       <td className="py-3 px-4">
-                        <p className="text-[#141413] dark:text-[#FAF9F7]">
-                          {c.ordersCount} order{c.ordersCount === 1 ? '' : 's'} · {formatINR(c.totalOrderValue)}
-                        </p>
-                        <p className="text-[11px] text-[#6B6862]">
-                          Cart {c.cartCount} · Wish {c.wishlistCount} · Meas {c.measurementsCount + c.customDesignsCount + c.tailorBookingsCount} · Ret {c.returnsCount} · Msg {c.supportTicketsCount}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57544F] dark:text-[#C9C3B8]">
-                        {c.latestIpAddress || '—'}
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            c.isActive
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                          }`}
+                        >
+                          {c.isActive ? 'Active' : 'Inactive'}
+                        </span>
                       </td>
                       <td className="py-3 px-4 text-[11px] text-[#6B6862] whitespace-nowrap">
                         {formatDate(c.createdAt)}
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-[11px] text-[#6B6862] whitespace-nowrap">
+                        {c.lastLoginAt ? formatDate(c.lastLoginAt) : 'Never'}
+                      </td>
+                      <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57544F] dark:text-[#C9C3B8] whitespace-nowrap">
+                        {typeof c.trackedLoginCount === 'number' ? c.trackedLoginCount : 'Not tracked'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <p className="text-[#141413] dark:text-[#FAF9F7] font-mono-tabular">
+                          {c.ordersCount} · {formatINR(c.totalSpent)}
+                        </p>
+                        <p className="text-[10px] text-[#6B6862]">
+                          Value {formatINR(c.totalOrderValue)}
+                        </p>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
                         <span className="text-[#8C1D2F] dark:text-[#D4B475] font-semibold">View →</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+            CSV exports include permitted customer profile fields only — passwords, password hashes, and session tokens are never included or accessible.
+          </p>
+        </>
+      ) : viewMode === 'login_history' ? (
+        <>
+          <div className="space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#6B6862] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={loginSearch}
+                  onChange={(e) => setLoginSearch(e.target.value)}
+                  placeholder="Search login history by customer name, email, method, or device..."
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </div>
+              <select
+                value={loginStatusFilter}
+                onChange={(e) => setLoginStatusFilter(e.target.value)}
+                className="min-h-[40px] px-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+              >
+                <option value="all">All Results</option>
+                <option value="success">Successful Only</option>
+                <option value="failed">Failed Attempts</option>
+              </select>
+              <select
+                value={loginMethodFilter}
+                onChange={(e) => setLoginMethodFilter(e.target.value)}
+                className="min-h-[40px] px-3 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+              >
+                <option value="all">All Methods</option>
+                <option value="email_password">Email &amp; Password</option>
+                <option value="phone_password">Phone &amp; Password</option>
+                <option value="registration">Registration</option>
+                <option value="supabase_auth">Supabase Auth</option>
+                <option value="otp">OTP</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void loadLoginHistory()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] hover:border-[#8C1D2F] cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6B6862]">
+              <label className="inline-flex items-center gap-1.5">
+                <span>From</span>
+                <input
+                  type="date"
+                  value={loginDateFrom}
+                  onChange={(e) => setLoginDateFrom(e.target.value)}
+                  className="min-h-[34px] px-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span>to</span>
+                <input
+                  type="date"
+                  value={loginDateTo}
+                  onChange={(e) => setLoginDateTo(e.target.value)}
+                  className="min-h-[34px] px-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] text-[#141413] dark:text-[#FAF9F7]"
+                />
+              </label>
+              <span className="inline-flex items-center gap-1">
+                <Activity className="w-3.5 h-3.5" />
+                Source: {loginSource === 'supabase' ? 'Supabase' : 'Local Database'}
+                {loginTrackingStart ? ` · Recorded since ${formatDate(loginTrackingStart)}` : ' · Recording new events forward only'}
+              </span>
+            </div>
+          </div>
+
+          {loginNotice && (
+            <div className="rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#19191F] px-3.5 py-2 text-[11px] text-[#6B6862]">
+              {loginNotice}
+            </div>
+          )}
+
+          <div className="rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] overflow-x-auto">
+            {loginLoading ? (
+              <div className="p-8 text-center text-[#6B6862]">Loading login activity...</div>
+            ) : loginEvents.length === 0 ? (
+              <div className="p-8 text-center text-[#6B6862] space-y-1">
+                <p>No tracked login events match the current filter.</p>
+                <p className="text-[11px]">Future customer logins, registrations, and failed attempts are recorded here automatically. Historical logins before tracking began are not fabricated.</p>
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse min-w-[820px]">
+                <thead>
+                  <tr className="border-b border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#19191F] text-[11px] uppercase tracking-wider text-[#6B6862]">
+                    <th className="py-3 px-4 font-semibold">Date &amp; Time</th>
+                    <th className="py-3 px-4 font-semibold">Customer</th>
+                    <th className="py-3 px-4 font-semibold">Method</th>
+                    <th className="py-3 px-4 font-semibold">Result</th>
+                    <th className="py-3 px-4 font-semibold">Session</th>
+                    <th className="py-3 px-4 font-semibold">Client</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E8E4DC] dark:divide-[#27272C]">
+                  {loginEvents.map((ev) => (
+                    <tr key={ev.id} className="hover:bg-[#FAF9F7] dark:hover:bg-[#1C1C22]">
+                      <td className="py-3 px-4 text-[11px] text-[#6B6862] whitespace-nowrap">
+                        {formatDate(ev.createdAt)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-[#141413] dark:text-[#FAF9F7]">
+                          {ev.customerName || '—'}
+                        </p>
+                        <p className="text-[11px] text-[#6B6862] break-all">{ev.customerEmail || '—'}</p>
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-[#141413] dark:text-[#FAF9F7] whitespace-nowrap">
+                        {formatLoginMethodLabel(ev.loginMethod)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            ev.status === 'success'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                          }`}
+                        >
+                          {ev.status === 'success' ? 'Success' : 'Failed'}
+                        </span>
+                        {ev.failureReason && (
+                          <p className="text-[10px] text-[#6B6862] mt-0.5">
+                            {ev.failureReason.replace(/_/g, ' ')}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-[#6B6862] capitalize whitespace-nowrap">
+                        {ev.sessionStatus === 'unknown' ? '—' : ev.sessionStatus}
+                      </td>
+                      <td className="py-3 px-4 text-[10px] text-[#6B6862] max-w-[200px] truncate" title={ev.userAgent || ''}>
+                        {ev.ipHash ? `IP #${ev.ipHash}` : '—'}
+                        {ev.userAgent ? ` · ${ev.userAgent}` : ''}
                       </td>
                     </tr>
                   ))}

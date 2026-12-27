@@ -863,3 +863,60 @@ drop policy if exists dino_chances_owner_read on public.zenze_dino_game_chances;
 create policy dino_chances_owner_read on public.zenze_dino_game_chances
   for select using (user_id = auth.uid() or public.is_admin());
 
+-- =========================================================================
+-- CUSTOMER LOGIN ANALYTICS (Tracks future login events only; no secrets)
+-- =========================================================================
+alter table public.profiles
+  add column if not exists total_login_count integer;
+
+create table if not exists public.customer_login_events (
+  id bigserial primary key,
+  user_id uuid references public.profiles(id) on delete set null,
+  external_user_id text not null default '',
+  customer_name text not null default '',
+  customer_email text not null default '',
+  login_method text not null default 'email_password'
+    check (login_method in ('email_password', 'phone_password', 'registration', 'supabase_auth', 'otp', 'other')),
+  status text not null default 'success'
+    check (status in ('success', 'failed')),
+  failure_reason text not null default '',
+  session_ref text not null default '',
+  session_status text not null default 'unknown'
+    check (session_status in ('active', 'revoked', 'expired', 'unknown')),
+  ip_hash text not null default '',
+  user_agent text not null default '',
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_cust_login_events_created
+  on public.customer_login_events (created_at desc);
+create index if not exists idx_cust_login_events_user
+  on public.customer_login_events (user_id, created_at desc);
+create index if not exists idx_cust_login_events_email_status
+  on public.customer_login_events (lower(customer_email), status, created_at desc);
+
+alter table public.customer_login_events enable row level security;
+
+drop policy if exists "cust_login_events_admin_read" on public.customer_login_events;
+create policy "cust_login_events_admin_read" on public.customer_login_events
+  for select using (public.is_admin());
+
+-- =========================================================================
+-- EXACT GPS DELIVERY LOCATION (Separate from IP address; immutable on orders)
+-- =========================================================================
+alter table public.addresses
+  add column if not exists delivery_latitude double precision,
+  add column if not exists delivery_longitude double precision,
+  add column if not exists delivery_location_accuracy_m double precision,
+  add column if not exists delivery_location_captured_at timestamptz;
+
+alter table public.orders
+  add column if not exists delivery_latitude double precision,
+  add column if not exists delivery_longitude double precision,
+  add column if not exists delivery_location_accuracy_m double precision,
+  add column if not exists delivery_location_captured_at timestamptz;
+
+create index if not exists idx_orders_delivery_coords
+  on public.orders (delivery_latitude, delivery_longitude)
+  where delivery_latitude is not null and delivery_longitude is not null;
+

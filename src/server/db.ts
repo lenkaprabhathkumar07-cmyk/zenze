@@ -3344,7 +3344,66 @@ function runSchemaMigrations(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_admin_sec_events_created ON admin_security_events(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_sec_events_type ON admin_security_events(event_type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS customer_login_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_email TEXT NOT NULL DEFAULT '',
+      login_method TEXT NOT NULL CHECK (login_method IN ('email_password', 'phone_password', 'registration', 'supabase_auth', 'otp', 'other')) DEFAULT 'email_password',
+      status TEXT NOT NULL CHECK (status IN ('success', 'failed')) DEFAULT 'success',
+      failure_reason TEXT NOT NULL DEFAULT '',
+      session_ref TEXT NOT NULL DEFAULT '',
+      ip_hash TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_cust_login_events_created ON customer_login_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_cust_login_events_user ON customer_login_events(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_cust_login_events_status ON customer_login_events(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS customer_password_resets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      requested_by_admin_id INTEGER,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_cust_pw_resets_user ON customer_password_resets(user_id, created_at DESC);
   `);
+
+  // Exact GPS delivery coordinates (nullable; strictly separate from IP addresses)
+  const addressColsGps = db.prepare(`PRAGMA table_info(addresses)`).all() as Array<{ name: string }>;
+  const addressColSetGps = new Set(addressColsGps.map((c) => c.name));
+  if (!addressColSetGps.has('delivery_latitude')) {
+    db.exec(`ALTER TABLE addresses ADD COLUMN delivery_latitude REAL;`);
+  }
+  if (!addressColSetGps.has('delivery_longitude')) {
+    db.exec(`ALTER TABLE addresses ADD COLUMN delivery_longitude REAL;`);
+  }
+  if (!addressColSetGps.has('delivery_location_accuracy_m')) {
+    db.exec(`ALTER TABLE addresses ADD COLUMN delivery_location_accuracy_m REAL;`);
+  }
+  if (!addressColSetGps.has('delivery_location_captured_at')) {
+    db.exec(`ALTER TABLE addresses ADD COLUMN delivery_location_captured_at TEXT;`);
+  }
+
+  const orderColsGps = db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>;
+  const orderColSetGps = new Set(orderColsGps.map((c) => c.name));
+  if (!orderColSetGps.has('delivery_latitude')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_latitude REAL;`);
+  }
+  if (!orderColSetGps.has('delivery_longitude')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_longitude REAL;`);
+  }
+  if (!orderColSetGps.has('delivery_location_accuracy_m')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_location_accuracy_m REAL;`);
+  }
+  if (!orderColSetGps.has('delivery_location_captured_at')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN delivery_location_captured_at TEXT;`);
+  }
 
   // Harden local filesystem permissions for database and private directories
   try {

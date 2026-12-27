@@ -34,6 +34,7 @@ import {
   setCustomerSessionCookie,
   signAuthToken,
   signMfaChallengeToken,
+  verifyAuthToken,
   verifyMeasurementToken,
   verifyMfaChallengeToken,
   verifyPassword,
@@ -68,6 +69,7 @@ import {
   ALLOWED_DELIVERY_STATE,
   UNSUPPORTED_DELIVERY_AREA_MESSAGE,
   validateCheckoutAddress,
+  validateDeliveryCoordinates,
 } from '../shared/checkoutValidation.ts';
 import {
   registerDeliveryAreaRoutes,
@@ -76,9 +78,9 @@ import {
 import {
   extractPublicClientIp,
   normalizePublicIp,
-  validateRequiredUserIpAddress,
 } from './ipUtils.ts';
 import { registerIpTutorialVideoRoutes } from './ipTutorialVideo.ts';
+import { registerGpsTutorialVideoRoutes } from './gpsTutorialVideo.ts';
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_SIZE_ERROR } from '../shared/mediaUpload.ts';
 import {
   handleDirectBinaryUpload,
@@ -124,6 +126,18 @@ import {
   mirrorOrderStatusToSupabase,
   syncOrderToSupabaseById,
 } from './supabaseOrders.ts';
+import {
+  applyCustomerDateFilters,
+  buildCustomersCsv,
+  getActiveCustomerSessionCountsMap,
+  getAdminHomeUserAnalyticsOverview,
+  getCustomerDashboardStats,
+  getTrackedLoginCountsMap,
+  initiateCustomerPasswordReset,
+  listCustomerLoginHistory,
+  markCustomerSessionEnded,
+  recordCustomerLoginEvent,
+} from './customerAnalytics.ts';
 import {
   addSalaryAdjustment,
   ALLOWED_JOB_ROLES,
@@ -405,7 +419,62 @@ function getRequestTaskSessionKey(req: Request): string {
   return '';
 }
 
+function parseFiniteCoord(raw: unknown): number | null {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+function extractOrderGpsFields(
+  orderRow: Record<string, unknown>,
+  parsedAddr: Record<string, unknown>
+): {
+  deliveryLatitude: number | null;
+  deliveryLongitude: number | null;
+  deliveryLocationAccuracyM: number | null;
+  deliveryLocationCapturedAt: string | null;
+} {
+  const lat =
+    parseFiniteCoord(orderRow.delivery_latitude) ??
+    parseFiniteCoord(parsedAddr.deliveryLatitude);
+  const lng =
+    parseFiniteCoord(orderRow.delivery_longitude) ??
+    parseFiniteCoord(parsedAddr.deliveryLongitude);
+  const validPair =
+    lat !== null &&
+    lng !== null &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0);
+  const acc =
+    parseFiniteCoord(orderRow.delivery_location_accuracy_m) ??
+    parseFiniteCoord(parsedAddr.deliveryLocationAccuracyM);
+  const captured = String(
+    orderRow.delivery_location_captured_at ?? parsedAddr.deliveryLocationCapturedAt ?? ''
+  ).trim();
+  return {
+    deliveryLatitude: validPair ? lat : null,
+    deliveryLongitude: validPair ? lng : null,
+    deliveryLocationAccuracyM: validPair && acc !== null && acc >= 0 ? acc : null,
+    deliveryLocationCapturedAt: validPair && captured ? captured : null,
+  };
+}
+
 function mapAddressRow(row: Record<string, unknown>): Address {
+  const lat = parseFiniteCoord(row.delivery_latitude);
+  const lng = parseFiniteCoord(row.delivery_longitude);
+  const validPair =
+    lat !== null &&
+    lng !== null &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0);
+  const acc = parseFiniteCoord(row.delivery_location_accuracy_m);
+  const capturedAt = String(row.delivery_location_captured_at || '').trim();
   return {
     id: Number(row.id),
     label: String(row.label || 'Home'),
@@ -419,6 +488,10 @@ function mapAddressRow(row: Record<string, unknown>): Address {
     country: String(row.country || 'India'),
     distanceKm: Number(row.distance_km ?? 12),
     isDefault: Boolean(row.is_default),
+    deliveryLatitude: validPair ? lat : null,
+    deliveryLongitude: validPair ? lng : null,
+    deliveryLocationAccuracyM: validPair && acc !== null && acc >= 0 ? acc : null,
+    deliveryLocationCapturedAt: validPair && capturedAt ? capturedAt : null,
   };
 }
 
@@ -1567,7 +1640,22 @@ export function registerApiRoutes(app: Express): void {
       bindGuestCartUnlockRecordsToUser(incomingTaskKey, userId);
     }
 
-    const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    const reqIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const reqUa = String(req.headers['user-agent'] || '');
+    const token = signAuthToken(
+      { id: userId, email: cleanEmail, role: 'customer' },
+      { ipHash: hashClientIp(reqIp), userAgent: reqUa }
+    );
+    recordCustomerLoginEvent({
+      userId,
+      customerName: cleanName,
+      customerEmail: cleanEmail,
+      loginMethod: 'registration',
+      status: 'success',
+      sessionJti: verifyAuthToken(token)?.jti || null,
+      ip: reqIp,
+      userAgent: reqUa,
+    });
     setCustomerSessionCookie(req, res, token);
     res.status(201).json({
       token,
@@ -1619,17 +1707,37 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
+    const reqIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const reqUa = String(req.headers['user-agent'] || '');
+    const loginMethod = rawIdentifier.includes('@') ? 'email_password' : 'phone_password';
+
     if (!userRow || !verifyPassword(rawPass, String(userRow.password_hash))) {
-      recordCustomerLoginFailure(
-        rawIdentifier,
-        String(req.ip || req.socket.remoteAddress || 'unknown'),
-        String(req.headers['user-agent'] || '')
-      );
+      recordCustomerLoginFailure(rawIdentifier, reqIp, reqUa);
+      recordCustomerLoginEvent({
+        userId: userRow ? Number(userRow.id) : null,
+        customerName: userRow ? String(userRow.name || '') : '',
+        identifier: rawIdentifier,
+        loginMethod,
+        status: 'failed',
+        failureReason: userRow ? 'invalid_password' : 'account_not_found',
+        ip: reqIp,
+        userAgent: reqUa,
+      });
       res.status(401).json({ error: 'Invalid phone number/email or password.' });
       return;
     }
 
     if (!userRow.is_active) {
+      recordCustomerLoginEvent({
+        userId: Number(userRow.id),
+        customerName: String(userRow.name || ''),
+        customerEmail: String(userRow.email || ''),
+        loginMethod,
+        status: 'failed',
+        failureReason: 'account_inactive',
+        ip: reqIp,
+        userAgent: reqUa,
+      });
       res.status(403).json({ error: 'Your customer account is inactive.' });
       return;
     }
@@ -1643,7 +1751,20 @@ export function registerApiRoutes(app: Express): void {
       bindGuestMysterySessionToUser(incomingTaskKey, userId);
       bindGuestCartUnlockRecordsToUser(incomingTaskKey, userId);
     }
-    const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
+    const token = signAuthToken(
+      { id: userId, email: cleanEmail, role: 'customer' },
+      { ipHash: hashClientIp(reqIp), userAgent: reqUa }
+    );
+    recordCustomerLoginEvent({
+      userId,
+      customerName: String(userRow.name || ''),
+      customerEmail: cleanEmail,
+      loginMethod,
+      status: 'success',
+      sessionJti: verifyAuthToken(token)?.jti || null,
+      ip: reqIp,
+      userAgent: reqUa,
+    });
     setCustomerSessionCookie(req, res, token);
     const prefSec =
       userRow.preferred_fashion_section === 'Mens' || userRow.preferred_fashion_section === 'Womens'
@@ -1683,17 +1804,96 @@ export function registerApiRoutes(app: Express): void {
     const m = cookieHeader.match(new RegExp(`(?:^|;\\s*)${CUSTOMER_SESSION_COOKIE_NAME}=([^;]+)`));
     if (m?.[1]) {
       try {
-        revokeSessionFromToken(decodeURIComponent(m[1]), 'customer_logout');
+        const decoded = decodeURIComponent(m[1]);
+        markCustomerSessionEnded(verifyAuthToken(decoded)?.jti, 'revoked');
+        revokeSessionFromToken(decoded, 'customer_logout');
       } catch {
         // ignore malformed cookie
       }
     }
     const authHeader = String(req.headers.authorization || '');
     if (authHeader.startsWith('Bearer ')) {
-      revokeSessionFromToken(authHeader.slice(7).trim(), 'customer_logout');
+      const bearer = authHeader.slice(7).trim();
+      markCustomerSessionEnded(verifyAuthToken(bearer)?.jti, 'revoked');
+      revokeSessionFromToken(bearer, 'customer_logout');
     }
     clearCustomerSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  app.post('/api/auth/customer/reset-password', (req: Request, res: Response) => {
+    const { token, password, confirmPassword } = (req.body || {}) as {
+      token?: string;
+      password?: string;
+      confirmPassword?: string;
+    };
+    const rawToken = String(token || '').trim();
+    const rawPass = String(password || '');
+    const rawConfirm = String(confirmPassword ?? rawPass);
+
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ error: 'Invalid or missing password reset token.' });
+      return;
+    }
+    if (!isStrongCustomerPassword(rawPass)) {
+      res.status(400).json({
+        error: 'Password must be at least 8 characters and include both letters and numbers.',
+      });
+      return;
+    }
+    if (rawPass !== rawConfirm) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
+      return;
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const resetRow = db
+      .prepare(
+        `SELECT id, user_id, expires_at, used_at
+         FROM customer_password_resets
+         WHERE token_hash = ? LIMIT 1`
+      )
+      .get(tokenHash) as { id: number; user_id: number; expires_at: string; used_at: string | null } | undefined;
+
+    if (!resetRow || resetRow.used_at || Date.parse(resetRow.expires_at) < Date.now()) {
+      res.status(400).json({ error: 'This password reset link is invalid or has expired.' });
+      return;
+    }
+
+    const newHash = hashPassword(rawPass);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND role = 'customer'`).run(
+        newHash,
+        resetRow.user_id
+      );
+      db.prepare(`UPDATE customer_password_resets SET used_at = datetime('now') WHERE id = ?`).run(resetRow.id);
+      db.prepare(
+        `UPDATE user_sessions
+         SET revoked_at = datetime('now'), revoked_reason = 'customer_password_reset'
+         WHERE user_id = ? AND role = 'customer' AND revoked_at IS NULL`
+      ).run(resetRow.user_id);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    recordSecurityEvent({
+      eventType: 'customer_password_reset_completed',
+      severity: 'info',
+      actorUserId: resetRow.user_id,
+      ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: '/api/auth/customer/reset-password',
+      detail: `Customer #${resetRow.user_id} completed password reset and prior sessions were revoked.`,
+    });
+
+    res.json({ ok: true, message: 'Your password has been updated. Please sign in with your new password.' });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2901,6 +3101,17 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    const coordsCheck = validateDeliveryCoordinates({
+      latitude: a.deliveryLatitude ?? a.delivery_latitude,
+      longitude: a.deliveryLongitude ?? a.delivery_longitude,
+      accuracyM: a.deliveryLocationAccuracyM ?? a.delivery_location_accuracy_m,
+      capturedAt: a.deliveryLocationCapturedAt ?? a.delivery_location_captured_at,
+    });
+    if (coordsCheck.error) {
+      res.status(400).json({ error: coordsCheck.error });
+      return;
+    }
+
     const existingCount = db
       .prepare(`SELECT COUNT(*) AS cnt FROM addresses WHERE user_id = ?`)
       .get(req.user!.id) as { cnt: number };
@@ -2913,8 +3124,10 @@ export function registerApiRoutes(app: Express): void {
       }
       const info = db
         .prepare(
-          `INSERT INTO addresses (user_id, label, full_name, phone, line1, line2, city, state, postal_code, country, distance_km, is_default)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO addresses (
+            user_id, label, full_name, phone, line1, line2, city, state, postal_code, country, distance_km, is_default,
+            delivery_latitude, delivery_longitude, delivery_location_accuracy_m, delivery_location_captured_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           req.user!.id,
@@ -2928,7 +3141,11 @@ export function registerApiRoutes(app: Express): void {
           serviceArea.postalCode,
           String(a.country || 'India').trim() || 'India',
           Number(a.distanceKm) || 12,
-          makeDefault ? 1 : 0
+          makeDefault ? 1 : 0,
+          coordsCheck.coords ? coordsCheck.coords.latitude : null,
+          coordsCheck.coords ? coordsCheck.coords.longitude : null,
+          coordsCheck.coords?.accuracyM ?? null,
+          coordsCheck.coords?.capturedAt ?? null
         );
       db.exec('COMMIT');
       const created = db
@@ -2989,6 +3206,49 @@ export function registerApiRoutes(app: Express): void {
       finalPostalCode = serviceArea.postalCode;
     }
 
+    const hasGpsUpdate =
+      a.deliveryLatitude !== undefined ||
+      a.delivery_latitude !== undefined ||
+      a.deliveryLongitude !== undefined ||
+      a.delivery_longitude !== undefined ||
+      a.clearDeliveryLocation === true;
+
+    let finalLat: number | null = parseFiniteCoord(existing.delivery_latitude);
+    let finalLng: number | null = parseFiniteCoord(existing.delivery_longitude);
+    let finalAcc: number | null = parseFiniteCoord(existing.delivery_location_accuracy_m);
+    let finalCapturedAt: string | null = existing.delivery_location_captured_at
+      ? String(existing.delivery_location_captured_at)
+      : null;
+
+    if (a.clearDeliveryLocation === true) {
+      finalLat = null;
+      finalLng = null;
+      finalAcc = null;
+      finalCapturedAt = null;
+    } else if (hasGpsUpdate) {
+      const coordsCheck = validateDeliveryCoordinates({
+        latitude: a.deliveryLatitude ?? a.delivery_latitude,
+        longitude: a.deliveryLongitude ?? a.delivery_longitude,
+        accuracyM: a.deliveryLocationAccuracyM ?? a.delivery_location_accuracy_m,
+        capturedAt: a.deliveryLocationCapturedAt ?? a.delivery_location_captured_at,
+      });
+      if (coordsCheck.error) {
+        res.status(400).json({ error: coordsCheck.error });
+        return;
+      }
+      if (coordsCheck.coords) {
+        finalLat = coordsCheck.coords.latitude;
+        finalLng = coordsCheck.coords.longitude;
+        finalAcc = coordsCheck.coords.accuracyM ?? null;
+        finalCapturedAt = coordsCheck.coords.capturedAt ?? null;
+      } else {
+        finalLat = null;
+        finalLng = null;
+        finalAcc = null;
+        finalCapturedAt = null;
+      }
+    }
+
     const makeDefault = a.isDefault !== undefined ? Boolean(a.isDefault) : Boolean(existing.is_default);
 
     db.exec('BEGIN');
@@ -2998,7 +3258,8 @@ export function registerApiRoutes(app: Express): void {
       }
       db.prepare(
         `UPDATE addresses
-         SET label = ?, full_name = ?, phone = ?, line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?, country = ?, distance_km = ?, is_default = ?
+         SET label = ?, full_name = ?, phone = ?, line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?, country = ?, distance_km = ?, is_default = ?,
+             delivery_latitude = ?, delivery_longitude = ?, delivery_location_accuracy_m = ?, delivery_location_captured_at = ?
          WHERE id = ? AND user_id = ?`
       ).run(
         String(a.label ?? existing.label ?? 'Home').trim() || 'Home',
@@ -3012,6 +3273,10 @@ export function registerApiRoutes(app: Express): void {
         String(a.country ?? existing.country ?? 'India').trim() || 'India',
         a.distanceKm !== undefined ? Number(a.distanceKm) || 12 : Number(existing.distance_km) || 12,
         makeDefault ? 1 : 0,
+        finalLat,
+        finalLng,
+        finalAcc,
+        finalCapturedAt,
         addrId,
         req.user!.id
       );
@@ -3574,6 +3839,10 @@ export function registerApiRoutes(app: Express): void {
           state?: string;
           postalCode?: string;
           pickupLocationCoordinates?: string;
+          deliveryLatitude?: number | string | null;
+          deliveryLongitude?: number | string | null;
+          deliveryLocationAccuracyM?: number | string | null;
+          deliveryLocationCapturedAt?: string | null;
           ipAddress?: string;
           country?: string;
           distanceKm?: number;
@@ -3636,14 +3905,7 @@ export function registerApiRoutes(app: Express): void {
         res.status(400).json({ error: serviceAreaCheck.error });
         return;
       }
-      const enteredIpValidation = validateRequiredUserIpAddress(
-        validatedAddress.ipAddress ?? body.address?.ipAddress
-      );
-      if (enteredIpValidation.error || !enteredIpValidation.value) {
-        res.status(400).json({ error: enteredIpValidation.error || 'IP Address is required.' });
-        return;
-      }
-      const deliveryIpAddress = enteredIpValidation.value;
+      const deliveryIpAddress = '';
       const detectedPublicIp = extractPublicClientIp(req) || '';
 
       if (
@@ -4010,6 +4272,7 @@ export function registerApiRoutes(app: Express): void {
             `INSERT INTO orders (
               order_number, user_id, customer_name, customer_email, customer_phone,
               delivery_address_json, customer_ip_address, delivery_ip_address, pickup_location_coordinates,
+              delivery_latitude, delivery_longitude, delivery_location_accuracy_m, delivery_location_captured_at,
               product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
@@ -4017,7 +4280,7 @@ export function registerApiRoutes(app: Express): void {
               order_pricing_type, task_session_key,
               order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
               idempotency_key, stock_reserved, stock_restored
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
           )
           .run(
             orderNumber,
@@ -4029,6 +4292,10 @@ export function registerApiRoutes(app: Express): void {
             detectedPublicIp,
             deliveryIpAddress,
             validatedAddress.pickupLocationCoordinates,
+            validatedAddress.deliveryLatitude ?? null,
+            validatedAddress.deliveryLongitude ?? null,
+            validatedAddress.deliveryLocationAccuracyM ?? null,
+            validatedAddress.deliveryLocationCapturedAt ?? null,
             summaryType,
             subtotal,
             JSON.stringify(preparedItems.map((i) => i.breakdown)),
@@ -4333,12 +4600,18 @@ export function registerApiRoutes(app: Express): void {
       const stateRaw = String(b.state ?? '').trim();
       const postalCodeRaw = String(b.postalCode ?? b.pincode ?? '').trim();
 
-      const enteredIpValidation = validateRequiredUserIpAddress(b.ipAddress ?? b.deliveryIpAddress);
-      if (enteredIpValidation.error || !enteredIpValidation.value) {
-        res.status(400).json({ error: enteredIpValidation.error || 'IP Address is required.' });
+      const deliveryIpAddress = '';
+
+      const directCoordsCheck = validateDeliveryCoordinates({
+        latitude: b.deliveryLatitude ?? b.delivery_latitude,
+        longitude: b.deliveryLongitude ?? b.delivery_longitude,
+        accuracyM: b.deliveryLocationAccuracyM ?? b.delivery_location_accuracy_m,
+        capturedAt: b.deliveryLocationCapturedAt ?? b.delivery_location_captured_at,
+      });
+      if (directCoordsCheck.error) {
+        res.status(400).json({ error: directCoordsCheck.error });
         return;
       }
-      const deliveryIpAddress = enteredIpValidation.value;
 
       if (!Number.isInteger(productId) || productId <= 0) {
         res.status(400).json({ error: 'Valid dress selection is required.' });
@@ -4518,7 +4791,19 @@ export function registerApiRoutes(app: Express): void {
         city: ALLOWED_DELIVERY_CITY,
         state: ALLOWED_DELIVERY_STATE,
         postalCode: postalCodeRaw,
-        pickupLocationCoordinates: '',
+        pickupLocationCoordinates: directCoordsCheck.coords ? directCoordsCheck.coords.formatted : '',
+        ...(directCoordsCheck.coords
+          ? {
+              deliveryLatitude: directCoordsCheck.coords.latitude,
+              deliveryLongitude: directCoordsCheck.coords.longitude,
+              ...(directCoordsCheck.coords.accuracyM !== undefined
+                ? { deliveryLocationAccuracyM: directCoordsCheck.coords.accuracyM }
+                : {}),
+              ...(directCoordsCheck.coords.capturedAt
+                ? { deliveryLocationCapturedAt: directCoordsCheck.coords.capturedAt }
+                : {}),
+            }
+          : {}),
         ...(deliveryIpAddress ? { ipAddress: deliveryIpAddress } : {}),
         country: 'India',
       };
@@ -4550,6 +4835,7 @@ export function registerApiRoutes(app: Express): void {
             `INSERT INTO orders (
               order_number, user_id, customer_name, customer_email, customer_phone,
               delivery_address_json, customer_ip_address, delivery_ip_address, pickup_location_coordinates,
+              delivery_latitude, delivery_longitude, delivery_location_accuracy_m, delivery_location_captured_at,
               product_type_summary, subtotal, charges_breakdown_json,
               discount_total, tax_total, delivery_charge, packaging_charge, total_amount,
               advance_percentage, amount_paid, remaining_balance, payment_method, payment_status,
@@ -4557,7 +4843,7 @@ export function registerApiRoutes(app: Express): void {
               order_pricing_type, task_session_key,
               order_confirmed_at, four_day_guarantee_eligible, promised_delivery_deadline, original_delivery_charge, delivery_delay_status,
               idempotency_key, stock_reserved, stock_restored
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?, ?, 1, 0)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready_to_ship', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COD', 'pending', 'Order Received', 'standard', 'not_applicable', '', 0, 'normal', '', ?, ?, ?, ?, ?, ?, 1, 0)`
           )
           .run(
             orderNumber,
@@ -4568,6 +4854,11 @@ export function registerApiRoutes(app: Express): void {
             JSON.stringify(deliveryAddressPayload),
             detectedPublicIp,
             deliveryIpAddress,
+            directCoordsCheck.coords ? directCoordsCheck.coords.formatted : '',
+            directCoordsCheck.coords ? directCoordsCheck.coords.latitude : null,
+            directCoordsCheck.coords ? directCoordsCheck.coords.longitude : null,
+            directCoordsCheck.coords?.accuracyM ?? null,
+            directCoordsCheck.coords?.capturedAt ?? null,
             subtotal,
             JSON.stringify([breakdown]),
             discountTotal,
@@ -4754,11 +5045,13 @@ export function registerApiRoutes(app: Express): void {
           productType: item.product_type as ProductType,
         });
       }
+      const parsedAddr = parseJsonObject(o.delivery_address_json);
       return {
         ...o,
         paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
-        deliveryAddress: parseJsonObject(o.delivery_address_json),
+        deliveryAddress: parsedAddr,
         deliveryIpAddress: String(o.delivery_ip_address || ''),
+        ...extractOrderGpsFields(o, parsedAddr),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
         items,
         measurements,
@@ -4829,12 +5122,14 @@ export function registerApiRoutes(app: Express): void {
         productType: item.product_type as ProductType,
       });
     }
+    const parsedOrderAddr = parseJsonObject(order.delivery_address_json);
     res.json({
       order: {
         ...order,
         paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
-        deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryAddress: parsedOrderAddr,
         deliveryIpAddress: String(order.delivery_ip_address || ''),
+        ...extractOrderGpsFields(order, parsedOrderAddr),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
         items,
         measurements,
@@ -4905,12 +5200,14 @@ export function registerApiRoutes(app: Express): void {
       });
     }
 
+    const parsedOrderAddr = parseJsonObject(order.delivery_address_json);
     res.json({
       order: {
         ...order,
         paymentMethod: String(order.payment_method || 'COD').toUpperCase(),
-        deliveryAddress: parseJsonObject(order.delivery_address_json),
+        deliveryAddress: parsedOrderAddr,
         deliveryIpAddress: String(order.delivery_ip_address || ''),
+        ...extractOrderGpsFields(order, parsedOrderAddr),
         deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(order),
         items,
         measurements,
@@ -7760,9 +8057,11 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // Customers Directory & Full Customer Dossier (Admin-only)
-  app.get('/api/admin/customers', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const search = String(req.query.search || '').trim().toLowerCase();
-    const filter = String(req.query.filter || 'all').trim().toLowerCase();
+  const buildFilteredCustomerSummaries = (query: Record<string, unknown>) => {
+    const search = String(query.search || '').trim().toLowerCase();
+    const filter = String(query.filter || 'all').trim().toLowerCase();
+    const loginCountsMap = getTrackedLoginCountsMap();
+    const activeSessionsMap = getActiveCustomerSessionCountsMap();
 
     const rows = db
       .prepare(
@@ -7786,6 +8085,7 @@ export function registerApiRoutes(app: Express): void {
           (SELECT o.customer_ip_address FROM orders o WHERE o.user_id = u.id AND o.customer_ip_address != '' ORDER BY o.created_at DESC LIMIT 1) AS latest_customer_ip,
           (SELECT COUNT(*) FROM addresses a WHERE a.user_id = u.id) AS addresses_count,
           (SELECT GROUP_CONCAT(DISTINCT a.postal_code) FROM addresses a WHERE a.user_id = u.id) AS postal_codes,
+          (SELECT (a.line1 || CASE WHEN a.line2 != '' THEN ', ' || a.line2 ELSE '' END || ', ' || a.city || ', ' || a.state || ' ' || a.postal_code) FROM addresses a WHERE a.user_id = u.id ORDER BY a.is_default DESC, a.id DESC LIMIT 1) AS primary_address,
           (SELECT COUNT(*) FROM wishlist w WHERE w.user_id = u.id) AS wishlist_count,
           (SELECT COALESCE(SUM(ci.quantity), 0) FROM cart_items ci WHERE ci.user_id = u.id) AS cart_count,
           (SELECT COUNT(*) FROM measurements m WHERE m.user_id = u.id) AS measurements_count,
@@ -7804,37 +8104,43 @@ export function registerApiRoutes(app: Express): void {
       )
       .all() as Array<Record<string, unknown>>;
 
-    let customers = rows.map((r) => ({
-      id: Number(r.id),
-      email: String(r.email || ''),
-      name: String(r.name || ''),
-      phone: String(r.phone || ''),
-      whatsappNumber: String(r.whatsapp_number || ''),
-      defaultCity: String(r.default_city || ''),
-      notes: String(r.notes || ''),
-      isActive: Boolean(Number(r.is_active ?? 1)),
-      emailVerified: Boolean(Number(r.email_verified ?? 0)),
-      lastLoginAt: r.last_login_at ? String(r.last_login_at) : null,
-      createdAt: String(r.created_at || ''),
-      updatedAt: String(r.updated_at || ''),
-      latestIpAddress: String(r.latest_delivery_ip || r.latest_customer_ip || ''),
-      postalCodes: String(r.postal_codes || ''),
-      ordersCount: Number(r.orders_count || 0),
-      totalSpent: Number(r.total_spent || 0),
-      totalOrderValue: Number(r.total_order_value || 0),
-      addressesCount: Number(r.addresses_count || 0),
-      wishlistCount: Number(r.wishlist_count || 0),
-      cartCount: Number(r.cart_count || 0),
-      measurementsCount: Number(r.measurements_count || 0),
-      customizationsCount: Number(r.customizations_count || 0),
-      customDesignsCount: Number(r.custom_designs_count || 0),
-      tailorBookingsCount: Number(r.tailor_bookings_count || 0),
-      preRequestsCount: Number(r.pre_requests_count || 0),
-      reviewsCount: Number(r.reviews_count || 0),
-      returnsCount: Number(r.returns_count || 0),
-      supportTicketsCount: Number(r.support_tickets_count || 0),
-      attachmentsCount: Number(r.attachments_count || 0),
-    }));
+    let customers = rows.map((r) => {
+      const uid = Number(r.id);
+      return {
+        id: uid,
+        email: String(r.email || ''),
+        name: String(r.name || ''),
+        phone: String(r.phone || ''),
+        whatsappNumber: String(r.whatsapp_number || ''),
+        defaultCity: String(r.default_city || ''),
+        notes: String(r.notes || ''),
+        isActive: Boolean(Number(r.is_active ?? 1)),
+        emailVerified: Boolean(Number(r.email_verified ?? 0)),
+        lastLoginAt: r.last_login_at ? String(r.last_login_at) : null,
+        trackedLoginCount: loginCountsMap.has(uid) ? loginCountsMap.get(uid)! : null,
+        activeSessionsCount: activeSessionsMap.get(uid) || 0,
+        createdAt: String(r.created_at || ''),
+        updatedAt: String(r.updated_at || ''),
+        latestIpAddress: String(r.latest_delivery_ip || r.latest_customer_ip || ''),
+        postalCodes: String(r.postal_codes || ''),
+        primaryAddress: String(r.primary_address || ''),
+        ordersCount: Number(r.orders_count || 0),
+        totalSpent: Number(r.total_spent || 0),
+        totalOrderValue: Number(r.total_order_value || 0),
+        addressesCount: Number(r.addresses_count || 0),
+        wishlistCount: Number(r.wishlist_count || 0),
+        cartCount: Number(r.cart_count || 0),
+        measurementsCount: Number(r.measurements_count || 0),
+        customizationsCount: Number(r.customizations_count || 0),
+        customDesignsCount: Number(r.custom_designs_count || 0),
+        tailorBookingsCount: Number(r.tailor_bookings_count || 0),
+        preRequestsCount: Number(r.pre_requests_count || 0),
+        reviewsCount: Number(r.reviews_count || 0),
+        returnsCount: Number(r.returns_count || 0),
+        supportTicketsCount: Number(r.support_tickets_count || 0),
+        attachmentsCount: Number(r.attachments_count || 0),
+      };
+    });
 
     if (search) {
       customers = customers.filter((c) => {
@@ -7845,6 +8151,7 @@ export function registerApiRoutes(app: Express): void {
           c.whatsappNumber,
           c.defaultCity,
           c.postalCodes,
+          c.primaryAddress,
           c.latestIpAddress,
           String(c.id),
         ]
@@ -7885,18 +8192,108 @@ export function registerApiRoutes(app: Express): void {
         break;
     }
 
+    customers = applyCustomerDateFilters(customers, {
+      registeredFrom: String(query.registeredFrom || '').trim() || undefined,
+      registeredTo: String(query.registeredTo || '').trim() || undefined,
+      lastLogin: String(query.lastLogin || 'all').trim() || undefined,
+      lastLoginFrom: String(query.lastLoginFrom || '').trim() || undefined,
+      lastLoginTo: String(query.lastLoginTo || '').trim() || undefined,
+    });
+
+    return customers;
+  };
+
+  app.get('/api/admin/customers/stats', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const stats = await getCustomerDashboardStats();
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(stats);
+  });
+
+  app.get('/api/admin/customers/analytics-overview', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const overview = await getAdminHomeUserAnalyticsOverview();
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(overview);
+  });
+
+  app.get('/api/admin/customers/login-history', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const userIdRaw = req.query.userId ? Number(req.query.userId) : undefined;
+    const result = await listCustomerLoginHistory({
+      search: String(req.query.search || '').trim(),
+      status: String(req.query.status || 'all').trim(),
+      method: String(req.query.method || 'all').trim(),
+      userId: userIdRaw && Number.isInteger(userIdRaw) && userIdRaw > 0 ? userIdRaw : undefined,
+      dateFrom: String(req.query.dateFrom || '').trim() || undefined,
+      dateTo: String(req.query.dateTo || '').trim() || undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 120,
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(result);
+  });
+
+  app.get('/api/admin/customers/export', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const customers = buildFilteredCustomerSummaries(req.query as Record<string, unknown>);
+    const csv = buildCustomersCsv(customers);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+
+    recordSecurityEvent({
+      eventType: 'admin_customers_csv_exported',
+      severity: 'info',
+      actorUserId: req.user?.id ?? null,
+      actorEmail: req.user?.email || '',
+      ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
+      userAgent: String(req.headers['user-agent'] || ''),
+      path: '/api/admin/customers/export',
+      detail: `Admin exported ${customers.length} customer profile row(s) as CSV (no passwords/hashes/tokens).`,
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="zenze-customers-${dateStamp}.csv"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(csv);
+  });
+
+  app.post('/api/admin/customers/:id/reset-password', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const customerId = Number(req.params.id);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      res.status(400).json({ error: 'Valid customer ID is required.' });
+      return;
+    }
+    const configuredAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const appBaseUrl = configuredAppUrl || (host ? `${proto}://${host}` : '');
+    const result = await initiateCustomerPasswordReset({
+      customerId,
+      adminUserId: req.user!.id,
+      adminEmail: req.user!.email,
+      appBaseUrl,
+      ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.status(result.status).json({
+      ok: result.ok,
+      deliveryStatus: result.deliveryStatus,
+      message: result.message,
+    });
+  });
+
+  app.get('/api/admin/customers', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const customers = buildFilteredCustomerSummaries(req.query as Record<string, unknown>);
+
     // Also include guest support enquiries (tickets with user_id IS NULL) count for visibility
     const guestTicketsCountRow = db
       .prepare(`SELECT COUNT(*) AS c FROM customer_support_tickets WHERE user_id IS NULL`)
       .get() as { c: number } | undefined;
 
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       customers,
       guestSupportTicketsCount: Number(guestTicketsCountRow?.c || 0),
     });
   });
 
-  app.get('/api/admin/customers/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/admin/customers/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     const customerId = Number(req.params.id);
     if (!Number.isInteger(customerId) || customerId <= 0) {
       res.status(400).json({ error: 'Valid customer ID is required.' });
@@ -8374,6 +8771,11 @@ export function registerApiRoutes(app: Express): void {
       });
     }
 
+    const loginCountsMap = getTrackedLoginCountsMap();
+    const activeSessionsMap = getActiveCustomerSessionCountsMap();
+    const loginHistoryResult = await listCustomerLoginHistory({ userId: customerId, limit: 30 });
+
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       customer: {
         id: Number(userRow.id),
@@ -8386,9 +8788,12 @@ export function registerApiRoutes(app: Express): void {
         isActive: Boolean(Number(userRow.is_active ?? 1)),
         emailVerified: Boolean(Number(userRow.email_verified ?? 0)),
         lastLoginAt: userRow.last_login_at ? String(userRow.last_login_at) : null,
+        trackedLoginCount: loginCountsMap.has(customerId) ? loginCountsMap.get(customerId)! : null,
+        activeSessionsCount: activeSessionsMap.get(customerId) || 0,
         createdAt: String(userRow.created_at || ''),
         updatedAt: String(userRow.updated_at || ''),
       },
+      loginHistory: loginHistoryResult.events,
       addresses,
       ipAddresses: Array.from(ipMap.values()),
       orders,
@@ -8540,6 +8945,7 @@ export function registerApiRoutes(app: Express): void {
           ),
           customerIpAddress: normalizePublicIp(cleanOrder.customer_ip_address) || '',
           deliveryIpAddress: String(cleanOrder.delivery_ip_address || parsedAddr.ipAddress || ''),
+          ...extractOrderGpsFields(cleanOrder, parsedAddr),
           deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(cleanOrder),
           items,
           measurements: localHasOrder ? db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(localId) : [],
@@ -15802,6 +16208,7 @@ export function registerApiRoutes(app: Express): void {
   registerDeliveryAreaRoutes(app);
   registerMultipartUploadRoutes(app, { tailorGuard: requireTailorPortalAccess });
   registerIpTutorialVideoRoutes(app);
+  registerGpsTutorialVideoRoutes(app);
   registerPreRequestRoutes(app);
   registerSystemAdminRoutes(app);
   registerSmartAdminAndTaskRoutes(app);

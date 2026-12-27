@@ -77,6 +77,7 @@ export function recordMediaAttachmentSafe(input: MediaAttachmentRecordInput): vo
 export function bucketForMultipartPurpose(purpose: MultipartUploadPurpose): string {
   switch (purpose) {
     case 'ip_tutorial_video':
+    case 'gps_tutorial_video':
     case 'pickup_tutorial_video':
       return 'tutorial-videos';
     case 'advertisement':
@@ -257,6 +258,8 @@ function prefixForPurpose(purpose: MultipartUploadPurpose, rawFileName: string):
       return `prereq-admin-${base}`;
     case 'ip_tutorial_video':
       return `ip-tutorial-${Date.now()}`;
+    case 'gps_tutorial_video':
+      return `gps-tutorial-${Date.now()}`;
     case 'pickup_tutorial_video':
       return `pickup-tutorial-${Date.now()}`;
     case 'admin_media':
@@ -572,6 +575,7 @@ function getMiddlewareForPurpose(
     case 'advertisement':
     case 'pre_request_admin':
     case 'ip_tutorial_video':
+    case 'gps_tutorial_video':
     case 'pickup_tutorial_video':
     default:
       return requireAdmin;
@@ -581,6 +585,7 @@ function getMiddlewareForPurpose(
 function getAllowedKindForPurpose(purpose: MultipartUploadPurpose): UploadMediaKind {
   switch (purpose) {
     case 'ip_tutorial_video':
+    case 'gps_tutorial_video':
     case 'pickup_tutorial_video':
       return 'video';
     case 'admin_media':
@@ -599,6 +604,7 @@ function isValidPurpose(raw: unknown): raw is MultipartUploadPurpose {
     raw === 'advertisement' ||
     raw === 'pre_request_admin' ||
     raw === 'ip_tutorial_video' ||
+    raw === 'gps_tutorial_video' ||
     raw === 'pickup_tutorial_video'
   );
 }

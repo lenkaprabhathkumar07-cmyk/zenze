@@ -3002,6 +3002,30 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           : Math.max(0, itemsGross - originalDeliveryNum);
 
     const orderSourceFields = cleanOrder;
+    const rawLat = orderSourceFields.delivery_latitude ?? parsedDeliveryAddress.deliveryLatitude;
+    const rawLng = orderSourceFields.delivery_longitude ?? parsedDeliveryAddress.deliveryLongitude;
+    const parsedLat = rawLat !== null && rawLat !== undefined && String(rawLat).trim() !== '' ? Number(rawLat) : null;
+    const parsedLng = rawLng !== null && rawLng !== undefined && String(rawLng).trim() !== '' ? Number(rawLng) : null;
+    const hasValidCoords =
+      parsedLat !== null &&
+      parsedLng !== null &&
+      Number.isFinite(parsedLat) &&
+      Number.isFinite(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180 &&
+      !(parsedLat === 0 && parsedLng === 0);
+    const rawAcc =
+      orderSourceFields.delivery_location_accuracy_m ?? parsedDeliveryAddress.deliveryLocationAccuracyM;
+    const parsedAcc =
+      rawAcc !== null && rawAcc !== undefined && String(rawAcc).trim() !== '' ? Number(rawAcc) : null;
+    const capturedAtStr = String(
+      orderSourceFields.delivery_location_captured_at ??
+        parsedDeliveryAddress.deliveryLocationCapturedAt ??
+        ''
+    ).trim();
+
     return {
       ...orderSourceFields,
       paymentMethod: String(orderSourceFields.payment_method || payRow?.method || 'COD').toUpperCase(),
@@ -3013,6 +3037,13 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       pickupLocationCoordinates: String(
         orderSourceFields.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
       ),
+      deliveryLatitude: hasValidCoords ? parsedLat : null,
+      deliveryLongitude: hasValidCoords ? parsedLng : null,
+      deliveryLocationAccuracyM:
+        hasValidCoords && parsedAcc !== null && Number.isFinite(parsedAcc) && parsedAcc >= 0
+          ? parsedAcc
+          : null,
+      deliveryLocationCapturedAt: hasValidCoords && capturedAtStr ? capturedAtStr : null,
       deliveryAddress: parsedDeliveryAddress,
       deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(orderSourceFields),
       dressPrice: Math.round(computedDressPrice),

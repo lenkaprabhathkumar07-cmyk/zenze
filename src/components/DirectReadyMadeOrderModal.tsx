@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Lock, ShoppingBag, Truck, X } from 'lucide-react';
-import { IpAddressInput } from './IpAddressInput';
-import { IpAddressTutorialBox } from './IpAddressTutorialBox';
+import {
+  DeliveryCoordinatesInput,
+  type SelectedDeliveryCoordinates,
+} from './DeliveryCoordinatesInput';
+import { GpsCoordinatesTutorialBox } from './GpsCoordinatesTutorialBox';
 import { SmartImage } from './SmartImage';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -9,9 +12,9 @@ import { formatINR } from '../lib/format';
 import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
+  parseCoordinatesPairInput,
 } from '../shared/checkoutValidation';
 import { DELIVERY_POLICY_INLINE_NOTE } from '../shared/deliveryGuarantee';
-import { validateRequiredIpAddress } from '../shared/ipAddress';
 import type { Product } from '../shared/types';
 
 export function DirectReadyMadeOrderModal({
@@ -89,8 +92,8 @@ export function DirectReadyMadeOrderModal({
   const [street, setStreet] = useState('');
   const [area, setArea] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [ipAddress, setIpAddress] = useState('');
-  const [ipAttempted, setIpAttempted] = useState(false);
+  const [coordsText, setCoordsText] = useState('');
+  const [gpsLocation, setGpsLocation] = useState<SelectedDeliveryCoordinates | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = React.useRef(false);
   const idempotencyKeyRef = React.useRef<string>('');
@@ -155,12 +158,13 @@ export function DirectReadyMadeOrderModal({
     ]
       .filter(Boolean)
       .join(', ');
-    setIpAttempted(true);
-    const ipValidation = validateRequiredIpAddress(ipAddress);
-    if (ipValidation.error || !ipValidation.value) {
-      setErrorMsg(ipValidation.error || 'IP Address is required.');
+    const coordsCheck = parseCoordinatesPairInput(coordsText);
+    if (coordsCheck.error) {
+      setErrorMsg(coordsCheck.error);
       return;
     }
+    const effectiveLat = gpsLocation?.latitude ?? coordsCheck.coords?.latitude;
+    const effectiveLng = gpsLocation?.longitude ?? coordsCheck.coords?.longitude;
     if (!sizeCode) {
       setErrorMsg('Please select an Available Dress Size.');
       return;
@@ -204,7 +208,14 @@ export function DirectReadyMadeOrderModal({
           city: ALLOWED_DELIVERY_CITY,
           state: ALLOWED_DELIVERY_STATE,
           fullDeliveryAddress: cleanAddress,
-          ipAddress: ipValidation.value,
+          ...(effectiveLat != null && effectiveLng != null
+            ? {
+                deliveryLatitude: effectiveLat,
+                deliveryLongitude: effectiveLng,
+                ...(gpsLocation?.accuracyM != null ? { deliveryLocationAccuracyM: gpsLocation.accuracyM } : {}),
+                ...(gpsLocation?.capturedAt ? { deliveryLocationCapturedAt: gpsLocation.capturedAt } : {}),
+              }
+            : {}),
         },
       });
       idempotencyKeyRef.current = '';
@@ -471,20 +482,17 @@ export function DirectReadyMadeOrderModal({
             </div>
 
             <div className="space-y-2.5">
-              <IpAddressInput
-                id="direct-order-ip-address"
-                label="IP Address"
-                value={ipAddress}
-                onChange={setIpAddress}
-                placeholder="Enter or paste IPv4 / IPv6 address"
-                inputClassName="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE]"
-                labelClassName="block text-xs font-medium mb-1"
+              <DeliveryCoordinatesInput
+                id="direct-order-lat-lng"
+                value={coordsText}
+                onChange={(nextText, parsed) => {
+                  setCoordsText(nextText);
+                  setGpsLocation(parsed);
+                }}
                 compact
-                required
-                showErrorWhenEmpty={ipAttempted}
                 onNotify={(msg) => showToast(msg)}
               />
-              <IpAddressTutorialBox compact />
+              <GpsCoordinatesTutorialBox compact />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">

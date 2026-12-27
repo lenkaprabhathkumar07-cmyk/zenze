@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
+import { ExternalLink, MapPin, Navigation, RefreshCw, Trash2, X } from 'lucide-react';
+import { AdminDeliveryMapCard } from '../../components/AdminDeliveryMapCard';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
-import { getGoogleMapsOpenUrl } from '../../shared/checkoutValidation';
+import {
+  buildGoogleMapsDirectionsUrl,
+  formatDeliveryCoordinates,
+  getGoogleMapsOpenUrl,
+} from '../../shared/checkoutValidation';
 import { MANUAL_ORDER_STATUSES, type Category, type Product } from '../../shared/types';
 
 export type AdminOperationsSection =
@@ -48,6 +53,7 @@ export function AdminOperations({
   const [catDesc, setCatDesc] = useState('');
   const [catImageUrl, setCatImageUrl] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [selectedMapOrder, setSelectedMapOrder] = useState<Record<string, unknown> | null>(null);
 
   const loadSectionData = useCallback(async () => {
     if (section === 'orders' || section === 'remaining_balances' || section === 'reports') {
@@ -348,16 +354,52 @@ export function AdminOperations({
                             </div>
                           );
                         })()}
-                        {Boolean(o.customerIpAddress) && (
-                          <div className="text-[10px] font-mono-tabular text-[#6B6862] mt-0.5">
-                            Security IP: {String(o.customerIpAddress)}
-                          </div>
-                        )}
-                        {Boolean(o.deliveryIpAddress) && (
-                          <div className="text-[10px] font-mono-tabular text-[#3F3C37] dark:text-[#D5D1C8] mt-0.5 break-all">
-                            IP Address: {String(o.deliveryIpAddress)}
-                          </div>
-                        )}
+                        {(() => {
+                          const addrObj =
+                            o.deliveryAddress && typeof o.deliveryAddress === 'object'
+                              ? (o.deliveryAddress as Record<string, unknown>)
+                              : {};
+                          const rawLat = o.deliveryLatitude ?? o.delivery_latitude ?? addrObj.deliveryLatitude;
+                          const rawLng = o.deliveryLongitude ?? o.delivery_longitude ?? addrObj.deliveryLongitude;
+                          const hasGps =
+                            rawLat != null &&
+                            rawLng != null &&
+                            Number.isFinite(Number(rawLat)) &&
+                            Number.isFinite(Number(rawLng)) &&
+                            !(Number(rawLat) === 0 && Number(rawLng) === 0);
+                          if (!hasGps) return null;
+                          const latNum = Number(rawLat);
+                          const lngNum = Number(rawLng);
+                          const navUrl = buildGoogleMapsDirectionsUrl(latNum, lngNum);
+                          return (
+                            <div className="mt-1 space-y-1 text-[10px]">
+                              <div className="font-mono-tabular font-semibold text-[#8C1D2F] dark:text-[#E06D7E] flex items-center gap-1">
+                                <MapPin className="w-3 h-3 shrink-0" />
+                                <span>{formatDeliveryCoordinates(latNum, lngNum)}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {navUrl && (
+                                  <a
+                                    href={navUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#8C1D2F] hover:bg-[#701625] text-white font-medium"
+                                  >
+                                    <Navigation className="w-2.5 h-2.5" />
+                                    <span>Navigate to Customer</span>
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedMapOrder(o)}
+                                  className="px-1.5 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] font-medium cursor-pointer"
+                                >
+                                  View Map
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 pr-4">
                         <div className="space-y-1.5">
@@ -454,6 +496,73 @@ export function AdminOperations({
             </div>
           )}
         </div>
+        {selectedMapOrder && (() => {
+          const addrObj =
+            selectedMapOrder.deliveryAddress && typeof selectedMapOrder.deliveryAddress === 'object'
+              ? (selectedMapOrder.deliveryAddress as Record<string, unknown>)
+              : {};
+          const lines = [
+            addrObj.houseFlatNumber || addrObj.line1,
+            addrObj.streetArea || addrObj.line2,
+            [addrObj.city, addrObj.state, addrObj.postalCode].filter(Boolean).join(', '),
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
+          const lat = Number(
+            selectedMapOrder.deliveryLatitude ??
+              selectedMapOrder.delivery_latitude ??
+              addrObj.deliveryLatitude
+          );
+          const lng = Number(
+            selectedMapOrder.deliveryLongitude ??
+              selectedMapOrder.delivery_longitude ??
+              addrObj.deliveryLongitude
+          );
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+              onClick={() => setSelectedMapOrder(null)}
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Delivery map for order ${String(selectedMapOrder.order_number)}`}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-2xl rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#141418] p-4 sm:p-5 space-y-3 shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                    Order #{String(selectedMapOrder.order_number)} · {String(selectedMapOrder.customer_name || '')}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMapOrder(null)}
+                    aria-label="Close delivery map"
+                    className="p-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <AdminDeliveryMapCard
+                  latitude={Number.isFinite(lat) ? lat : null}
+                  longitude={Number.isFinite(lng) ? lng : null}
+                  accuracyM={
+                    selectedMapOrder.deliveryLocationAccuracyM != null
+                      ? Number(selectedMapOrder.deliveryLocationAccuracyM)
+                      : null
+                  }
+                  capturedAt={
+                    selectedMapOrder.deliveryLocationCapturedAt
+                      ? String(selectedMapOrder.deliveryLocationCapturedAt)
+                      : null
+                  }
+                  writtenAddressLines={lines}
+                  customerName={String(selectedMapOrder.customer_name || '')}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }

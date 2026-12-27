@@ -1,4 +1,3 @@
-import { validateRequiredIpAddress } from './ipAddress.ts';
 
 export const ALLOWED_DELIVERY_STATE = 'Telangana' as const;
 export const ALLOWED_DELIVERY_CITY = 'Hyderabad' as const;
@@ -23,6 +22,10 @@ export interface CheckoutAddressInput {
   postalCode?: string;
   state: string;
   pickupLocationCoordinates?: string;
+  deliveryLatitude?: number | string | null;
+  deliveryLongitude?: number | string | null;
+  deliveryLocationAccuracyM?: number | string | null;
+  deliveryLocationCapturedAt?: string | null;
   ipAddress?: string;
 }
 
@@ -42,6 +45,10 @@ export interface ValidatedCheckoutAddress {
   postalCode: string;
   country: 'India';
   pickupLocationCoordinates: string;
+  deliveryLatitude?: number;
+  deliveryLongitude?: number;
+  deliveryLocationAccuracyM?: number;
+  deliveryLocationCapturedAt?: string;
   ipAddress?: string;
 }
 
@@ -199,6 +206,191 @@ export function getGoogleMapsOpenUrl(raw: unknown): string | null {
   return result.googleMapsUrl || null;
 }
 
+export interface ValidatedDeliveryCoordinates {
+  latitude: number;
+  longitude: number;
+  accuracyM?: number;
+  capturedAt?: string;
+  formatted: string;
+}
+
+function parseStrictFiniteCoord(raw: unknown): { value?: number; rejectedIp?: boolean } {
+  if (raw === null || raw === undefined) return {};
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? { value: raw } : {};
+  }
+  const clean = String(raw).trim();
+  if (!clean) return {};
+  if (isIpLikeString(clean)) {
+    return { rejectedIp: true };
+  }
+  if (!/^[+-]?\d{1,3}(?:\.\d+)?$/.test(clean)) {
+    return {};
+  }
+  const num = Number(clean);
+  return Number.isFinite(num) ? { value: num } : {};
+}
+
+export function formatDeliveryCoordinates(lat: number, lng: number): string {
+  return `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+}
+
+export function buildGoogleMapsDirectionsUrl(lat: number, lng: number): string | null {
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  const dest = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}`;
+}
+
+export function parseCoordinatesPairInput(raw: unknown): {
+  coords?: { latitude: number; longitude: number; formatted: string };
+  provided: boolean;
+  error?: string;
+} {
+  const text = String(raw ?? '').trim();
+  if (!text) {
+    return { provided: false };
+  }
+  if (isIpLikeString(text)) {
+    return {
+      provided: true,
+      error: 'Please enter GPS coordinates (e.g. 17.484706, 78.590394), not an IP address.',
+    };
+  }
+  const match = text.match(
+    /^\s*([+-]?\d{1,2}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*$/
+  );
+  if (!match) {
+    return {
+      provided: true,
+      error: 'Enter valid coordinates in this format: 17.484706, 78.590394',
+    };
+  }
+  const checked = validateDeliveryCoordinates({
+    latitude: match[1],
+    longitude: match[2],
+  });
+  if (checked.error || !checked.coords) {
+    return {
+      provided: true,
+      error: checked.error || 'Enter valid coordinates in this format: 17.484706, 78.590394',
+    };
+  }
+  return {
+    provided: true,
+    coords: {
+      latitude: checked.coords.latitude,
+      longitude: checked.coords.longitude,
+      formatted: checked.coords.formatted,
+    },
+  };
+}
+
+export function validateDeliveryCoordinates(input: {
+  latitude?: unknown;
+  longitude?: unknown;
+  accuracyM?: unknown;
+  capturedAt?: unknown;
+}): { coords?: ValidatedDeliveryCoordinates; provided: boolean; error?: string } {
+  const hasLat =
+    input.latitude !== undefined &&
+    input.latitude !== null &&
+    String(input.latitude).trim() !== '';
+  const hasLng =
+    input.longitude !== undefined &&
+    input.longitude !== null &&
+    String(input.longitude).trim() !== '';
+
+  if (!hasLat && !hasLng) {
+    return { provided: false };
+  }
+  if (hasLat !== hasLng) {
+    return {
+      provided: true,
+      error: 'Both delivery latitude and longitude are required when sharing a GPS pin.',
+    };
+  }
+
+  const parsedLat = parseStrictFiniteCoord(input.latitude);
+  const parsedLng = parseStrictFiniteCoord(input.longitude);
+  if (parsedLat.rejectedIp || parsedLng.rejectedIp) {
+    return {
+      provided: true,
+      error: 'An IP address cannot be saved as GPS delivery coordinates.',
+    };
+  }
+  if (parsedLat.value === undefined || parsedLng.value === undefined) {
+    return {
+      provided: true,
+      error: 'Delivery latitude and longitude must be valid decimal numbers (e.g. 17.484706, 78.590394).',
+    };
+  }
+
+  const lat = Number(parsedLat.value.toFixed(6));
+  const lng = Number(parsedLng.value.toFixed(6));
+  if (lat < -90 || lat > 90) {
+    return {
+      provided: true,
+      error: 'Delivery latitude must be between -90 and 90.',
+    };
+  }
+  if (lng < -180 || lng > 180) {
+    return {
+      provided: true,
+      error: 'Delivery longitude must be between -180 and 180.',
+    };
+  }
+  if (lat === 0 && lng === 0) {
+    return {
+      provided: true,
+      error: 'Coordinates (0, 0) are not a valid delivery location.',
+    };
+  }
+
+  let accuracyM: number | undefined;
+  if (
+    input.accuracyM !== undefined &&
+    input.accuracyM !== null &&
+    String(input.accuracyM).trim() !== ''
+  ) {
+    const acc = Number(input.accuracyM);
+    if (Number.isFinite(acc) && acc >= 0 && acc <= 100000) {
+      accuracyM = Math.round(acc * 100) / 100;
+    }
+  }
+
+  let capturedAt: string | undefined;
+  if (input.capturedAt !== undefined && input.capturedAt !== null) {
+    const rawTs = String(input.capturedAt).trim();
+    if (rawTs) {
+      const parsedTs = Date.parse(rawTs);
+      if (Number.isFinite(parsedTs)) {
+        capturedAt = new Date(parsedTs).toISOString();
+      }
+    }
+  }
+
+  return {
+    provided: true,
+    coords: {
+      latitude: lat,
+      longitude: lng,
+      ...(accuracyM !== undefined ? { accuracyM } : {}),
+      ...(capturedAt ? { capturedAt } : {}),
+      formatted: formatDeliveryCoordinates(lat, lng),
+    },
+  };
+}
+
 export function normalizeIndianPhone(raw: unknown): string | null {
   const compact = String(raw ?? '').replace(/[\s()-]/g, '');
   let digits = compact;
@@ -314,10 +506,18 @@ export function validateCheckoutAddress(
     pickupCoordsValue = pickupValidation.value;
   }
 
-  const ipValidation = validateRequiredIpAddress(raw.ipAddress);
-  if (ipValidation.error || !ipValidation.value) {
-    return { error: ipValidation.error || 'IP Address is required.' };
+  const coordsValidation = validateDeliveryCoordinates({
+    latitude: raw.deliveryLatitude ?? raw.delivery_latitude,
+    longitude: raw.deliveryLongitude ?? raw.delivery_longitude,
+    accuracyM: raw.deliveryLocationAccuracyM ?? raw.delivery_location_accuracy_m,
+    capturedAt: raw.deliveryLocationCapturedAt ?? raw.delivery_location_captured_at,
+  });
+  if (coordsValidation.error) {
+    return { error: coordsValidation.error };
   }
+
+  const effectivePickupCoords =
+    pickupCoordsValue || (coordsValidation.coords ? coordsValidation.coords.formatted : '');
 
   return {
     address: {
@@ -335,8 +535,19 @@ export function validateCheckoutAddress(
       state: ALLOWED_DELIVERY_STATE,
       postalCode: postalCode || '',
       country: 'India',
-      pickupLocationCoordinates: pickupCoordsValue,
-      ...(ipValidation.value ? { ipAddress: ipValidation.value } : {}),
+      pickupLocationCoordinates: effectivePickupCoords,
+      ...(coordsValidation.coords
+        ? {
+            deliveryLatitude: coordsValidation.coords.latitude,
+            deliveryLongitude: coordsValidation.coords.longitude,
+            ...(coordsValidation.coords.accuracyM !== undefined
+              ? { deliveryLocationAccuracyM: coordsValidation.coords.accuracyM }
+              : {}),
+            ...(coordsValidation.coords.capturedAt
+              ? { deliveryLocationCapturedAt: coordsValidation.coords.capturedAt }
+              : {}),
+          }
+        : {}),
     },
   };
 }

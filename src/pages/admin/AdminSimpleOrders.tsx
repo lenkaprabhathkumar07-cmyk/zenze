@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
-import { getGoogleMapsOpenUrl } from '../../shared/checkoutValidation';
+import {
+  buildGoogleMapsDirectionsUrl,
+  formatDeliveryCoordinates,
+  getGoogleMapsOpenUrl,
+} from '../../shared/checkoutValidation';
 import {
   formatGuaranteeDate,
   formatGuaranteeDateTime,
@@ -30,8 +34,7 @@ import {
   type ReturnPolicyConfig,
 } from '../../shared/types';
 import { SmartImage } from '../../components/SmartImage';
-import { IpAddressInput } from '../../components/IpAddressInput';
-import { validateOptionalIpAddress } from '../../shared/ipAddress';
+import { AdminDeliveryMapCard } from '../../components/AdminDeliveryMapCard';
 import { AdminReturnManagement } from './AdminReturnManagement';
 
 interface Props {
@@ -115,6 +118,10 @@ interface SimpleOrderRecord {
   customerIpAddress?: string;
   deliveryIpAddress?: string;
   pickupLocationCoordinates?: string;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
+  deliveryLocationAccuracyM?: number | null;
+  deliveryLocationCapturedAt?: string | null;
   customerNotes?: string[];
   deliveryAddress?: {
     fullName?: string;
@@ -130,6 +137,10 @@ interface SimpleOrderRecord {
     postalCode?: string;
     country?: string;
     pickupLocationCoordinates?: string;
+    deliveryLatitude?: number | null;
+    deliveryLongitude?: number | null;
+    deliveryLocationAccuracyM?: number | null;
+    deliveryLocationCapturedAt?: string | null;
     ipAddress?: string;
     notes?: string;
   };
@@ -261,11 +272,6 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedOrderNo, setCopiedOrderNo] = useState<string | null>(null);
-  const [copiedOrderIpId, setCopiedOrderIpId] = useState<number | null>(null);
-  const [editingIpOrderId, setEditingIpOrderId] = useState<number | null>(null);
-  const [draftIpAddress, setDraftIpAddress] = useState('');
-  const [savingIpOrderId, setSavingIpOrderId] = useState<number | null>(null);
-  const [ipSaveError, setIpSaveError] = useState<string | null>(null);
   const [draftStatusById, setDraftStatusById] = useState<Record<number, string>>({});
   const [draftPaymentById, setDraftPaymentById] = useState<Record<number, string>>({});
   const [draftNoteById, setDraftNoteById] = useState<Record<number, string>>({});
@@ -329,9 +335,6 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const closeOrderDetails = () => {
     setSelectedOrderId(null);
     setSelectedOrderDetail(null);
-    setEditingIpOrderId(null);
-    setDraftIpAddress('');
-    setIpSaveError(null);
   };
 
   const handleCopyOrderNumber = async (orderNo: string) => {
@@ -341,49 +344,6 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
       window.setTimeout(() => setCopiedOrderNo((prev) => (prev === orderNo ? null : prev)), 1800);
     } catch {
       // Ignore clipboard failures in restricted iframes.
-    }
-  };
-
-  const handleCopyOrderIp = async (orderId: number, ipValue: string) => {
-    try {
-      await navigator.clipboard.writeText(ipValue);
-      setCopiedOrderIpId(orderId);
-      window.setTimeout(() => setCopiedOrderIpId((prev) => (prev === orderId ? null : prev)), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted iframes.
-    }
-  };
-
-  const handleSaveOrderIp = async (orderId: number) => {
-    const validation = validateOptionalIpAddress(draftIpAddress);
-    if (validation.error) {
-      setIpSaveError(validation.error);
-      return;
-    }
-    setSavingIpOrderId(orderId);
-    setIpSaveError(null);
-    setToast(null);
-    try {
-      const res = await apiRequest<{ updated: boolean; deliveryIpAddress: string; order?: SimpleOrderRecord }>(
-        `/api/admin/orders/${orderId}/ip-address`,
-        {
-          method: 'PUT',
-          token,
-          body: { ipAddress: validation.value },
-        }
-      );
-      if (res.order) {
-        setSelectedOrderDetail(res.order);
-        setOrders((prev) => prev.map((o) => (o.id === res.order!.id ? res.order! : o)));
-      }
-      setEditingIpOrderId(null);
-      setDraftIpAddress('');
-      setToast(res.deliveryIpAddress ? 'Order IP address saved.' : 'Order IP address cleared.');
-      await onRefresh();
-    } catch (err) {
-      setIpSaveError(err instanceof Error ? err.message : 'Unable to save IP address.');
-    } finally {
-      setSavingIpOrderId(null);
     }
   };
 
@@ -746,6 +706,24 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                             <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
                               {ord.customer_name}
                             </div>
+                            {ord.deliveryLatitude != null && ord.deliveryLongitude != null && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span className="font-mono-tabular text-[#8C1D2F] dark:text-[#E06D7E]">
+                                  {formatDeliveryCoordinates(ord.deliveryLatitude, ord.deliveryLongitude)}
+                                </span>
+                                {buildGoogleMapsDirectionsUrl(ord.deliveryLatitude, ord.deliveryLongitude) && (
+                                  <a
+                                    href={buildGoogleMapsDirectionsUrl(ord.deliveryLatitude, ord.deliveryLongitude)!}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="underline font-semibold text-[#8C1D2F] dark:text-[#E06D7E]"
+                                  >
+                                    Navigate
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-3 align-top font-mono-tabular whitespace-nowrap text-[#3F3C37] dark:text-[#D5D1C8]">
                             {ord.customer_phone}
@@ -1052,11 +1030,6 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                     <div className="text-[#57544F] dark:text-[#B5B0A8] break-all">
                       Email: {ord.customer_email}
                     </div>
-                    {ord.customerIpAddress && (
-                      <div className="pt-1 text-[10px] text-[#6B6862] font-mono-tabular">
-                        Order Security IP: {ord.customerIpAddress}
-                      </div>
-                    )}
                   </div>
 
                   <div className="p-3.5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-1.5">
@@ -1072,120 +1045,59 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
                     ) : (
                       <div className="text-[#6B6862]">No delivery address recorded.</div>
                     )}
-                    {coords && (
-                      <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <MapPin className="w-3 h-3 text-[#8C1D2F] shrink-0" />
-                        <span className="font-mono-tabular break-all">{coords}</span>
-                        {mapsUrl && (
-                          <a
-                            href={mapsUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[#8C1D2F] dark:text-[#E06D7E] hover:underline font-medium"
-                          >
-                            <span>Open in Maps</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
-                    )}
                     {(() => {
-                      const savedIp = String(
-                        ord.deliveryIpAddress || ord.deliveryAddress?.ipAddress || ''
-                      ).trim();
-                      const isEditingIp = editingIpOrderId === ord.id;
+                      const rawLat = ord.deliveryLatitude ?? ord.deliveryAddress?.deliveryLatitude;
+                      const rawLng = ord.deliveryLongitude ?? ord.deliveryAddress?.deliveryLongitude;
+                      const hasLatLng =
+                        rawLat != null &&
+                        rawLng != null &&
+                        Number.isFinite(Number(rawLat)) &&
+                        Number.isFinite(Number(rawLng)) &&
+                        !(Number(rawLat) === 0 && Number(rawLng) === 0);
+                      const displayCoords = hasLatLng
+                        ? `${Number(rawLat).toFixed(6)}, ${Number(rawLng).toFixed(6)}`
+                        : coords;
+                      const navUrl = hasLatLng
+                        ? buildGoogleMapsDirectionsUrl(Number(rawLat), Number(rawLng))
+                        : mapsUrl;
+                      if (!displayCoords) return null;
                       return (
-                        <div className="pt-2 mt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                              IP Address
+                        <div className="pt-2 mt-2 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                            Latitude &amp; Longitude
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <MapPin className="w-3 h-3 text-[#8C1D2F] shrink-0" />
+                            <span className="font-mono-tabular font-semibold break-all">
+                              {displayCoords}
                             </span>
-                            {!isEditingIp && (
-                              <div className="flex items-center gap-1.5">
-                                {savedIp && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopyOrderIp(ord.id, savedIp)}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[10px] font-medium cursor-pointer"
-                                  >
-                                    {copiedOrderIpId === ord.id ? (
-                                      <>
-                                        <Check className="w-3 h-3 text-[#15803D]" />
-                                        <span>Copied</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3" />
-                                        <span>Copy</span>
-                                      </>
-                                    )}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingIpOrderId(ord.id);
-                                    setDraftIpAddress(savedIp);
-                                    setIpSaveError(null);
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[10px] font-medium text-[#8C1D2F] dark:text-[#E06D7E] cursor-pointer"
-                                >
-                                  <span>{savedIp ? 'Edit' : 'Add'}</span>
-                                </button>
-                              </div>
+                            {navUrl && (
+                              <a
+                                href={navUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#8C1D2F] dark:text-[#E06D7E] hover:underline font-medium"
+                              >
+                                <span>Navigate in Google Maps</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
                             )}
                           </div>
-                          {!isEditingIp ? (
-                            <div className="text-[11px] font-mono-tabular text-[#3F3C37] dark:text-[#D5D1C8] break-all">
-                              {savedIp || <span className="font-sans text-[#6B6862]">Not provided</span>}
-                            </div>
-                          ) : (
-                            <div className="space-y-2">
-                              <IpAddressInput
-                                id={`admin-order-ip-${ord.id}`}
-                                label=""
-                                value={draftIpAddress}
-                                onChange={(next) => {
-                                  setDraftIpAddress(next);
-                                  setIpSaveError(null);
-                                }}
-                                helperText="Reference only — not treated as a physical delivery location."
-                                inputClassName="w-full px-2.5 py-2 text-xs rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#1B1B21] text-[#141413] dark:text-[#F5F3EE]"
-                                compact
-                                onNotify={(msg) => setToast(msg)}
-                              />
-                              {ipSaveError && (
-                                <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5]">{ipSaveError}</p>
-                              )}
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={savingIpOrderId === ord.id}
-                                  onClick={() => void handleSaveOrderIp(ord.id)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-[#8C1D2F] hover:bg-[#701625] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
-                                >
-                                  {savingIpOrderId === ord.id ? 'Saving…' : 'Save IP'}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={savingIpOrderId === ord.id}
-                                  onClick={() => {
-                                    setEditingIpOrderId(null);
-                                    setDraftIpAddress('');
-                                    setIpSaveError(null);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] text-[11px] font-medium cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </div>
-                          )}
                         </div>
                       );
                     })()}
                   </div>
                 </div>
+
+                {/* Interactive GPS Delivery Map & Navigate to Customer */}
+                <AdminDeliveryMapCard
+                  latitude={ord.deliveryLatitude ?? ord.deliveryAddress?.deliveryLatitude}
+                  longitude={ord.deliveryLongitude ?? ord.deliveryAddress?.deliveryLongitude}
+                  accuracyM={ord.deliveryLocationAccuracyM ?? ord.deliveryAddress?.deliveryLocationAccuracyM}
+                  capturedAt={ord.deliveryLocationCapturedAt ?? ord.deliveryAddress?.deliveryLocationCapturedAt}
+                  writtenAddressLines={addressLines}
+                  customerName={ord.customer_name}
+                />
 
                 {/* Ordered Products & Measurements */}
                 <div className="space-y-2.5">

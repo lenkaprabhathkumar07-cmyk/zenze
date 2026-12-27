@@ -142,7 +142,15 @@ export async function getSupabaseOrdersHealth(): Promise<SupabaseOrdersHealth> {
 
   const missingColumns: string[] = [];
   if (ordersT.exists) {
-    const extOrderCols = ['external_user_id', 'source_order_id', 'idempotency_key', 'tax_total', 'product_type_summary'];
+    const extOrderCols = [
+      'external_user_id',
+      'source_order_id',
+      'idempotency_key',
+      'tax_total',
+      'product_type_summary',
+      'delivery_latitude',
+      'delivery_longitude',
+    ];
     for (const col of extOrderCols) {
       const { error } = await client.from('orders').select(col).limit(0);
       if (isMissingColumnError(error)) missingColumns.push(`orders.${col}`);
@@ -236,6 +244,20 @@ export async function syncOrderToSupabaseById(orderId: number): Promise<Supabase
     order_confirmed_at: normalizeTimestamp(orderRow.order_confirmed_at),
     four_day_guarantee_eligible: Number(orderRow.four_day_guarantee_eligible || 0) === 1,
     promised_delivery_deadline: normalizeTimestamp(orderRow.promised_delivery_deadline),
+    delivery_latitude:
+      orderRow.delivery_latitude != null && Number.isFinite(Number(orderRow.delivery_latitude))
+        ? Number(orderRow.delivery_latitude)
+        : null,
+    delivery_longitude:
+      orderRow.delivery_longitude != null && Number.isFinite(Number(orderRow.delivery_longitude))
+        ? Number(orderRow.delivery_longitude)
+        : null,
+    delivery_location_accuracy_m:
+      orderRow.delivery_location_accuracy_m != null &&
+      Number.isFinite(Number(orderRow.delivery_location_accuracy_m))
+        ? Number(orderRow.delivery_location_accuracy_m)
+        : null,
+    delivery_location_captured_at: normalizeTimestamp(orderRow.delivery_location_captured_at),
   };
 
   try {

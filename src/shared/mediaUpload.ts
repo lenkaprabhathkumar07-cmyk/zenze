@@ -35,6 +35,7 @@ export type MultipartUploadPurpose =
   | 'advertisement'
   | 'pre_request_admin'
   | 'ip_tutorial_video'
+  | 'gps_tutorial_video'
   | 'pickup_tutorial_video';
 
 const IMAGE_EXT_SET = new Set<string>(SUPPORTED_IMAGE_EXTENSIONS);

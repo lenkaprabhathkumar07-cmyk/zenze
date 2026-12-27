@@ -41,10 +41,12 @@ import {
   filterApprovedStitchingDesigns,
 } from '../../shared/approvedCatalogue';
 import type { Category, Product, TailorDesignRecord, UserProfile } from '../../shared/types';
+import { AdminCustomerAnalyticsOverview } from '../../components/admin/AdminCustomerAnalyticsOverview';
 import { AdminPreRequestManager } from '../../components/admin/AdminPreRequestManager';
 import { AdminStitchingDesignsManager } from '../../components/admin/AdminStitchingDesignsManager';
 import { AdminAdvertisements } from './AdminAdvertisements';
 import { AdminCustomers } from './AdminCustomers';
+import { AdminGpsTutorialVideo } from './AdminGpsTutorialVideo';
 import { AdminInventoryPanel } from './AdminInventoryPanel';
 import { AdminIpTutorialVideo } from './AdminIpTutorialVideo';
 import { AdminProductEditor } from './AdminProductEditor';
@@ -72,6 +74,7 @@ type AdminNavId =
   | 'customers'
   | 'support_tickets'
   | 'reviews'
+  | 'gps_tutorial_video'
   | 'ip_tutorial_video'
   | 'advertisements'
   | 'support_settings'
@@ -95,7 +98,7 @@ const NAV_ITEMS: Array<{
   { id: 'support_tickets', label: 'Support Tickets', section: 'Catalog & Orders', icon: MessageSquare },
   { id: 'reviews', label: 'Dress Feedback / Reviews', section: 'Catalog & Orders', icon: Star },
   { id: 'advertisements', label: 'Advertisement Management', section: 'Website Content & Settings', icon: Images },
-  { id: 'ip_tutorial_video', label: 'IP Address Tutorial Video', section: 'Website Content & Settings', icon: Video },
+  { id: 'gps_tutorial_video', label: 'GPS Location Tutorial Video', section: 'Website Content & Settings', icon: Video },
   { id: 'support_settings', label: 'Customer Care Settings', section: 'Website Content & Settings', icon: Headphones },
   { id: 'games_management', label: 'Game Management', section: 'Team & Operations', icon: Gamepad2 },
   { id: 'system_health', label: 'System Health', section: 'Team & Operations', icon: Activity },
@@ -128,6 +131,7 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'support_tickets',
   'reviews',
   'advertisements',
+  'gps_tutorial_video',
   'ip_tutorial_video',
   'support_settings',
   'system_health',
@@ -1111,6 +1115,16 @@ export function AdminPanel() {
                 <span>Girls</span>
               </button>
             </div>
+            {activeNav === 'products' && (
+              <AdminCustomerAnalyticsOverview
+                adminToken={adminToken}
+                onViewAllCustomers={() => {
+                  setMobileNavOpen(false);
+                  selectAdminNav('customers');
+                  mainScrollRef.current?.scrollTo({ top: 0 });
+                }}
+              />
+            )}
             {/* 5 Focused KPI Cards */}
             {overview && !isEditorNav && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -1515,6 +1529,10 @@ export function AdminPanel() {
 
             {activeNav === 'advertisements' && (
               <AdminAdvertisements token={adminToken} />
+            )}
+
+            {activeNav === 'gps_tutorial_video' && (
+              <AdminGpsTutorialVideo token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'ip_tutorial_video' && (

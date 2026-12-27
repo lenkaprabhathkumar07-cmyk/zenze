@@ -47,8 +47,16 @@ import { apiRequest } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { ACCOUNT_I18N, LANGUAGE_OPTIONS } from '../lib/i18n';
 import {
+  DeliveryCoordinatesInput,
+  type SelectedDeliveryCoordinates,
+} from '../components/DeliveryCoordinatesInput';
+import { GpsCoordinatesTutorialBox } from '../components/GpsCoordinatesTutorialBox';
+import {
   ALLOWED_DELIVERY_CITY,
   ALLOWED_DELIVERY_STATE,
+  buildGoogleMapsDirectionsUrl,
+  formatDeliveryCoordinates,
+  parseCoordinatesPairInput,
 } from '../shared/checkoutValidation';
 import {
   DELIVERY_DELAYED_CUSTOMER_MESSAGE,
@@ -113,6 +121,12 @@ interface CustomerOrder {
   deliveryGuarantee?: DeliveryGuaranteeSummary | null;
   deliveryIpAddress?: string;
   delivery_ip_address?: string;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
+  deliveryLocationAccuracyM?: number | null;
+  deliveryLocationCapturedAt?: string | null;
+  delivery_latitude?: number | null;
+  delivery_longitude?: number | null;
   deliveryAddress?: (Partial<Address> & {
     fullDeliveryAddress?: string;
     houseFlatNumber?: string;
@@ -334,7 +348,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [orderDetailLoading, setOrderDetailLoading] = useState(false);
   const [orderDetailError, setOrderDetailError] = useState<string | null>(null);
   const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
-  const [copiedOrderIp, setCopiedOrderIp] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>('query');
@@ -371,6 +384,8 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
   const [addrLine1, setAddrLine1] = useState('');
   const [addrLine2, setAddrLine2] = useState('');
   const [addrIsDefault, setAddrIsDefault] = useState(false);
+  const [addrCoordsText, setAddrCoordsText] = useState('');
+  const [addrGps, setAddrGps] = useState<SelectedDeliveryCoordinates | null>(null);
   const [savingAddress, setSavingAddress] = useState(false);
 
   // Account Settings / Password state
@@ -558,6 +573,8 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrLine1('');
     setAddrLine2('');
     setAddrIsDefault((overview?.addresses.length || 0) === 0);
+    setAddrCoordsText('');
+    setAddrGps(null);
     setShowAddressForm(true);
   };
 
@@ -569,12 +586,31 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     setAddrLine1(addr.line1);
     setAddrLine2(addr.line2 || '');
     setAddrIsDefault(addr.isDefault);
+    if (addr.deliveryLatitude != null && addr.deliveryLongitude != null) {
+      setAddrCoordsText(formatDeliveryCoordinates(addr.deliveryLatitude, addr.deliveryLongitude));
+      setAddrGps({
+        latitude: addr.deliveryLatitude,
+        longitude: addr.deliveryLongitude,
+        accuracyM: addr.deliveryLocationAccuracyM ?? null,
+        capturedAt: addr.deliveryLocationCapturedAt ?? null,
+      });
+    } else {
+      setAddrCoordsText('');
+      setAddrGps(null);
+    }
     setShowAddressForm(true);
   };
 
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
+    const coordsCheck = parseCoordinatesPairInput(addrCoordsText);
+    if (coordsCheck.error) {
+      showToast(coordsCheck.error);
+      return;
+    }
+    const effectiveLat = addrGps?.latitude ?? coordsCheck.coords?.latitude;
+    const effectiveLng = addrGps?.longitude ?? coordsCheck.coords?.longitude;
     setSavingAddress(true);
     try {
       const payload = {
@@ -586,6 +622,16 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         city: ALLOWED_DELIVERY_CITY,
         state: ALLOWED_DELIVERY_STATE,
         ...(editingAddressId ? {} : { postalCode: '' }),
+        ...(effectiveLat != null && effectiveLng != null
+          ? {
+              deliveryLatitude: effectiveLat,
+              deliveryLongitude: effectiveLng,
+              ...(addrGps?.accuracyM != null ? { deliveryLocationAccuracyM: addrGps.accuracyM } : {}),
+              ...(addrGps?.capturedAt ? { deliveryLocationCapturedAt: addrGps.capturedAt } : {}),
+            }
+          : editingAddressId
+            ? { clearDeliveryLocation: true }
+            : {}),
         isDefault: addrIsDefault,
       };
       if (editingAddressId) {
@@ -693,16 +739,6 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
       setOrderDetailError(err instanceof Error ? err.message : 'Unable to load latest order details.');
     } finally {
       setOrderDetailLoading(false);
-    }
-  };
-
-  const handleCopyOrderIp = async (ipValue: string) => {
-    try {
-      await navigator.clipboard.writeText(ipValue);
-      setCopiedOrderIp(true);
-      window.setTimeout(() => setCopiedOrderIp(false), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted iframes.
     }
   };
 
@@ -1302,6 +1338,19 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             </div>
                           </div>
                         </div>
+                        <div className="space-y-2.5">
+                          <DeliveryCoordinatesInput
+                            id="account-address-lat-lng"
+                            value={addrCoordsText}
+                            onChange={(nextText, parsed) => {
+                              setAddrCoordsText(nextText);
+                              setAddrGps(parsed);
+                            }}
+                            compact
+                            onNotify={(msg) => showToast(msg)}
+                          />
+                          <GpsCoordinatesTutorialBox compact />
+                        </div>
                         <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                           <input
                             type="checkbox"
@@ -1379,6 +1428,25 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                               {addr.line1}
                               {addr.line2 ? `, ${addr.line2}` : ''}, {addr.city}, {addr.state}{addr.postalCode ? ` — ${addr.postalCode}` : ''}
                             </p>
+                            {addr.deliveryLatitude != null && addr.deliveryLongitude != null && (
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                                <MapPin className="w-3 h-3 text-[#8C1D2F] shrink-0" />
+                                <span className="font-mono-tabular">
+                                  GPS: {formatDeliveryCoordinates(addr.deliveryLatitude, addr.deliveryLongitude)}
+                                </span>
+                                {buildGoogleMapsDirectionsUrl(addr.deliveryLatitude, addr.deliveryLongitude) && (
+                                  <a
+                                    href={buildGoogleMapsDirectionsUrl(addr.deliveryLatitude, addr.deliveryLongitude)!}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[#8C1D2F] dark:text-[#E06D7E] hover:underline font-medium"
+                                  >
+                                    <span>View on Map</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -3004,51 +3072,46 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                       <p key={idx}>{line}</p>
                     ))}
                   </div>
+                  {(() => {
+                    const orderLat =
+                      activeOrder.deliveryLatitude ??
+                      activeOrder.delivery_latitude ??
+                      addr?.deliveryLatitude;
+                    const orderLng =
+                      activeOrder.deliveryLongitude ??
+                      activeOrder.delivery_longitude ??
+                      addr?.deliveryLongitude;
+                    const valid =
+                      orderLat != null &&
+                      orderLng != null &&
+                      Number.isFinite(Number(orderLat)) &&
+                      Number.isFinite(Number(orderLng)) &&
+                      !(Number(orderLat) === 0 && Number(orderLng) === 0);
+                    if (!valid) return null;
+                    const latNum = Number(orderLat);
+                    const lngNum = Number(orderLng);
+                    const navUrl = buildGoogleMapsDirectionsUrl(latNum, lngNum);
+                    return (
+                      <div className="pt-2 mt-2 border-t border-[#E8E4DC] dark:border-[#27272C] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE]">
+                          Latitude &amp; Longitude: <strong>{formatDeliveryCoordinates(latNum, lngNum)}</strong>
+                        </span>
+                        {navUrl && (
+                          <a
+                            href={navUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[#8C1D2F] dark:text-[#E06D7E] hover:underline font-medium"
+                          >
+                            <span>Open in Maps</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
-
-              {/* Customer-provided IP Address (Owner-only reference, never used as physical delivery location) */}
-              {(() => {
-                const savedOrderIp = String(
-                  activeOrder.deliveryIpAddress ||
-                    activeOrder.delivery_ip_address ||
-                    addr?.ipAddress ||
-                    ''
-                ).trim();
-                if (!savedOrderIp) return null;
-                return (
-                  <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] space-y-1.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                        IP Address
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyOrderIp(savedOrderIp)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[11px] font-medium hover:border-[#8C1D2F] cursor-pointer"
-                      >
-                        {copiedOrderIp ? (
-                          <>
-                            <Check className="w-3 h-3 text-[#16A34A]" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <p className="font-mono-tabular text-[#141413] dark:text-[#F5F3EE] break-all">
-                      {savedOrderIp}
-                    </p>
-                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-                      Stored as optional order reference only — not used as your physical delivery location.
-                    </p>
-                  </div>
-                );
-              })()}
 
               <div className="flex justify-end pt-1">
                 <button
