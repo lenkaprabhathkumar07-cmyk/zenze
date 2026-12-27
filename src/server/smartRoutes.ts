@@ -7,6 +7,16 @@ import { optionalAuth, requireAdmin, type AuthenticatedRequest } from './auth.ts
 import { hydrateProduct, slugify } from './catalog.ts';
 import { normalizePublicIp, validateOptionalUserIpAddress } from './ipUtils.ts';
 import {
+  checkSupabaseConnection,
+  mirrorAdminSettingsToSupabase,
+} from './supabaseClient.ts';
+import {
+  fetchOrdersFromSupabase,
+  getSupabaseOrdersHealth,
+  mirrorOrderStatusToSupabase,
+  syncAllLocalOrdersToSupabase,
+} from './supabaseOrders.ts';
+import {
   calculateCustomerPriceBreakdown,
   calculateReturnRefundBreakdown,
   computeProductCostSummary,
@@ -1676,6 +1686,22 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ product: hydrateProduct(updated, true) });
   });
 
+  // Admin Supabase Connection & Order Sync Status
+  app.get('/api/admin/supabase/status', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const status = await checkSupabaseConnection();
+    res.json(status);
+  });
+
+  app.get('/api/admin/supabase/orders/status', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const health = await getSupabaseOrdersHealth();
+    res.json(health);
+  });
+
+  app.post('/api/admin/supabase/sync-orders', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const summary = await syncAllLocalOrdersToSupabase();
+    res.json(summary);
+  });
+
   // Admin Cart Unlock Monitoring & Settings
   app.get('/api/admin/cart-unlock/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
     res.json(getAdminCartUnlockOverview());
@@ -1730,6 +1756,10 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       }
     }
     const settings = saveCartUnlockSettings(body);
+    void mirrorAdminSettingsToSupabase(
+      'zenze_cart_unlock_settings',
+      settings as unknown as Record<string, unknown>
+    );
     logBusinessAudit({
       entityType: 'cart_unlock_settings',
       entityId: 'zenze_cart_unlock_settings',
@@ -2870,18 +2900,34 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
   function hydrateSimpleAdminOrder(o: Record<string, unknown>) {
     const orderId = Number(o.id);
-    const items = db
-      .prepare(`SELECT * FROM order_items WHERE order_id = ?`)
-      .all(orderId) as Array<Record<string, unknown>>;
-    const measurements = db
-      .prepare(`SELECT * FROM measurements WHERE order_id = ? ORDER BY id ASC`)
-      .all(orderId) as Array<Record<string, unknown>>;
-    const customizations = db
-      .prepare(`SELECT * FROM customization_requests WHERE order_id = ? ORDER BY id ASC`)
-      .all(orderId) as Array<Record<string, unknown>>;
-    const returnReq = db
-      .prepare(`SELECT * FROM return_requests WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
-      .get(orderId) as Record<string, unknown> | undefined;
+    const sbItems = Array.isArray(o._supabaseItems) ? (o._supabaseItems as Array<Record<string, unknown>>) : [];
+    const sbPayments = Array.isArray(o._supabasePayments)
+      ? (o._supabasePayments as Array<Record<string, unknown>>)
+      : [];
+    const { _supabaseItems: _si, _supabasePayments: _sp, ...cleanOrder } = o;
+    const localExists = Boolean(
+      db.prepare(`SELECT 1 FROM orders WHERE order_number = ?`).get(String(cleanOrder.order_number || ''))
+    );
+
+    const localItems = localExists
+      ? (db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(orderId) as Array<Record<string, unknown>>)
+      : [];
+    const items = sbItems.length > 0 && !localExists ? sbItems : localItems.length > 0 ? localItems : sbItems;
+    const measurements = localExists
+      ? (db.prepare(`SELECT * FROM measurements WHERE order_id = ? ORDER BY id ASC`).all(orderId) as Array<
+          Record<string, unknown>
+        >)
+      : [];
+    const customizations = localExists
+      ? (db
+          .prepare(`SELECT * FROM customization_requests WHERE order_id = ? ORDER BY id ASC`)
+          .all(orderId) as Array<Record<string, unknown>>)
+      : [];
+    const returnReq = localExists
+      ? (db
+          .prepare(`SELECT * FROM return_requests WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
+          .get(orderId) as Record<string, unknown> | undefined)
+      : undefined;
 
     let refundCalc = null;
     if (returnReq && items[0]) {
@@ -2898,9 +2944,13 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           .get(Number(returnReq.id)) as Record<string, unknown> | undefined)
       : undefined;
 
-    const payRow = db
-      .prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`)
-      .get(orderId) as { method: string } | undefined;
+    const payRow = localExists
+      ? (db.prepare(`SELECT method FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`).get(orderId) as
+          | { method: string }
+          | undefined)
+      : sbPayments[0]
+        ? { method: String(sbPayments[0].method || 'cod') }
+        : undefined;
 
     const parsedDeliveryAddress = (() => {
       try {
@@ -2951,25 +3001,26 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
           ? subtotalNum
           : Math.max(0, itemsGross - originalDeliveryNum);
 
+    const orderSourceFields = cleanOrder;
     return {
-      ...o,
-      paymentMethod: String(o.payment_method || payRow?.method || 'COD').toUpperCase(),
-      orderPricingType: String(o.order_pricing_type || 'normal'),
-      customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
+      ...orderSourceFields,
+      paymentMethod: String(orderSourceFields.payment_method || payRow?.method || 'COD').toUpperCase(),
+      orderPricingType: String(orderSourceFields.order_pricing_type || 'normal'),
+      customerIpAddress: normalizePublicIp(orderSourceFields.customer_ip_address) || '',
       deliveryIpAddress: String(
-        o.delivery_ip_address || parsedDeliveryAddress.ipAddress || ''
+        orderSourceFields.delivery_ip_address || parsedDeliveryAddress.ipAddress || ''
       ),
       pickupLocationCoordinates: String(
-        o.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
+        orderSourceFields.pickup_location_coordinates || parsedDeliveryAddress.pickupLocationCoordinates || ''
       ),
       deliveryAddress: parsedDeliveryAddress,
-      deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
+      deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(orderSourceFields),
       dressPrice: Math.round(computedDressPrice),
       customerNotes: Array.from(notesSet),
       items,
       measurements,
       customizations,
-      statusHistory: listOrderStatusHistory(orderId),
+      statusHistory: localExists ? listOrderStatusHistory(orderId) : [],
       returnSummary: returnReq
         ? {
             returnId: Number(returnReq.id),
@@ -2985,47 +3036,76 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     };
   }
 
-  app.get('/api/admin/simple-orders', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/admin/simple-orders', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     evaluateAndApplyDelayedDeliveryBenefits();
     const search = String(req.query.search || '').trim().toLowerCase();
     const statusFilter = String(req.query.status || '').trim();
 
-    const conditions: string[] = [];
-    const params: Array<string> = [];
-    if (search) {
-      const pattern = `%${search}%`;
-      conditions.push(
-        `(LOWER(order_number) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(customer_phone) LIKE ? OR LOWER(customer_email) LIKE ?)`
-      );
-      params.push(pattern, pattern, pattern, pattern);
+    const sbResult = await fetchOrdersFromSupabase();
+    let orders: Array<Record<string, unknown>>;
+    if (sbResult.source === 'supabase') {
+      orders = sbResult.orders.filter((o) => {
+        if (statusFilter && statusFilter.toLowerCase() !== 'all') {
+          if (String(o.order_status || '').toLowerCase() !== statusFilter.toLowerCase()) return false;
+        }
+        if (search) {
+          const hay = [o.order_number, o.customer_name, o.customer_phone, o.customer_email]
+            .map((v) => String(v || '').toLowerCase())
+            .join(' ');
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+    } else {
+      const conditions: string[] = [];
+      const params: Array<string> = [];
+      if (search) {
+        const pattern = `%${search}%`;
+        conditions.push(
+          `(LOWER(order_number) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(customer_phone) LIKE ? OR LOWER(customer_email) LIKE ?)`
+        );
+        params.push(pattern, pattern, pattern, pattern);
+      }
+      if (statusFilter && statusFilter.toLowerCase() !== 'all') {
+        conditions.push(`LOWER(order_status) = LOWER(?)`);
+        params.push(statusFilter);
+      }
+      const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      orders = db
+        .prepare(`SELECT * FROM orders ${whereSql} ORDER BY id DESC`)
+        .all(...params) as Array<Record<string, unknown>>;
     }
-    if (statusFilter && statusFilter.toLowerCase() !== 'all') {
-      conditions.push(`LOWER(order_status) = LOWER(?)`);
-      params.push(statusFilter);
-    }
-
-    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const orders = db
-      .prepare(`SELECT * FROM orders ${whereSql} ORDER BY id DESC`)
-      .all(...params) as Array<Record<string, unknown>>;
 
     const hydrated = orders.map(hydrateSimpleAdminOrder);
-    res.json({ orders: hydrated, returnPolicy: getReturnPolicyConfig() });
+    res.json({ orders: hydrated, returnPolicy: getReturnPolicyConfig(), orderSource: sbResult.source });
   });
 
-  app.get('/api/admin/simple-orders/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/admin/simple-orders/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     evaluateAndApplyDelayedDeliveryBenefits();
     const orderId = Number(req.params.id);
     if (!Number.isInteger(orderId) || orderId <= 0) {
       res.status(400).json({ error: 'Invalid order ID.' });
       return;
     }
-    const row = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    const sbResult = await fetchOrdersFromSupabase();
+    let row: Record<string, unknown> | undefined;
+    if (sbResult.source === 'supabase') {
+      row = sbResult.orders.find(
+        (o) => Number(o.id) === orderId || Number(o.supabase_order_id) === orderId
+      );
+    }
+    if (!row) {
+      row = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as Record<string, unknown> | undefined;
+    }
     if (!row) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    res.json({ order: hydrateSimpleAdminOrder(row), returnPolicy: getReturnPolicyConfig() });
+    res.json({
+      order: hydrateSimpleAdminOrder(row),
+      returnPolicy: getReturnPolicyConfig(),
+      orderSource: sbResult.source,
+    });
   });
 
   app.put('/api/admin/orders/:id/simple-update', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -3141,6 +3221,28 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       after: { orderStatus: nextOrderStatus, paymentStatus: nextPaymentStatus },
       actorEmail: req.user!.email,
     });
+
+    const refreshed = db
+      .prepare(`SELECT order_number, order_status, payment_status, amount_paid, remaining_balance, delivered_at FROM orders WHERE id = ?`)
+      .get(orderId) as
+      | {
+          order_number: string;
+          order_status: string;
+          payment_status: string;
+          amount_paid: number;
+          remaining_balance: number;
+          delivered_at: string | null;
+        }
+      | undefined;
+    if (refreshed) {
+      void mirrorOrderStatusToSupabase(refreshed.order_number, {
+        orderStatus: refreshed.order_status,
+        paymentStatus: refreshed.payment_status,
+        amountPaid: Number(refreshed.amount_paid || 0),
+        remainingBalance: Number(refreshed.remaining_balance || 0),
+        deliveredAt: refreshed.delivered_at,
+      });
+    }
 
     res.json({
       updated: true,

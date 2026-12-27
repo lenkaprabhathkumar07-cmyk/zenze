@@ -118,6 +118,12 @@ import { bindGuestCartUnlockRecordsToUser } from './cartUnlockService.ts';
 import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
+import { mirrorSupportEnquiryToSupabase } from './supabaseClient.ts';
+import {
+  fetchOrdersFromSupabase,
+  mirrorOrderStatusToSupabase,
+  syncOrderToSupabaseById,
+} from './supabaseOrders.ts';
 import {
   addSalaryAdjustment,
   ALLOWED_JOB_ROLES,
@@ -4249,6 +4255,11 @@ export function registerApiRoutes(app: Express): void {
         eventContext: `New Cash on Delivery (COD) order placed · Payable on Delivery: INR ${totalAmount} (${deliveryMode} delivery).`,
       });
 
+      const supabaseSync = await syncOrderToSupabaseById(orderId);
+      if (!supabaseSync.synced && supabaseSync.reason && !/not configured/i.test(supabaseSync.reason)) {
+        console.warn(`[supabase-orders] Order ${orderNumber} sync deferred: ${supabaseSync.reason}`);
+      }
+
       const createdOrderRow = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as
         | Record<string, unknown>
         | undefined;
@@ -4272,6 +4283,7 @@ export function registerApiRoutes(app: Express): void {
         dinoCartDiscount,
         dinoRewardSummary: checkoutDinoSummary,
         emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
+        supabaseSynced: supabaseSync.synced,
       });
     } catch (err) {
       if (err instanceof InsufficientStockError) {
@@ -4637,12 +4649,18 @@ export function registerApiRoutes(app: Express): void {
         eventContext: `Direct Ready-Made COD order placed for ${String(prod.name)} (Size ${sizeCode}, Qty ${qty}) · Payable on Delivery: INR ${totalAmount}.`,
       });
 
+      const supabaseSync = await syncOrderToSupabaseById(orderId);
+      if (!supabaseSync.synced && supabaseSync.reason && !/not configured/i.test(supabaseSync.reason)) {
+        console.warn(`[supabase-orders] Direct order ${orderNumber} sync deferred: ${supabaseSync.reason}`);
+      }
+
       res.status(201).json({
         orderId,
         orderNumber,
         totalAmount,
         paymentMethod: 'COD',
         paymentStatus: 'pending',
+        supabaseSynced: supabaseSync.synced,
         message: 'Your Order Has Been Received! Our ZENZE team will contact you to confirm your order.',
       });
     } catch (err) {
@@ -5030,6 +5048,16 @@ export function registerApiRoutes(app: Express): void {
       customerEmail,
       customerPhone,
       orderId,
+      orderNumber: resolvedOrderNumber,
+      category,
+      subject,
+      message,
+    });
+    void mirrorSupportEnquiryToSupabase({
+      ticketNumber: created.ticketNumber,
+      customerName,
+      customerEmail,
+      customerPhone,
       orderNumber: resolvedOrderNumber,
       category,
       subject,
@@ -8473,29 +8501,56 @@ export function registerApiRoutes(app: Express): void {
       'support.view_queries',
       'support.cancellations',
     ]),
-    (_req: AuthenticatedRequest, res: Response) => {
+    async (_req: AuthenticatedRequest, res: Response) => {
       evaluateAndApplyDelayedDeliveryBenefits();
-      const orders = db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all();
+      const sbResult = await fetchOrdersFromSupabase();
+      const orders =
+        sbResult.source === 'supabase'
+          ? sbResult.orders
+          : (db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all() as Array<Record<string, unknown>>);
       const hydrated = orders.map((o) => {
-        const parsedAddr = parseJsonObject(o.delivery_address_json);
+        const localId = Number(o.id);
+        const sbItems = Array.isArray(o._supabaseItems) ? (o._supabaseItems as Array<Record<string, unknown>>) : [];
+        const sbPayments = Array.isArray(o._supabasePayments)
+          ? (o._supabasePayments as Array<Record<string, unknown>>)
+          : [];
+        const { _supabaseItems: _si, _supabasePayments: _sp, ...cleanOrder } = o;
+        const parsedAddr = parseJsonObject(cleanOrder.delivery_address_json);
+        const localHasOrder = Boolean(
+          db.prepare(`SELECT 1 FROM orders WHERE order_number = ?`).get(String(cleanOrder.order_number || ''))
+        );
+        const items =
+          sbResult.source === 'supabase' && sbItems.length > 0
+            ? sbItems
+            : localHasOrder
+              ? db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(localId)
+              : sbItems;
+        const payments =
+          sbResult.source === 'supabase' && sbPayments.length > 0
+            ? sbPayments
+            : localHasOrder
+              ? db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(localId)
+              : sbPayments;
         return {
-          ...o,
-          paymentMethod: String(o.payment_method || 'COD').toUpperCase(),
+          ...cleanOrder,
+          paymentMethod: String(cleanOrder.payment_method || 'COD').toUpperCase(),
           deliveryAddress: parsedAddr,
           pickupLocationCoordinates: String(
-            o.pickup_location_coordinates || parsedAddr.pickupLocationCoordinates || ''
+            cleanOrder.pickup_location_coordinates || parsedAddr.pickupLocationCoordinates || ''
           ),
-          customerIpAddress: normalizePublicIp(o.customer_ip_address) || '',
-          deliveryIpAddress: String(o.delivery_ip_address || parsedAddr.ipAddress || ''),
-          deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(o),
-          items: db.prepare(`SELECT * FROM order_items WHERE order_id = ?`).all(Number(o.id)),
-          measurements: db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(Number(o.id)),
-          customizations: db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(Number(o.id)),
-          payments: db.prepare(`SELECT * FROM payments WHERE order_id = ?`).all(Number(o.id)),
-          statusHistory: listOrderStatusHistory(Number(o.id)),
+          customerIpAddress: normalizePublicIp(cleanOrder.customer_ip_address) || '',
+          deliveryIpAddress: String(cleanOrder.delivery_ip_address || parsedAddr.ipAddress || ''),
+          deliveryGuarantee: buildDeliveryGuaranteeOrderSummary(cleanOrder),
+          items,
+          measurements: localHasOrder ? db.prepare(`SELECT * FROM measurements WHERE order_id = ?`).all(localId) : [],
+          customizations: localHasOrder
+            ? db.prepare(`SELECT * FROM customization_requests WHERE order_id = ?`).all(localId)
+            : [],
+          payments,
+          statusHistory: localHasOrder ? listOrderStatusHistory(localId) : [],
         };
       });
-      res.json({ orders: hydrated });
+      res.json({ orders: hydrated, orderSource: sbResult.source });
     }
   );
 
@@ -8588,6 +8643,28 @@ export function registerApiRoutes(app: Express): void {
         eventContext: `Order marked as Cancelled manually by ${req.user!.name} (${req.user!.email}).`,
       });
       emailNotificationStatus = emailResult?.deliveryStatus ?? 'failed';
+    }
+
+    const refreshedOrder = db
+      .prepare(`SELECT order_number, order_status, payment_status, amount_paid, remaining_balance, delivered_at FROM orders WHERE id = ?`)
+      .get(orderId) as
+      | {
+          order_number: string;
+          order_status: string;
+          payment_status: string;
+          amount_paid: number;
+          remaining_balance: number;
+          delivered_at: string | null;
+        }
+      | undefined;
+    if (refreshedOrder) {
+      void mirrorOrderStatusToSupabase(refreshedOrder.order_number, {
+        orderStatus: refreshedOrder.order_status,
+        paymentStatus: refreshedOrder.payment_status,
+        amountPaid: Number(refreshedOrder.amount_paid || 0),
+        remainingBalance: Number(refreshedOrder.remaining_balance || 0),
+        deliveredAt: refreshedOrder.delivered_at,
+      });
     }
 
     res.json({
@@ -14801,7 +14878,7 @@ export function registerApiRoutes(app: Express): void {
   app.put('/api/admin/tailor-design-bookings/:id', requireAdmin, updateAdminStitchRequest);
 
   // Strict ADMIN-ONLY: Convert an Order Confirmed request into an official ZENZE Order
-  app.post('/api/admin/stitch-requests/:id/convert-to-order', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/admin/stitch-requests/:id/convert-to-order', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id);
     const b = (req.body || {}) as Record<string, unknown>;
 
@@ -15183,12 +15260,18 @@ export function registerApiRoutes(app: Express): void {
       )
       .get(id) as Record<string, unknown>;
 
+    const supabaseSync = await syncOrderToSupabaseById(orderId);
+    if (!supabaseSync.synced && supabaseSync.reason && !/not configured/i.test(supabaseSync.reason)) {
+      console.warn(`[supabase-orders] Stitch order ${orderNumber} sync deferred: ${supabaseSync.reason}`);
+    }
+
     const mapped = mapTailorDesignBooking(updated, { includeAdminFields: true });
     res.status(201).json({
       orderId,
       orderNumber,
       request: mapped,
       booking: mapped,
+      supabaseSynced: supabaseSync.synced,
     });
   });
 

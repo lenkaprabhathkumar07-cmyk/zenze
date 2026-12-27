@@ -473,8 +473,10 @@ alter table public.customer_support_tickets enable row level security;
 alter table public.media_attachments enable row level security;
 
 -- Profiles: own read/update (cannot escalate own role) + admin full access
+drop policy if exists "profiles_select_own_or_admin" on public.profiles;
 create policy "profiles_select_own_or_admin" on public.profiles
   for select using (id = auth.uid() or public.is_admin());
+drop policy if exists "profiles_update_own_safe" on public.profiles;
 create policy "profiles_update_own_safe" on public.profiles
   for update using (id = auth.uid() or public.is_admin())
   with check (
@@ -483,70 +485,89 @@ create policy "profiles_update_own_safe" on public.profiles
   );
 
 -- Customers extended profile
+drop policy if exists "customers_select_own_or_admin" on public.customers;
 create policy "customers_select_own_or_admin" on public.customers
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "customers_update_admin_only" on public.customers;
 create policy "customers_update_admin_only" on public.customers
   for all using (public.is_admin()) with check (public.is_admin());
 
 -- Addresses: strictly own + admin
+drop policy if exists "addresses_own_or_admin" on public.addresses;
 create policy "addresses_own_or_admin" on public.addresses
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
 -- Cart & Wishlist: strictly own + admin
+drop policy if exists "cart_own_or_admin" on public.cart_items;
 create policy "cart_own_or_admin" on public.cart_items
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "wishlist_own_or_admin" on public.wishlist;
 create policy "wishlist_own_or_admin" on public.wishlist
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
 -- Orders / Items / Payments: customer reads own; admin full management; server/RPC inserts
+drop policy if exists "orders_select_own_or_admin" on public.orders;
 create policy "orders_select_own_or_admin" on public.orders
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "orders_insert_own" on public.orders;
 create policy "orders_insert_own" on public.orders
   for insert with check (user_id = auth.uid() or public.is_admin());
+drop policy if exists "orders_update_admin_only" on public.orders;
 create policy "orders_update_admin_only" on public.orders
   for update using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "order_items_select_own_or_admin" on public.order_items;
 create policy "order_items_select_own_or_admin" on public.order_items
   for select using (
     public.is_admin()
     or exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
   );
 
+drop policy if exists "payments_select_own_or_admin" on public.payments;
 create policy "payments_select_own_or_admin" on public.payments
   for select using (user_id = auth.uid() or public.is_admin());
 
 -- Measurements, Customizations, Bespoke Designs, Tailor Bookings
+drop policy if exists "measurements_own_or_admin" on public.measurements;
 create policy "measurements_own_or_admin" on public.measurements
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "customizations_own_or_admin" on public.customization_requests;
 create policy "customizations_own_or_admin" on public.customization_requests
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "custom_designs_own_or_admin" on public.custom_design_requests;
 create policy "custom_designs_own_or_admin" on public.custom_design_requests
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "tailor_bookings_own_or_admin" on public.tailor_design_bookings;
 create policy "tailor_bookings_own_or_admin" on public.tailor_design_bookings
   for all using (user_id = auth.uid() or public.is_admin())
   with check (user_id = auth.uid() or public.is_admin());
 
 -- Pre-requests (allow guest insert with user_id = null; reads restricted to owner/admin)
+drop policy if exists "pre_requests_insert_any" on public.pre_request_submissions;
 create policy "pre_requests_insert_any" on public.pre_request_submissions
   for insert with check (user_id is null or user_id = auth.uid() or public.is_admin());
+drop policy if exists "pre_requests_select_own_or_admin" on public.pre_request_submissions;
 create policy "pre_requests_select_own_or_admin" on public.pre_request_submissions
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "pre_requests_admin_update" on public.pre_request_submissions;
 create policy "pre_requests_admin_update" on public.pre_request_submissions
   for update using (public.is_admin()) with check (public.is_admin());
 
 -- Reviews: public read of approved reviews; owners read/insert own (enforce delivered-order check in trigger/RPC!)
+drop policy if exists "reviews_select_approved_or_own" on public.product_reviews;
 create policy "reviews_select_approved_or_own" on public.product_reviews
   for select using (moderation_status = 'approved' or user_id = auth.uid() or public.is_admin());
+drop policy if exists "reviews_insert_delivered_only" on public.product_reviews;
 create policy "reviews_insert_delivered_only" on public.product_reviews
   for insert with check (
     user_id = auth.uid()
@@ -555,17 +576,22 @@ create policy "reviews_insert_delivered_only" on public.product_reviews
       where o.id = order_id and o.user_id = auth.uid() and o.delivered_at is not null
     )
   );
+drop policy if exists "reviews_admin_update" on public.product_reviews;
 create policy "reviews_admin_update" on public.product_reviews
   for update using (public.is_admin()) with check (public.is_admin());
 
 -- Returns & Return Images (strictly owner + admin; 3-day window enforced server-side)
+drop policy if exists "returns_select_own_or_admin" on public.return_requests;
 create policy "returns_select_own_or_admin" on public.return_requests
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "returns_insert_own" on public.return_requests;
 create policy "returns_insert_own" on public.return_requests
   for insert with check (user_id = auth.uid() or public.is_admin());
+drop policy if exists "returns_admin_update" on public.return_requests;
 create policy "returns_admin_update" on public.return_requests
   for update using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "return_images_own_or_admin" on public.return_images;
 create policy "return_images_own_or_admin" on public.return_images
   for all using (
     public.is_admin()
@@ -576,18 +602,24 @@ create policy "return_images_own_or_admin" on public.return_images
   );
 
 -- Support Tickets / Enquiries (guests can insert with user_id null; reads restricted to owner/admin)
+drop policy if exists "support_insert_any" on public.customer_support_tickets;
 create policy "support_insert_any" on public.customer_support_tickets
   for insert with check (user_id is null or user_id = auth.uid() or public.is_admin());
+drop policy if exists "support_select_own_or_admin" on public.customer_support_tickets;
 create policy "support_select_own_or_admin" on public.customer_support_tickets
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "support_admin_update" on public.customer_support_tickets;
 create policy "support_admin_update" on public.customer_support_tickets
   for update using (public.is_admin()) with check (public.is_admin());
 
 -- Uploaded Media Attachments metadata
+drop policy if exists "attachments_select_own_or_admin" on public.media_attachments;
 create policy "attachments_select_own_or_admin" on public.media_attachments
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "attachments_insert_own_or_admin" on public.media_attachments;
 create policy "attachments_insert_own_or_admin" on public.media_attachments
   for insert with check (user_id = auth.uid() or user_id is null or public.is_admin());
+drop policy if exists "attachments_admin_manage" on public.media_attachments;
 create policy "attachments_admin_manage" on public.media_attachments
   for all using (public.is_admin()) with check (public.is_admin());
 
@@ -604,16 +636,20 @@ values
 on conflict (id) do update set file_size_limit = excluded.file_size_limit;
 
 -- Storage RLS policies (folder prefix convention: <auth.uid()>/<filename>)
+drop policy if exists "storage_product_media_public_read" on storage.objects;
 create policy "storage_product_media_public_read" on storage.objects
   for select using (bucket_id = 'product-media');
+drop policy if exists "storage_product_media_admin_write" on storage.objects;
 create policy "storage_product_media_admin_write" on storage.objects
   for all using (bucket_id = 'product-media' and public.is_admin())
   with check (bucket_id = 'product-media' and public.is_admin());
 
+drop policy if exists "storage_tutorial_admin_write" on storage.objects;
 create policy "storage_tutorial_admin_write" on storage.objects
   for all using (bucket_id = 'tutorial-videos' and public.is_admin())
   with check (bucket_id = 'tutorial-videos' and public.is_admin());
 
+drop policy if exists "storage_return_evidence_owner_or_admin" on storage.objects;
 create policy "storage_return_evidence_owner_or_admin" on storage.objects
   for all using (
     bucket_id = 'return-evidence'
@@ -624,6 +660,7 @@ create policy "storage_return_evidence_owner_or_admin" on storage.objects
     and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
   );
 
+drop policy if exists "storage_customer_attachments_owner_or_admin" on storage.objects;
 create policy "storage_customer_attachments_owner_or_admin" on storage.objects
   for all using (
     bucket_id = 'customer-attachments'
@@ -634,8 +671,10 @@ create policy "storage_customer_attachments_owner_or_admin" on storage.objects
     and (public.is_admin() or (storage.foldername(name))[1] = auth.uid()::text)
   );
 
+drop policy if exists "storage_review_photos_public_read" on storage.objects;
 create policy "storage_review_photos_public_read" on storage.objects
   for select using (bucket_id = 'review-photos');
+drop policy if exists "storage_review_photos_owner_upload" on storage.objects;
 create policy "storage_review_photos_owner_upload" on storage.objects
   for insert with check (
     bucket_id = 'review-photos'
@@ -714,8 +753,10 @@ create index if not exists idx_zcuw_user_product on public.zenze_cart_unlock_rew
 alter table public.zenze_cart_unlock_runs enable row level security;
 alter table public.zenze_cart_unlock_rewards enable row level security;
 
+drop policy if exists "cart_unlock_runs_owner_or_admin" on public.zenze_cart_unlock_runs;
 create policy "cart_unlock_runs_owner_or_admin" on public.zenze_cart_unlock_runs
   for select using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "cart_unlock_rewards_owner_or_admin" on public.zenze_cart_unlock_rewards;
 create policy "cart_unlock_rewards_owner_or_admin" on public.zenze_cart_unlock_rewards
   for select using (user_id = auth.uid() or public.is_admin());
 
@@ -778,3 +819,47 @@ CREATE POLICY ss_levels_admin_all ON public.survival_sprint_levels
 DROP POLICY IF EXISTS ss_attempts_owner_read ON public.survival_sprint_attempts;
 CREATE POLICY ss_attempts_owner_read ON public.survival_sprint_attempts
   FOR SELECT USING (auth.uid()::text = user_id::text OR (auth.jwt() ->> 'role') = 'admin');
+
+-- =========================================================================
+-- APP SETTINGS (Admin Configuration Mirror) & DINO RUNNER GAME CHANCES
+-- =========================================================================
+create table if not exists public.app_settings (
+  key text primary key,
+  value_json jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default timezone('utc', now()),
+  updated_by uuid references public.profiles(id) on delete set null
+);
+
+drop trigger if exists trg_app_settings_updated_at on public.app_settings;
+create trigger trg_app_settings_updated_at
+  before update on public.app_settings
+  for each row execute function public.handle_updated_at();
+
+alter table public.app_settings enable row level security;
+
+drop policy if exists app_settings_admin_all on public.app_settings;
+create policy app_settings_admin_all on public.app_settings
+  for all using (public.is_admin()) with check (public.is_admin());
+
+create table if not exists public.zenze_dino_game_chances (
+  id bigserial primary key,
+  user_id uuid references public.profiles(id) on delete set null,
+  session_key text not null,
+  product_id bigint,
+  source_action text not null,
+  action_key text not null unique,
+  status text not null default 'available' check (status in ('available', 'reserved', 'consumed')),
+  run_id bigint,
+  created_at timestamptz not null default timezone('utc', now()),
+  consumed_at timestamptz
+);
+
+create index if not exists idx_dino_game_chances_owner
+  on public.zenze_dino_game_chances(user_id, session_key, status);
+
+alter table public.zenze_dino_game_chances enable row level security;
+
+drop policy if exists dino_chances_owner_read on public.zenze_dino_game_chances;
+create policy dino_chances_owner_read on public.zenze_dino_game_chances
+  for select using (user_id = auth.uid() or public.is_admin());
+
