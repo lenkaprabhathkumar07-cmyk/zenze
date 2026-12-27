@@ -5,6 +5,7 @@ import {
   getProductCustomCharges,
 } from './pricing.ts';
 import { resolveDepartmentGender } from '../shared/gender.ts';
+import { sortInventoryBySize } from '../shared/types.ts';
 import type {
   Product,
   ProductType,
@@ -21,6 +22,24 @@ export function getProductSalesCountsMap(): Map<number, number> {
        WHERE oi.product_id IS NOT NULL
          AND o.order_status != 'Cancelled'
          AND o.payment_status != 'failed'
+       GROUP BY oi.product_id`
+    )
+    .all() as Array<{ product_id: number; qty: number }>;
+  const map = new Map<number, number>();
+  for (const r of rows) {
+    map.set(Number(r.product_id), Number(r.qty) || 0);
+  }
+  return map;
+}
+
+export function getProductCompletedSalesCountsMap(): Map<number, number> {
+  const rows = db
+    .prepare(
+      `SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0) AS qty
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE oi.product_id IS NOT NULL
+         AND LOWER(TRIM(o.order_status)) IN ('delivered', 'completed')
        GROUP BY oi.product_id`
     )
     .all() as Array<{ product_id: number; qty: number }>;
@@ -165,7 +184,8 @@ export function hydrateProduct(
   productRow: Record<string, unknown>,
   includeAdminData: boolean,
   salesCountsMap?: Map<number, number>,
-  unlockedProductIds?: Set<number>
+  unlockedProductIds?: Set<number>,
+  completedSalesCountsMap?: Map<number, number>
 ): Product {
   const id = Number(productRow.id);
   const categoryId = Number(productRow.category_id);
@@ -194,16 +214,24 @@ export function hydrateProduct(
       .prepare(`SELECT image_url FROM variant_images WHERE variant_id = ? ORDER BY is_primary DESC, sort_order ASC`)
       .all(vid) as Array<{ image_url: string }>;
     const invRows = db
-      .prepare(`SELECT size_code, stock_qty, sku FROM inventory WHERE variant_id = ? ORDER BY id ASC`)
-      .all(vid) as Array<{ size_code: string; stock_qty: number; sku: string }>;
-    const inventory: VariantInventory[] = invRows.map((inv) => ({
-      sizeCode: String(inv.size_code),
-      stockQty: Number(inv.stock_qty),
-      sku: String(inv.sku),
-    }));
+      .prepare(`SELECT size_code, stock_qty, sku, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? ORDER BY id ASC`)
+      .all(vid) as Array<{ size_code: string; stock_qty: number; sku: string; is_enabled: number }>;
+    const rawInventory: VariantInventory[] = sortInventoryBySize(
+      invRows.map((inv) => ({
+        sizeCode: String(inv.size_code),
+        stockQty: Math.max(0, Number(inv.stock_qty) || 0),
+        sku: String(inv.sku),
+        isEnabled: Number(inv.is_enabled) !== 0,
+      }))
+    );
+    const inventory: VariantInventory[] = includeAdminData
+      ? rawInventory
+      : rawInventory.filter((inv) => inv.isEnabled !== false);
     const isEnabled = Boolean(v.is_enabled);
     const isOutOfStock = Boolean(v.is_out_of_stock);
-    const totalColorStock = inventory.reduce((sum, inv) => sum + Math.max(0, Number(inv.stockQty) || 0), 0);
+    const totalColorStock = rawInventory
+      .filter((inv) => inv.isEnabled !== false)
+      .reduce((sum, inv) => sum + Math.max(0, Number(inv.stockQty) || 0), 0);
     const isAvailable = isEnabled && !isOutOfStock && (isCustomProduct || totalColorStock > 0);
     return {
       id: vid,
@@ -258,7 +286,11 @@ export function hydrateProduct(
   }
 
   const totalStockQty = variants.reduce(
-    (sum, v) => sum + v.inventory.reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0),
+    (sum, v) =>
+      sum +
+      v.inventory
+        .filter((inv) => inv.isEnabled !== false)
+        .reduce((s, inv) => s + Math.max(0, Number(inv.stockQty) || 0), 0),
     0
   );
 
@@ -349,6 +381,22 @@ export function hydrateProduct(
         )?.qty ?? 0
       );
 
+  const completedSalesCount = completedSalesCountsMap
+    ? (completedSalesCountsMap.get(id) ?? 0)
+    : Number(
+        (
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(oi.quantity), 0) AS qty
+               FROM order_items oi
+               JOIN orders o ON o.id = oi.order_id
+               WHERE oi.product_id = ?
+                 AND LOWER(TRIM(o.order_status)) IN ('delivered', 'completed')`
+            )
+            .get(id) as { qty: number } | undefined
+        )?.qty ?? 0
+      );
+
   const product: Product = {
     id,
     slug: String(productRow.slug),
@@ -360,6 +408,8 @@ export function hydrateProduct(
     parentSection,
     departmentGender: resolveDepartmentGender(parentSection),
     unitsSold,
+    completedSalesCount,
+    brand: String(productRow.brand || '').trim(),
     collectionName: String(productRow.collection_name),
     description: String(productRow.description),
     dressType: String(productRow.dress_type || ''),

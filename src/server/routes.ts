@@ -54,6 +54,7 @@ import {
   type NormalizedPhone,
 } from './smsOtp.ts';
 import {
+  getProductCompletedSalesCountsMap,
   getProductSalesCountsMap,
   getUnlockedProductIdsForCustomerOrSession,
   hydrateProduct,
@@ -269,6 +270,7 @@ import {
   logInventoryMovement,
   normalizeIdempotencyKey,
   reserveReadyStockLine,
+  setSizeInventory,
   syncVariantOutOfStockFlag,
 } from './inventoryService.ts';
 
@@ -310,7 +312,7 @@ function sanitizeVariantPayload(raw: Record<string, unknown>, isCreate: boolean)
   isOutOfStock?: number;
   sortOrder?: number;
   images?: string[];
-  inventory?: Array<{ sizeCode: string; stockQty: number; sku: string }>;
+  inventory?: Array<{ sizeCode: string; stockQty: number; sku: string; isEnabled: boolean }>;
 } {
   const colorName = raw.colorName !== undefined ? String(raw.colorName).trim() : isCreate ? '' : undefined;
 
@@ -338,7 +340,7 @@ function sanitizeVariantPayload(raw: Record<string, unknown>, isCreate: boolean)
     images = [];
   }
 
-  let inventory: Array<{ sizeCode: string; stockQty: number; sku: string }> | undefined;
+  let inventory: Array<{ sizeCode: string; stockQty: number; sku: string; isEnabled: boolean }> | undefined;
   if (Array.isArray(raw.inventory)) {
     inventory = [];
     const seen = new Set<string>();
@@ -349,10 +351,14 @@ function sanitizeVariantPayload(raw: Record<string, unknown>, isCreate: boolean)
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       const qtyNum = Number(entry.stockQty);
+      if (!Number.isFinite(qtyNum) || !Number.isInteger(qtyNum) || qtyNum < 0) {
+        return { error: `Stock quantity for size ${cleanSize} must be a whole number (0 or greater).` };
+      }
       inventory.push({
         sizeCode: cleanSize,
-        stockQty: Number.isFinite(qtyNum) ? Math.max(0, Math.floor(qtyNum)) : 0,
+        stockQty: qtyNum,
         sku: String(entry.sku || '').trim(),
+        isEnabled: entry.isEnabled === undefined ? true : Boolean(entry.isEnabled),
       });
     }
   } else if (isCreate) {
@@ -654,6 +660,7 @@ export function registerApiRoutes(app: Express): void {
       )
       .all();
     const salesMap = getProductSalesCountsMap();
+    const completedSalesMap = getProductCompletedSalesCountsMap();
     const taskSessionKey = getRequestTaskSessionKey(req);
     if (req.user?.id && taskSessionKey) {
       bindGuestMysterySessionToUser(taskSessionKey, req.user.id);
@@ -662,7 +669,7 @@ export function registerApiRoutes(app: Express): void {
       userId: req.user?.id ?? null,
       sessionKey: taskSessionKey,
     });
-    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap, unlockedProductIds));
+    const products = prodRows.map((r) => hydrateProduct(r, false, salesMap, unlockedProductIds, completedSalesMap));
     const paymentGateway = getCodPaymentConfig();
     const { sections: offerSections, activeOffers, promoBanners } = buildDynamicHomepageSections(products);
     const homepageBanners = getLiveBannersForStorefront();
@@ -817,9 +824,30 @@ export function registerApiRoutes(app: Express): void {
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const color = typeof req.query.color === 'string' ? req.query.color.trim().toLowerCase() : '';
     const tag = typeof req.query.tag === 'string' ? req.query.tag.trim().toLowerCase() : '';
-    const size = typeof req.query.size === 'string' ? req.query.size.trim().toUpperCase() : '';
-    const minPrice = req.query.minPrice ? Number(req.query.minPrice) : null;
-    const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : null;
+    const sizeParam =
+      typeof req.query.sizes === 'string' && req.query.sizes.trim()
+        ? req.query.sizes
+        : typeof req.query.size === 'string'
+          ? req.query.size
+          : '';
+    const requestedSizes = sizeParam
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    const brandParam =
+      typeof req.query.brands === 'string' && req.query.brands.trim()
+        ? req.query.brands
+        : typeof req.query.brand === 'string'
+          ? req.query.brand
+          : '';
+    const requestedBrands = brandParam
+      .split(',')
+      .map((b) => b.trim().toLowerCase())
+      .filter(Boolean);
+    const minPrice =
+      req.query.minPrice !== undefined && req.query.minPrice !== '' ? Number(req.query.minPrice) : null;
+    const maxPrice =
+      req.query.maxPrice !== undefined && req.query.maxPrice !== '' ? Number(req.query.maxPrice) : null;
     const sort = typeof req.query.sort === 'string' ? req.query.sort : 'featured';
 
     let rows = db
@@ -859,11 +887,12 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const salesMap = getProductSalesCountsMap();
+    const completedSalesMap = getProductCompletedSalesCountsMap();
     const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
       userId: req.user?.id ?? null,
       sessionKey: getRequestTaskSessionKey(req),
     });
-    let products = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds));
+    let products = rows.map((r) => hydrateProduct(r, false, salesMap, unlockedIds, completedSalesMap));
 
     if (search) {
       products = products.filter(
@@ -871,6 +900,7 @@ export function registerApiRoutes(app: Express): void {
           p.name.toLowerCase().includes(search) ||
           p.description.toLowerCase().includes(search) ||
           p.collectionName.toLowerCase().includes(search) ||
+          (p.brand || '').toLowerCase().includes(search) ||
           p.fabricName.toLowerCase().includes(search) ||
           p.categoryName.toLowerCase().includes(search) ||
           (p.styleTags || []).some((t) => t.toLowerCase().includes(search))
@@ -884,9 +914,27 @@ export function registerApiRoutes(app: Express): void {
     if (tag) {
       products = products.filter((p) => (p.styleTags || []).some((t) => t.toLowerCase() === tag));
     }
-    if (size) {
+    if (requestedBrands.length > 0) {
+      const brandSet = new Set(requestedBrands);
+      products = products.filter((p) => {
+        const cleanBrand = (p.brand || '').trim().toLowerCase();
+        return cleanBrand !== '' && brandSet.has(cleanBrand);
+      });
+    }
+    if (requestedSizes.length > 0) {
+      const sizeSet = new Set(requestedSizes);
       products = products.filter((p) =>
-        p.variants.some((v) => v.inventory.some((inv) => inv.sizeCode.toUpperCase() === size && inv.stockQty > 0))
+        p.variants.some(
+          (v) =>
+            v.isEnabled &&
+            !v.isOutOfStock &&
+            v.inventory.some(
+              (inv) =>
+                inv.isEnabled !== false &&
+                sizeSet.has(inv.sizeCode.trim().toUpperCase()) &&
+                inv.stockQty > 0
+            )
+        )
       );
     }
     if (minPrice !== null && Number.isFinite(minPrice)) {
@@ -896,18 +944,25 @@ export function registerApiRoutes(app: Express): void {
       products = products.filter((p) => p.priceBreakdown.unitTotal <= maxPrice);
     }
 
+    const hasVerifiedBestSellers = products.some((p) => (p.completedSalesCount ?? 0) > 0);
+
     if (sort === 'price_asc') {
       products.sort((a, b) => a.priceBreakdown.unitTotal - b.priceBreakdown.unitTotal);
     } else if (sort === 'price_desc') {
       products.sort((a, b) => b.priceBreakdown.unitTotal - a.priceBreakdown.unitTotal);
-    } else if (sort === 'best_selling') {
-      products.sort((a, b) => {
-        const sa = a.unitsSold ?? 0;
-        const sb = b.unitsSold ?? 0;
-        if (sb !== sa) return sb - sa;
-        if (Boolean(b.isBestSeller) !== Boolean(a.isBestSeller)) return b.isBestSeller ? 1 : -1;
-        return b.id - a.id;
-      });
+    } else if (sort === 'best_sellers' || sort === 'best_selling') {
+      if (hasVerifiedBestSellers) {
+        products = products
+          .filter((p) => (p.completedSalesCount ?? 0) > 0)
+          .sort((a, b) => {
+            const sa = a.completedSalesCount ?? 0;
+            const sb = b.completedSalesCount ?? 0;
+            if (sb !== sa) return sb - sa;
+            return a.id - b.id;
+          });
+      } else if (sort === 'best_sellers') {
+        products = [];
+      }
     } else if (sort === 'low_selling') {
       products.sort((a, b) => {
         const sa = a.unitsSold ?? 0;
@@ -927,7 +982,7 @@ export function registerApiRoutes(app: Express): void {
       });
     }
 
-    res.json({ products });
+    res.json({ products, hasVerifiedBestSellers });
   });
 
   app.get('/api/recommendations', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1113,11 +1168,12 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
     const salesMap = getProductSalesCountsMap();
+    const completedSalesMap = getProductCompletedSalesCountsMap();
     const unlockedIds = getUnlockedProductIdsForCustomerOrSession({
       userId: req.user?.id ?? null,
       sessionKey: getRequestTaskSessionKey(req),
     });
-    res.json({ product: hydrateProduct(row, false, salesMap, unlockedIds) });
+    res.json({ product: hydrateProduct(row, false, salesMap, unlockedIds, completedSalesMap) });
   });
 
   app.get('/api/products/:slug/stock', (_req: AuthenticatedRequest, res: Response) => {
@@ -3061,9 +3117,10 @@ export function registerApiRoutes(app: Express): void {
     const desired = Math.max(1, Math.min(99, Math.floor(qty)));
     if (prod.product_type === 'ready_to_ship') {
       const inv = db
-        .prepare(`SELECT stock_qty FROM inventory WHERE product_id = ? AND variant_id = ? AND size_code = ?`)
-        .get(productId, variantId, sizeCode) as { stock_qty?: number } | undefined;
-      const maxStock = Math.max(0, Number(inv?.stock_qty ?? 0));
+        .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE product_id = ? AND variant_id = ? AND size_code = ?`)
+        .get(productId, variantId, sizeCode) as { stock_qty?: number; is_enabled?: number } | undefined;
+      if (!inv || Number(inv.is_enabled) === 0) return 0;
+      const maxStock = Math.max(0, Number(inv.stock_qty ?? 0));
       if (maxStock <= 0) return 0;
       return Math.min(desired, maxStock);
     }
@@ -3630,9 +3687,15 @@ export function registerApiRoutes(app: Express): void {
         if (prod.product_type === 'ready_to_ship') {
           hasReady = true;
           const inv = db
-            .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-            .get(variant.id, selectedSizeCode) as { stock_qty: number } | undefined;
-          if (!inv || inv.stock_qty <= 0) {
+            .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? AND size_code = ?`)
+            .get(variant.id, selectedSizeCode) as { stock_qty: number; is_enabled: number } | undefined;
+          if (!inv || Number(inv.is_enabled) === 0) {
+            res.status(400).json({
+              error: `Size ${selectedSizeCode} (${variantLabel}) is not available for ${String(prod.name)}.`,
+            });
+            return;
+          }
+          if (inv.stock_qty <= 0) {
             res.status(400).json({
               error: `Size ${selectedSizeCode} (${variantLabel}) is currently out of stock for ${String(prod.name)}.`,
             });
@@ -4286,11 +4349,17 @@ export function registerApiRoutes(app: Express): void {
       }
 
       const invRow = db
-        .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-        .get(Number(variant.id), sizeCode) as { stock_qty: number } | undefined;
-      if (!invRow || Number(invRow.stock_qty) < qty) {
+        .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? AND size_code = ?`)
+        .get(Number(variant.id), sizeCode) as { stock_qty: number; is_enabled: number } | undefined;
+      if (!invRow || Number(invRow.is_enabled) === 0) {
         res.status(409).json({
-          error: `Only ${invRow ? Number(invRow.stock_qty) : 0} left in size ${sizeCode} for ${String(prod.name)}.`,
+          error: `Size ${sizeCode} is not available for ${String(prod.name)}.`,
+        });
+        return;
+      }
+      if (Number(invRow.stock_qty) < qty) {
+        res.status(409).json({
+          error: `Only ${Number(invRow.stock_qty)} left in size ${sizeCode} for ${String(prod.name)}.`,
         });
         return;
       }
@@ -5866,12 +5935,12 @@ export function registerApiRoutes(app: Express): void {
             tasks_enabled, task_completion_price,
             is_published, is_trending, is_new_arrival, is_best_seller, four_day_guarantee_enabled, style_tags_json, estimated_stitching_days,
             approval_status, submitted_by_staff_id, submitted_at, approved_by, approved_at,
-            fabric_name, dress_model, price_display_mode, fabric_composition, fabric_quality, dress_material,
+            fabric_name, brand, dress_model, price_display_mode, fabric_composition, fabric_quality, dress_material,
             dress_length, neck_design, sleeve_type, sleeve_length, fit_type, pattern,
             shoulder_details, waist_details, lining_details, embroidery_details,
             customization_options_json, washing_instructions, country_of_origin,
             preparation_or_stitching_time, return_policy, advance_percentage
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           slug,
@@ -5899,6 +5968,7 @@ export function registerApiRoutes(app: Express): void {
           approvedBy,
           approvedAt,
           String(b.fabricName || '').trim().slice(0, 160),
+          String(b.brand || '').trim().slice(0, 80),
           dressModel,
           priceDisplayMode,
           String(b.fabricComposition || ''),
@@ -6112,13 +6182,15 @@ export function registerApiRoutes(app: Express): void {
         });
         for (const inv of v.inventory || []) {
           const initialQty = Math.max(0, Math.floor(Number(inv.stockQty) || 0));
+          const isSizeEnabled = inv.isEnabled === false ? 0 : 1;
           db.prepare(
-            `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+            `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, is_enabled, sku) VALUES (?, ?, ?, ?, ?, ?)`
           ).run(
             productId,
             variantId,
             inv.sizeCode,
             initialQty,
+            isSizeEnabled,
             inv.sku || `ZK-${productId}-${variantId}-${inv.sizeCode}`
           );
           logInventoryMovement({
@@ -6129,7 +6201,7 @@ export function registerApiRoutes(app: Express): void {
             deltaQty: initialQty,
             previousQty: 0,
             newQty: initialQty,
-            note: `Initial stock entered when uploading ${name} (Size ${inv.sizeCode})`,
+            note: `Initial stock entered when uploading ${name} (Size ${inv.sizeCode}${isSizeEnabled ? '' : ', Disabled'})`,
             actorEmail: req.user!.email,
           });
         }
@@ -6383,7 +6455,7 @@ export function registerApiRoutes(app: Express): void {
         approval_status = ?,
         submitted_by_staff_id = COALESCE(submitted_by_staff_id, ?),
         submitted_at = CASE WHEN ? = 'pending_approval' THEN COALESCE(submitted_at, datetime('now')) ELSE submitted_at END,
-        fabric_name = ?, dress_model = ?, price_display_mode = ?, fabric_composition = ?, fabric_quality = ?, dress_material = ?,
+        fabric_name = ?, brand = ?, dress_model = ?, price_display_mode = ?, fabric_composition = ?, fabric_quality = ?, dress_material = ?,
         dress_length = ?, neck_design = ?, sleeve_type = ?, sleeve_length = ?, fit_type = ?, pattern = ?,
         shoulder_details = ?, waist_details = ?, lining_details = ?, embroidery_details = ?,
         customization_options_json = ?, washing_instructions = ?, country_of_origin = ?,
@@ -6412,6 +6484,7 @@ export function registerApiRoutes(app: Express): void {
       req.user!.staffId ?? null,
       nextApprovalStatus,
       b.fabricName !== undefined ? String(b.fabricName).trim().slice(0, 160) : String(existing.fabric_name),
+      b.brand !== undefined ? String(b.brand || '').trim().slice(0, 80) : String(existing.brand || ''),
       nextDressModel,
       nextPriceDisplayMode,
       String(b.fabricComposition ?? existing.fabric_composition),
@@ -7062,13 +7135,15 @@ export function registerApiRoutes(app: Express): void {
     });
     for (const item of parsed.inventory || []) {
       const initialQty = Math.max(0, Math.floor(Number(item.stockQty) || 0));
+      const isSizeEnabled = item.isEnabled === false ? 0 : 1;
       db.prepare(
-        `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, sku) VALUES (?, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO inventory (product_id, variant_id, size_code, stock_qty, is_enabled, sku) VALUES (?, ?, ?, ?, ?, ?)`
       ).run(
         productId,
         variantId,
         item.sizeCode,
         initialQty,
+        isSizeEnabled,
         item.sku || `ZK-${productId}-${variantId}-${item.sizeCode}`
       );
       logInventoryMovement({
@@ -7079,7 +7154,7 @@ export function registerApiRoutes(app: Express): void {
         deltaQty: initialQty,
         previousQty: 0,
         newQty: initialQty,
-        note: `Initial stock entered for new variant (Size ${item.sizeCode})`,
+        note: `Initial stock entered for new variant (Size ${item.sizeCode}${isSizeEnabled ? '' : ', Disabled'})`,
         actorEmail: req.user!.email,
       });
     }
@@ -7127,21 +7202,24 @@ export function registerApiRoutes(app: Express): void {
       db.exec('BEGIN IMMEDIATE;');
       try {
         const existingInvRows = db
-          .prepare(`SELECT size_code, stock_qty FROM inventory WHERE variant_id = ?`)
-          .all(variantId) as Array<{ size_code: string; stock_qty: number }>;
-        const prevMap = new Map(existingInvRows.map((r) => [r.size_code, Number(r.stock_qty)]));
+          .prepare(`SELECT size_code, stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ?`)
+          .all(variantId) as Array<{ size_code: string; stock_qty: number; is_enabled: number }>;
+        const prevMap = new Map(
+          existingInvRows.map((r) => [r.size_code, { qty: Number(r.stock_qty), isEnabled: Number(r.is_enabled) !== 0 }])
+        );
         const keptSizes = new Set<string>();
 
         for (const item of parsed.inventory) {
           keptSizes.add(item.sizeCode);
           const nextQty = Math.max(0, Math.floor(Number(item.stockQty) || 0));
-          const prevQty = prevMap.get(item.sizeCode);
+          const nextEnabled = item.isEnabled === false ? 0 : 1;
+          const prev = prevMap.get(item.sizeCode);
           const resolvedSku = item.sku || `ZK-${existing.product_id}-${variantId}-${item.sizeCode}`;
 
-          if (prevQty === undefined) {
+          if (prev === undefined) {
             db.prepare(
-              `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, sku, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))`
-            ).run(Number(existing.product_id), variantId, item.sizeCode, nextQty, resolvedSku);
+              `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, is_enabled, sku, updated_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+            ).run(Number(existing.product_id), variantId, item.sizeCode, nextQty, nextEnabled, resolvedSku);
             logInventoryMovement({
               productId: Number(existing.product_id),
               variantId,
@@ -7150,32 +7228,39 @@ export function registerApiRoutes(app: Express): void {
               deltaQty: nextQty,
               previousQty: 0,
               newQty: nextQty,
-              note: `Added size ${item.sizeCode} with initial stock ${nextQty}`,
+              note: `Added size ${item.sizeCode} with initial stock ${nextQty}${nextEnabled ? '' : ' (Disabled)'}`,
               actorEmail: req.user!.email,
             });
           } else {
             db.prepare(
-              `UPDATE inventory SET stock_qty = ?, sku = ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
-            ).run(nextQty, resolvedSku, variantId, item.sizeCode);
-            if (nextQty !== prevQty) {
+              `UPDATE inventory SET stock_qty = ?, is_enabled = ?, sku = ?, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`
+            ).run(nextQty, nextEnabled, resolvedSku, variantId, item.sizeCode);
+            if (nextQty !== prev.qty || Boolean(nextEnabled) !== prev.isEnabled) {
+              const notes: string[] = [];
+              if (nextQty !== prev.qty) notes.push(`Stock ${prev.qty} → ${nextQty}`);
+              if (Boolean(nextEnabled) !== prev.isEnabled) notes.push(nextEnabled ? 'Enabled' : 'Disabled');
               logInventoryMovement({
                 productId: Number(existing.product_id),
                 variantId,
                 sizeCode: item.sizeCode,
                 eventType: 'admin_set',
-                deltaQty: nextQty - prevQty,
-                previousQty: prevQty,
+                deltaQty: nextQty - prev.qty,
+                previousQty: prev.qty,
                 newQty: nextQty,
-                note: `Stock updated in product editor (${prevQty} → ${nextQty})`,
+                note: `Updated in product editor (${notes.join(', ')})`,
                 actorEmail: req.user!.email,
               });
             }
           }
         }
 
+        // Preserve historical rows that weren't submitted by marking them disabled instead of deleting
         for (const old of existingInvRows) {
-          if (!keptSizes.has(old.size_code)) {
-            db.prepare(`DELETE FROM inventory WHERE variant_id = ? AND size_code = ?`).run(variantId, old.size_code);
+          if (!keptSizes.has(old.size_code) && Number(old.is_enabled) !== 0) {
+            db.prepare(`UPDATE inventory SET is_enabled = 0, updated_at = datetime('now') WHERE variant_id = ? AND size_code = ?`).run(
+              variantId,
+              old.size_code
+            );
           }
         }
 
@@ -7234,6 +7319,45 @@ export function registerApiRoutes(app: Express): void {
           return;
         }
         res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to add new stock.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/inventory/size',
+    requirePermission(['products.create', 'products.edit']),
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          variantId?: number;
+          sizeCode?: string;
+          stockQty?: number;
+          isEnabled?: boolean;
+          note?: string;
+        };
+        const result = setSizeInventory({
+          variantId: Number(body.variantId),
+          sizeCode: String(body.sizeCode || ''),
+          stockQty: body.stockQty !== undefined ? Number(body.stockQty) : undefined,
+          isEnabled: body.isEnabled !== undefined ? Boolean(body.isEnabled) : undefined,
+          actorEmail: req.user!.email,
+          note: body.note ? String(body.note) : undefined,
+        });
+        logBusinessAudit({
+          entityType: 'inventory',
+          entityId: `${result.productId}:${result.variantId}:${result.sizeCode}`,
+          action: 'admin_set_size_inventory',
+          summary: `Updated ${result.productName} (${result.colorName}, Size ${result.sizeCode}): stock ${result.previousQty} → ${result.newQty}, enabled=${result.isEnabled}`,
+          after: result,
+          actorEmail: req.user!.email,
+        });
+        res.status(200).json({ updated: true, result });
+      } catch (err) {
+        if (err instanceof InsufficientStockError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to update size stock.' });
       }
     }
   );
@@ -9055,9 +9179,9 @@ export function registerApiRoutes(app: Express): void {
         .get(returnId) as { quantity: number } | undefined;
       if (ex && item) {
         const inv = db
-          .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-          .get(Number(ex.replacement_variant_id), String(ex.replacement_size_code)) as { stock_qty: number } | undefined;
-        const available = inv ? Number(inv.stock_qty) : 0;
+          .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? AND size_code = ?`)
+          .get(Number(ex.replacement_variant_id), String(ex.replacement_size_code)) as { stock_qty: number; is_enabled: number } | undefined;
+        const available = inv && Number(inv.is_enabled) !== 0 ? Number(inv.stock_qty) : 0;
         if (available < Number(item.quantity)) {
           res.status(400).json({
             error: `Replacement stock unavailable (${String(ex.replacement_color_name)} Size ${String(ex.replacement_size_code)}: ${available} in stock, need ${Number(item.quantity)}). Reject or select an in-stock size.`,
@@ -10575,16 +10699,16 @@ export function registerApiRoutes(app: Express): void {
 
         const alreadyReserved = ['approved', 'processing', 'shipped', 'delivered'].includes(String(ex.status));
         const inv = db
-          .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-          .get(targetVariantId, targetSizeCode) as { stock_qty: number } | undefined;
-        const available = inv ? Number(inv.stock_qty) : 0;
+          .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? AND size_code = ?`)
+          .get(targetVariantId, targetSizeCode) as { stock_qty: number; is_enabled: number } | undefined;
+        const available = inv && Number(inv.is_enabled) !== 0 ? Number(inv.stock_qty) : 0;
 
         if (!alreadyReserved) {
           const deduct = db
             .prepare(
               `UPDATE inventory
                SET stock_qty = stock_qty - ?, updated_at = datetime('now')
-               WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+               WHERE variant_id = ? AND size_code = ? AND COALESCE(is_enabled, 1) = 1 AND stock_qty >= ?`
             )
             .run(qty, targetVariantId, targetSizeCode, qty);
           if (deduct.changes !== 1) {

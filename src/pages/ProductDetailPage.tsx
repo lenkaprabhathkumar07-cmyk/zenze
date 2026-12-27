@@ -240,7 +240,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             variantId: number;
             isEnabled: boolean;
             isOutOfStock: boolean;
-            inventory: Array<{ sizeCode: string; stockQty: number; sku: string }>;
+            inventory: Array<{ sizeCode: string; stockQty: number; sku: string; isEnabled?: boolean }>;
           }>;
         };
         if (!active || !Array.isArray(live.variants)) return;
@@ -252,8 +252,12 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           const nextVariants = prev.variants.map((v) => {
             const match = byId.get(v.id);
             if (!match) return v;
-            const prevInvStr = v.inventory.map((i) => `${i.sizeCode}:${i.stockQty}`).join('|');
-            const nextInvStr = match.inventory.map((i) => `${i.sizeCode}:${i.stockQty}`).join('|');
+            const prevInvStr = v.inventory
+              .map((i) => `${i.sizeCode}:${i.stockQty}:${i.isEnabled !== false ? 1 : 0}`)
+              .join('|');
+            const nextInvStr = match.inventory
+              .map((i) => `${i.sizeCode}:${i.stockQty}:${i.isEnabled !== false ? 1 : 0}`)
+              .join('|');
             if (
               prevInvStr !== nextInvStr ||
               v.isOutOfStock !== match.isOutOfStock ||
@@ -275,11 +279,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         const currentVar = product.variants[selectedVariantIdx] || product.variants[0];
         const liveVar = currentVar ? byId.get(currentVar.id) : undefined;
         if (liveVar && selectedSize) {
-          const liveInv = liveVar.inventory.find((i) => i.sizeCode === selectedSize);
+          const liveInv = liveVar.inventory.find(
+            (i) => i.sizeCode === selectedSize && i.isEnabled !== false
+          );
           const available = liveInv ? liveInv.stockQty : 0;
-          if (available <= 0) {
+          if (!liveInv || available <= 0) {
             setSelectedSize('');
-            setSizeError(`Size ${selectedSize} just sold out. Please choose another size.`);
+            setSizeError(`Size ${selectedSize} is no longer available. Please choose another size.`);
           } else if (quantity > available) {
             setQuantity(available);
           }
@@ -376,7 +382,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       if (!v || !product) return false;
       if (!v.isEnabled || v.isOutOfStock) return false;
       if (product.productType === 'custom_stitching') return true;
-      return v.inventory.some((inv) => inv.stockQty > 0);
+      return v.inventory.some((inv) => inv.isEnabled !== false && inv.stockQty > 0);
     },
     [product]
   );
@@ -390,7 +396,10 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setSizeError(null);
     if (selectedSize) {
       const stillValid = v.inventory.find(
-        (i) => i.sizeCode === selectedSize && (product?.productType === 'custom_stitching' || i.stockQty > 0)
+        (i) =>
+          i.sizeCode === selectedSize &&
+          i.isEnabled !== false &&
+          (product?.productType === 'custom_stitching' || i.stockQty > 0)
       );
       if (!stillValid) {
         setSelectedSize('');
@@ -481,13 +490,17 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const breakdown = liveBreakdown || product.priceBreakdown;
   const isCustom = product.productType === 'custom_stitching';
   const activeColorAvailable = isColorVariantAvailable(activeVariant);
-  const variantInventory = activeVariant?.inventory || [];
+  const rawVariantInventory = activeVariant?.inventory || [];
+  const variantInventory = isCustom
+    ? rawVariantInventory
+    : rawVariantInventory.filter((i) => i.isEnabled !== false);
   const availableVariantSizes = activeColorAvailable
     ? variantInventory.filter((i) => isCustom || i.stockQty > 0)
     : [];
   const selectedInv = selectedSize ? variantInventory.find((i) => i.sizeCode === selectedSize) : undefined;
   const stockCount = selectedInv?.stockQty ?? 0;
-  const isAllOutOfStock = !activeColorAvailable || (!isCustom && availableVariantSizes.length === 0);
+  const isAllOutOfStock =
+    !activeColorAvailable || (!isCustom && (variantInventory.length === 0 || availableVariantSizes.length === 0));
   const hasValidSizeSelected = Boolean(
     activeColorAvailable && selectedSize && selectedInv && (isCustom || selectedInv.stockQty > 0)
   );
@@ -1004,65 +1017,85 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </button>
             </div>
 
-            {variantInventory.length > 0 && activeColorAvailable ? (
-              <div className="grid grid-cols-2 min-[400px]:flex min-[400px]:flex-wrap gap-2">
-                {variantInventory.map((inv) => {
-                  const isSizeOut = !isCustom && inv.stockQty <= 0;
-                  const active = selectedSize === inv.sizeCode && !isSizeOut;
-                  const isLow = !isCustom && inv.stockQty > 0 && inv.stockQty <= 3;
-                  return (
-                    <button
-                      key={inv.sizeCode}
-                      type="button"
-                      disabled={isSizeOut}
-                      aria-disabled={isSizeOut}
-                      aria-pressed={active}
-                      title={
-                        isCustom
-                          ? `Select ${inv.sizeCode}`
-                          : isSizeOut
-                            ? `Size ${inv.sizeCode} — Out of Stock`
-                            : `Select size ${inv.sizeCode} (${inv.stockQty} in stock)`
-                      }
-                      onClick={() => {
-                        if (isSizeOut) return;
-                        setSelectedSize(inv.sizeCode);
-                        setSizeError(null);
-                        if (!isCustom && inv.stockQty > 0 && quantity > inv.stockQty) {
-                          setQuantity(inv.stockQty);
+            {variantInventory.length > 0 && (isCustom || activeVariant?.isEnabled !== false) ? (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 min-[400px]:flex min-[400px]:flex-wrap gap-2">
+                  {variantInventory.map((inv) => {
+                    const isSizeOut = !isCustom && inv.stockQty <= 0;
+                    const active = selectedSize === inv.sizeCode && !isSizeOut;
+                    const isLow = !isCustom && inv.stockQty > 0 && inv.stockQty <= 3;
+                    return (
+                      <button
+                        key={inv.sizeCode}
+                        type="button"
+                        disabled={isSizeOut}
+                        aria-disabled={isSizeOut}
+                        aria-pressed={active}
+                        data-testid={`size-option-${inv.sizeCode}`}
+                        title={
+                          isCustom
+                            ? `Select ${inv.sizeCode}`
+                            : isSizeOut
+                              ? `${inv.sizeCode} – Not Available`
+                              : `Select size ${inv.sizeCode} (${inv.stockQty} in stock)`
                         }
-                      }}
-                      className={`min-w-[56px] min-h-[44px] px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-lg border transition-all relative inline-flex items-center justify-center gap-1.5 ${
-                        isSizeOut
-                          ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#F3F1EC] dark:bg-[#17171B] text-[#9E9990] dark:text-[#66635E] line-through opacity-75 cursor-not-allowed'
-                          : active
-                            ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413] ring-2 ring-[#8C1D2F] dark:ring-[#E06D7E] ring-offset-1 cursor-pointer'
-                            : 'border-[#D9D4CA] dark:border-[#32323A] bg-[#FAF9F7] dark:bg-[#121216] text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F] cursor-pointer'
-                      }`}
-                    >
-                      <span>{inv.sizeCode === 'Custom' ? 'Custom Measurements' : inv.sizeCode}</span>
-                      {!isCustom && (
-                        <span
-                          className={`text-[10px] font-mono-tabular no-underline ${
-                            isSizeOut
-                              ? 'text-[#991B1B] dark:text-[#FCA5A5]'
-                              : active
+                        onClick={() => {
+                          if (isSizeOut) return;
+                          setSelectedSize(inv.sizeCode);
+                          setSizeError(null);
+                          if (!isCustom && inv.stockQty > 0 && quantity > inv.stockQty) {
+                            setQuantity(inv.stockQty);
+                          }
+                        }}
+                        className={`min-w-[56px] min-h-[44px] px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-lg border transition-all relative inline-flex items-center justify-center gap-1.5 ${
+                          isSizeOut
+                            ? 'border-dashed border-[#D6CFC5] dark:border-[#343038] bg-[#F3F1EC] dark:bg-[#17171B] text-[#8E8980] dark:text-[#78746D] opacity-75 cursor-not-allowed'
+                            : active
+                              ? 'border-[#141413] bg-[#141413] text-white dark:border-[#F5F3EE] dark:bg-[#F5F3EE] dark:text-[#141413] ring-2 ring-[#8C1D2F] dark:ring-[#E06D7E] ring-offset-1 cursor-pointer'
+                              : 'border-[#D9D4CA] dark:border-[#32323A] bg-[#FAF9F7] dark:bg-[#121216] text-[#141413] dark:text-[#F5F3EE] hover:border-[#8C1D2F] cursor-pointer'
+                        }`}
+                      >
+                        <span className={isSizeOut ? 'line-through' : ''}>
+                          {inv.sizeCode === 'Custom'
+                            ? 'Custom Measurements'
+                            : isSizeOut
+                              ? `${inv.sizeCode} – Not Available`
+                              : inv.sizeCode}
+                        </span>
+                        {!isCustom && !isSizeOut && (
+                          <span
+                            className={`text-[10px] font-mono-tabular no-underline ${
+                              active
                                 ? 'opacity-80'
                                 : isLow
                                   ? 'text-[#B45309] dark:text-[#FCD34D] font-semibold'
                                   : 'text-[#6B6862] dark:text-[#A39F97]'
-                          }`}
-                        >
-                          {isSizeOut ? 'Out' : `(${inv.stockQty})`}
-                        </span>
-                      )}
-                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    </button>
-                  );
-                })}
+                            }`}
+                          >
+                            ({inv.stockQty})
+                          </span>
+                        )}
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                {isAllOutOfStock && (
+                  <div
+                    role="status"
+                    data-testid="all-sizes-out-of-stock"
+                    className="p-2.5 rounded-lg bg-[#FEE2E2]/70 dark:bg-[#451A1A]/50 border border-[#DC2626]/30 text-xs font-semibold text-[#991B1B] dark:text-[#FCA5A5]"
+                  >
+                    Out of Stock — All sizes are currently unavailable{activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''}.
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="p-3 rounded-lg bg-[#FEE2E2]/70 dark:bg-[#451A1A]/50 text-xs font-medium text-[#991B1B] dark:text-[#FCA5A5]">
+              <div
+                role="status"
+                data-testid="all-sizes-out-of-stock"
+                className="p-3 rounded-lg bg-[#FEE2E2]/70 dark:bg-[#451A1A]/50 text-xs font-medium text-[#991B1B] dark:text-[#FCA5A5]"
+              >
                 Out of Stock — No available sizes{activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''}.
               </div>
             )}

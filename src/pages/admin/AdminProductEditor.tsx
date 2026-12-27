@@ -12,9 +12,17 @@ import {
   DEFAULT_UNLOCK_DISCOUNT_5_TO_7M,
   DEFAULT_UNLOCK_DISCOUNT_UNDER_2M,
 } from '../../shared/cartUnlock';
+import { READY_MADE_SIZES, sortInventoryBySize } from '../../shared/types';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
+
+interface SizeStockRow {
+  sizeCode: string;
+  isEnabled: boolean;
+  stockQty: string;
+  sku: string;
+}
 
 interface ExtraColorItem {
   key: string;
@@ -27,16 +35,67 @@ interface ExtraColorItem {
   existingIsEnabled?: boolean;
   existingIsOutOfStock?: boolean;
   existingInventory?: VariantInventory[];
+  sizeRows: SizeStockRow[];
 }
 
-const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+function buildSizeStockRows(existing?: VariantInventory[], isNewProduct = false): SizeStockRow[] {
+  const byCode = new Map<string, VariantInventory>();
+  for (const inv of existing || []) {
+    byCode.set(inv.sizeCode.trim().toUpperCase(), inv);
+  }
+  const rows: SizeStockRow[] = READY_MADE_SIZES.map((sizeCode) => {
+    const match = byCode.get(sizeCode);
+    if (match) {
+      return {
+        sizeCode: match.sizeCode,
+        isEnabled: match.isEnabled !== false,
+        stockQty: String(Math.max(0, Math.floor(Number(match.stockQty) || 0))),
+        sku: match.sku || '',
+      };
+    }
+    return {
+      sizeCode,
+      isEnabled: isNewProduct,
+      stockQty: isNewProduct ? '5' : '0',
+      sku: '',
+    };
+  });
+  // Preserve any custom/numeric sizes from legacy products
+  for (const inv of existing || []) {
+    const upper = inv.sizeCode.trim().toUpperCase();
+    if (!(READY_MADE_SIZES as readonly string[]).includes(upper)) {
+      rows.push({
+        sizeCode: inv.sizeCode,
+        isEnabled: inv.isEnabled !== false,
+        stockQty: String(Math.max(0, Math.floor(Number(inv.stockQty) || 0))),
+        sku: inv.sku || '',
+      });
+    }
+  }
+  return rows;
+}
 
-function buildDefaultInventory(): VariantInventory[] {
-  return DEFAULT_SIZES.map((sizeCode) => ({
-    sizeCode,
-    stockQty: 5,
-    sku: '',
-  }));
+function validateAndSerializeSizeRows(
+  rows: SizeStockRow[],
+  label: string
+): { error?: string; inventory?: VariantInventory[] } {
+  const inventory: VariantInventory[] = [];
+  for (const row of rows) {
+    const raw = row.stockQty.trim();
+    const num = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+      return {
+        error: `${label} — Size ${row.sizeCode}: stock quantity must be a whole number (0 or greater).`,
+      };
+    }
+    inventory.push({
+      sizeCode: row.sizeCode,
+      stockQty: num,
+      sku: row.sku || '',
+      isEnabled: row.isEnabled,
+    });
+  }
+  return { inventory: sortInventoryBySize(inventory) };
 }
 
 export function AdminProductEditor({
@@ -182,12 +241,19 @@ export function AdminProductEditor({
       : String(DEFAULT_UNLOCK_DISCOUNT_5_TO_7M)
   );
 
-  // 4. Details (Optional): Colour, Cloth / Fabric, Model (Optional)
+  // 4. Size & Stock Management (XS, S, M, L, XL, XXL)
+  const [mainSizeRows, setMainSizeRows] = useState<SizeStockRow[]>(() =>
+    buildSizeStockRows(primaryVariant?.inventory, !isEditing)
+  );
+  const [editingExtraKey, setEditingExtraKey] = useState<string | null>(null);
+
+  // 5. Details (Optional): Brand Name, Colour, Cloth / Fabric, Model (Optional)
+  const [brand, setBrand] = useState(initialProduct?.brand || '');
   const [color, setColor] = useState(primaryVariant?.colorName || '');
   const [fabricName, setFabricName] = useState(initialProduct?.fabricName || '');
   const [dressModel, setDressModel] = useState(initialProduct?.dressModel || '');
 
-  // 5. Extra Colours (Optional): Upload Pictures
+  // 6. Extra Colours (Optional): Upload Pictures
   const [extraColors, setExtraColors] = useState<ExtraColorItem[]>(() => {
     if (!initialProduct?.variants || initialProduct.variants.length <= 1) return [];
     return initialProduct.variants
@@ -204,6 +270,7 @@ export function AdminProductEditor({
         existingIsEnabled: v.isEnabled,
         existingIsOutOfStock: v.isOutOfStock,
         existingInventory: v.inventory,
+        sizeRows: buildSizeStockRows(v.inventory, false),
       }));
   });
 
@@ -311,6 +378,16 @@ export function AdminProductEditor({
         between6And7m: d5To7m,
       };
 
+      const mainInvResult = validateAndSerializeSizeRows(
+        mainSizeRows,
+        color.trim() || 'Primary colour'
+      );
+      if (mainInvResult.error || !mainInvResult.inventory) {
+        setError(mainInvResult.error || 'Invalid size stock values.');
+        setSaving(false);
+        return;
+      }
+
       const mainVariantPayload = {
         id: primaryVariant?.id,
         colorName: color.trim(),
@@ -322,31 +399,38 @@ export function AdminProductEditor({
         isEnabled: primaryVariant?.isEnabled ?? true,
         isOutOfStock: primaryVariant?.isOutOfStock ?? false,
         images: mainImages,
-        inventory:
-          primaryVariant?.inventory && primaryVariant.inventory.length > 0
-            ? primaryVariant.inventory
-            : buildDefaultInventory(),
+        inventory: mainInvResult.inventory,
       };
 
-      const extraVariantPayloads = extraColors.map((item) => ({
-        id: item.variantId,
-        colorName: item.existingColorName?.trim() || '',
-        colorHex:
-          item.existingColorHex && /^#[0-9A-Fa-f]{6}$/.test(item.existingColorHex)
-            ? item.existingColorHex.toUpperCase()
-            : '#141413',
-        priceAdjustment: item.existingPriceAdjustment ?? 0,
-        isEnabled: item.existingIsEnabled ?? true,
-        isOutOfStock: item.existingIsOutOfStock ?? false,
-        images:
-          item.existingImages && item.existingImages.length > 0
-            ? [item.imageUrl, ...item.existingImages.filter((u) => u && u !== item.imageUrl)]
-            : [item.imageUrl],
-        inventory:
-          item.existingInventory && item.existingInventory.length > 0
-            ? item.existingInventory
-            : buildDefaultInventory(),
-      }));
+      const extraVariantPayloads = [];
+      for (let i = 0; i < extraColors.length; i++) {
+        const item = extraColors[i];
+        const extraInvResult = validateAndSerializeSizeRows(
+          item.sizeRows,
+          item.existingColorName?.trim() || `Extra colour #${i + 1}`
+        );
+        if (extraInvResult.error || !extraInvResult.inventory) {
+          setError(extraInvResult.error || 'Invalid extra colour stock values.');
+          setSaving(false);
+          return;
+        }
+        extraVariantPayloads.push({
+          id: item.variantId,
+          colorName: item.existingColorName?.trim() || '',
+          colorHex:
+            item.existingColorHex && /^#[0-9A-Fa-f]{6}$/.test(item.existingColorHex)
+              ? item.existingColorHex.toUpperCase()
+              : '#141413',
+          priceAdjustment: item.existingPriceAdjustment ?? 0,
+          isEnabled: item.existingIsEnabled ?? true,
+          isOutOfStock: item.existingIsOutOfStock ?? false,
+          images:
+            item.existingImages && item.existingImages.length > 0
+              ? [item.imageUrl, ...item.existingImages.filter((u) => u && u !== item.imageUrl)]
+              : [item.imageUrl],
+          inventory: extraInvResult.inventory,
+        });
+      }
 
       const activeVariantsToSubmit = [mainVariantPayload, ...extraVariantPayloads];
 
@@ -385,6 +469,7 @@ export function AdminProductEditor({
         categoryId: resolvedCategoryId || undefined,
         priceDisplayMode,
         dressModel: dressModel.trim(),
+        brand: brand.trim(),
         fabricName: fabricName.trim(),
         collectionName: isEditing ? initialProduct?.collectionName || 'ZENZE' : 'ZENZE',
         description: isEditing ? initialProduct?.description || '' : '',
@@ -910,12 +995,136 @@ export function AdminProductEditor({
           })()}
         </section>
 
+        {/* Size & Stock Management (XS, S, M, L, XL, XXL) */}
+        <section
+          data-testid="admin-size-stock-management"
+          className="space-y-4 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                Size &amp; Stock Management
+              </h3>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                Enable only the sizes available for this dress and enter stock quantity per size (whole number, minimum 0). Enabled sizes with 0 stock appear as &ldquo;Not Available&rdquo;. Disabled sizes are hidden from customers.
+              </p>
+            </div>
+            <div className="text-[11px] font-mono-tabular text-[#57544F] dark:text-[#B5B0A8]">
+              Enabled Total:{' '}
+              <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                {mainSizeRows.reduce(
+                  (sum, r) => sum + (r.isEnabled ? Math.max(0, Math.floor(Number(r.stockQty) || 0)) : 0),
+                  0
+                )}
+              </strong>{' '}
+              units
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {mainSizeRows.map((row) => {
+              const qtyNum = Math.max(0, Math.floor(Number(row.stockQty) || 0));
+              const isZero = row.isEnabled && qtyNum === 0;
+              return (
+                <div
+                  key={row.sizeCode}
+                  data-testid={`admin-size-row-${row.sizeCode}`}
+                  className={`p-3 rounded-lg border transition-colors ${
+                    !row.isEnabled
+                      ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#F5F4F0]/70 dark:bg-[#101014] opacity-75'
+                      : isZero
+                        ? 'border-[#DC2626]/40 bg-[#FEF2F2]/60 dark:bg-[#2A1418]/40'
+                        : 'border-[#D9D4CA] dark:border-[#32323A] bg-[#FAF9F7] dark:bg-[#0E0E10]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={row.isEnabled}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setMainSizeRows((prev) =>
+                            prev.map((item) =>
+                              item.sizeCode === row.sizeCode ? { ...item, isEnabled: checked } : item
+                            )
+                          );
+                        }}
+                        className="w-4 h-4 accent-[#8C1D2F] cursor-pointer"
+                      />
+                      <span className="font-mono-tabular text-sm font-bold text-[#141413] dark:text-[#F5F3EE]">
+                        {row.sizeCode}
+                      </span>
+                    </label>
+                    <span
+                      className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                        !row.isEnabled
+                          ? 'bg-[#E8E4DC] dark:bg-[#27272C] text-[#6B6862] dark:text-[#A39F97]'
+                          : isZero
+                            ? 'bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5]'
+                            : 'bg-[#DCFCE7] dark:bg-[#14532D] text-[#166534] dark:text-[#86EFAC]'
+                      }`}
+                    >
+                      {!row.isEnabled ? 'Hidden' : isZero ? '0 – Not Avail.' : 'Available'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor={`main-size-qty-${row.sizeCode}`}
+                      className="text-[11px] text-[#6B6862] dark:text-[#A39F97] shrink-0"
+                    >
+                      Stock Qty
+                    </label>
+                    <input
+                      id={`main-size-qty-${row.sizeCode}`}
+                      type="number"
+                      min={0}
+                      step={1}
+                      disabled={!row.isEnabled}
+                      value={row.stockQty}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val !== '' && !/^\d+$/.test(val)) return;
+                        setMainSizeRows((prev) =>
+                          prev.map((item) =>
+                            item.sizeCode === row.sizeCode ? { ...item, stockQty: val } : item
+                          )
+                        );
+                      }}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 text-sm font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
         {/* 4. Details (Optional) */}
         <section className="space-y-3 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]">
           <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
             4. Details <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label
+                htmlFor="detail-brand"
+                className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1"
+              >
+                Brand Name <span className="font-normal text-[#8E877B]">(Optional)</span>
+              </label>
+              <input
+                id="detail-brand"
+                type="text"
+                maxLength={80}
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                placeholder="e.g. Raymond, Fabindia"
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+            </div>
+
             <div>
               <label
                 htmlFor="detail-colour"
@@ -975,30 +1184,40 @@ export function AdminProductEditor({
             5. Extra Colours <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
           </h3>
 
-          <div className="flex flex-wrap items-center gap-3">
-            {extraColors.map((item, idx) => (
-              <div
-                key={item.key}
-                className="relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]"
-              >
-                <SmartImage
-                  src={item.imageUrl}
-                  alt={`Extra colour ${idx + 1}`}
-                  className="w-full h-full object-cover"
-                />
-                <button
-                  type="button"
-                  title="Remove image"
-                  aria-label="Remove image"
-                  onClick={() =>
-                    setExtraColors((prev) => prev.filter((entry) => entry.key !== item.key))
-                  }
-                  className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+          <div className="flex flex-wrap items-start gap-3">
+            {extraColors.map((item, idx) => {
+              const isExpanded = editingExtraKey === item.key;
+              return (
+                <div key={item.key} className="space-y-1.5">
+                  <div className="relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]">
+                    <SmartImage
+                      src={item.imageUrl}
+                      alt={`Extra colour ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      title="Remove image"
+                      aria-label="Remove image"
+                      onClick={() => {
+                        setExtraColors((prev) => prev.filter((entry) => entry.key !== item.key));
+                        if (editingExtraKey === item.key) setEditingExtraKey(null);
+                      }}
+                      className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingExtraKey(isExpanded ? null : item.key)}
+                    className="w-24 text-[10px] font-medium px-1.5 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] hover:border-[#8C1D2F] cursor-pointer truncate"
+                  >
+                    {isExpanded ? 'Hide Sizes' : `Sizes (${item.sizeRows.filter((r) => r.isEnabled).length})`}
+                  </button>
+                </div>
+              );
+            })}
 
             <label className="inline-flex flex-col items-center justify-center gap-1.5 w-24 h-28 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-2 transition-colors">
               <Upload className="w-4 h-4" />
@@ -1022,6 +1241,7 @@ export function AdminProductEditor({
                           {
                             key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                             imageUrl: url,
+                            sizeRows: buildSizeStockRows(undefined, true),
                           },
                         ]);
                       },
@@ -1032,6 +1252,78 @@ export function AdminProductEditor({
               />
             </label>
           </div>
+
+          {editingExtraKey && (() => {
+            const target = extraColors.find((c) => c.key === editingExtraKey);
+            if (!target) return null;
+            return (
+              <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
+                <p className="text-xs font-semibold">
+                  Size &amp; Stock for {target.existingColorName?.trim() || 'Extra Colour'}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                  {target.sizeRows.map((row) => (
+                    <div
+                      key={row.sizeCode}
+                      className={`p-2 rounded border ${
+                        !row.isEnabled
+                          ? 'border-[#E8E4DC] dark:border-[#27272C] opacity-60'
+                          : 'border-[#D9D4CA] dark:border-[#32323A] bg-white dark:bg-[#16161A]'
+                      }`}
+                    >
+                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer mb-1.5">
+                        <input
+                          type="checkbox"
+                          checked={row.isEnabled}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setExtraColors((prev) =>
+                              prev.map((c) =>
+                                c.key === target.key
+                                  ? {
+                                      ...c,
+                                      sizeRows: c.sizeRows.map((r) =>
+                                        r.sizeCode === row.sizeCode ? { ...r, isEnabled: checked } : r
+                                      ),
+                                    }
+                                  : c
+                              )
+                            );
+                          }}
+                          className="accent-[#8C1D2F]"
+                        />
+                        <span>{row.sizeCode}</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        disabled={!row.isEnabled}
+                        value={row.stockQty}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val !== '' && !/^\d+$/.test(val)) return;
+                          setExtraColors((prev) =>
+                            prev.map((c) =>
+                              c.key === target.key
+                                ? {
+                                    ...c,
+                                    sizeRows: c.sizeRows.map((r) =>
+                                      r.sizeCode === row.sizeCode ? { ...r, stockQty: val } : r
+                                    ),
+                                  }
+                                : c
+                            )
+                          );
+                        }}
+                        className="w-full px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-transparent disabled:opacity-50"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
 

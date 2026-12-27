@@ -48,10 +48,14 @@ export function DirectReadyMadeOrderModal({
     [enabledVariants, product.variants, selectedVariantId]
   );
 
-  const availableSizes = useMemo(() => {
+  const enabledSizes = useMemo(() => {
     if (!activeVariant) return [];
-    return activeVariant.inventory.filter((inv) => inv.stockQty > 0);
+    return activeVariant.inventory.filter((inv) => inv.isEnabled !== false);
   }, [activeVariant]);
+
+  const availableSizes = useMemo(() => {
+    return enabledSizes.filter((inv) => inv.stockQty > 0);
+  }, [enabledSizes]);
 
   const [sizeCode, setSizeCode] = useState<string>(() => {
     if (initialSize && availableSizes.some((s) => s.sizeCode === initialSize)) {
@@ -486,27 +490,40 @@ export function DirectReadyMadeOrderModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium mb-1">Available Dress Size *</label>
-                {availableSizes.length === 0 ? (
-                  <p className="text-xs text-[#991B1B] dark:text-[#FCA5A5]">Out of stock for all sizes.</p>
+                {enabledSizes.length === 0 ? (
+                  <p className="text-xs text-[#991B1B] dark:text-[#FCA5A5]">Out of Stock</p>
                 ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {availableSizes.map((s) => {
-                      const selected = s.sizeCode === sizeCode;
-                      return (
-                        <button
-                          key={s.sizeCode}
-                          type="button"
-                          onClick={() => setSizeCode(s.sizeCode)}
-                          className={`min-w-[42px] px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
-                            selected
-                              ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413] dark:border-[#F5F3EE]'
-                              : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]'
-                          }`}
-                        >
-                          {s.sizeCode}
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {enabledSizes.map((s) => {
+                        const isOut = s.stockQty <= 0;
+                        const selected = s.sizeCode === sizeCode && !isOut;
+                        return (
+                          <button
+                            key={s.sizeCode}
+                            type="button"
+                            disabled={isOut}
+                            aria-disabled={isOut}
+                            onClick={() => {
+                              if (isOut) return;
+                              setSizeCode(s.sizeCode);
+                            }}
+                            className={`min-w-[42px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                              isOut
+                                ? 'border-dashed border-[#D6CFC5] dark:border-[#343038] bg-[#F3F1EC] dark:bg-[#17171B] text-[#8E8980] line-through opacity-75 cursor-not-allowed'
+                                : selected
+                                  ? 'bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] border-[#141413] dark:border-[#F5F3EE] cursor-pointer'
+                                  : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] cursor-pointer'
+                            }`}
+                          >
+                            {isOut ? `${s.sizeCode} – Not Available` : s.sizeCode}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {availableSizes.length === 0 && (
+                      <p className="text-xs font-semibold text-[#991B1B] dark:text-[#FCA5A5]">Out of Stock</p>
+                    )}
                   </div>
                 )}
               </div>

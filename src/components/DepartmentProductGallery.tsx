@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, ShoppingBag, X } from 'lucide-react';
+import { ShoppingBag } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../shared/gender';
+import {
+  DEFAULT_READY_TO_WEAR_FILTERS,
+  countActiveFilters,
+  extractAvailableBrands,
+  filterAndSortReadyToWearProducts,
+  normalizeReadyToWearFilters,
+  type ReadyToWearFilterState,
+} from '../shared/readyToWearFilters';
 import type { Product } from '../shared/types';
+import { ReadyToWearFilterBar } from './ReadyToWearFilterBar';
 import { SmartImage } from './SmartImage';
 
 interface DepartmentProductGalleryProps {
@@ -30,7 +39,7 @@ function isReadyMadeVariantAvailable(
       variant.isEnabled &&
       !variant.isOutOfStock &&
       (product.productType === 'custom_stitching' ||
-        variant.inventory.some((inv) => inv.stockQty > 0))
+        variant.inventory.some((inv) => inv.isEnabled !== false && inv.stockQty > 0))
   );
 }
 
@@ -62,7 +71,7 @@ function GirlsReadyMadeCard({ product }: { product: Product }) {
 
   const availableSizes = activeVariant && activeVariantAvailable
     ? activeVariant.inventory
-        .filter((inv) => product.productType === 'custom_stitching' || inv.stockQty > 0)
+        .filter((inv) => inv.isEnabled !== false && (product.productType === 'custom_stitching' || inv.stockQty > 0))
         .map((inv) => inv.sizeCode)
     : [];
 
@@ -94,6 +103,11 @@ function GirlsReadyMadeCard({ product }: { product: Product }) {
             onClick={() => navigate(`/product/${product.slug}`)}
             className="block w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4B475] rounded"
           >
+            {product.brand?.trim() && (
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8A6D32] dark:text-[#D4B475] truncate">
+                {product.brand.trim()}
+              </p>
+            )}
             <h2 className="text-[13px] sm:text-[15px] font-medium text-[#141413] dark:text-[#FAF9F7] leading-snug line-clamp-2 group-hover:text-[#8A6D32] dark:group-hover:text-[#E8CE96] transition-colors">
               {product.name}
             </h2>
@@ -204,18 +218,30 @@ export function DepartmentProductGallery({
   const { route, products, loadingStore, navigate, getPageState, setPageState } = useStore();
   const isGirls = department === 'Girls';
   const stateKey = isGirls ? 'girls_gallery_search' : 'mens_gallery_search';
+  const filterStateKey = isGirls ? 'girls_gallery_filters' : 'mens_gallery_filters';
 
   const [search, setSearch] = useState(() => getPageState(stateKey, ''));
+  const [filters, setFilters] = useState<ReadyToWearFilterState>(() =>
+    normalizeReadyToWearFilters(
+      getPageState<ReadyToWearFilterState>(filterStateKey, DEFAULT_READY_TO_WEAR_FILTERS)
+    )
+  );
   const activeRouteRef = useRef(route);
 
   useEffect(() => {
     if (activeRouteRef.current !== route) {
       activeRouteRef.current = route;
       setSearch(getPageState(stateKey, ''));
+      setFilters(
+        normalizeReadyToWearFilters(
+          getPageState<ReadyToWearFilterState>(filterStateKey, DEFAULT_READY_TO_WEAR_FILTERS)
+        )
+      );
       return;
     }
     setPageState(stateKey, search);
-  }, [route, search, stateKey, getPageState, setPageState]);
+    setPageState(filterStateKey, filters);
+  }, [route, search, filters, stateKey, filterStateKey, getPageState, setPageState]);
 
   // Strictly real database products belonging to this department only — zero cross-category mixing.
   const departmentProducts = useMemo(() => {
@@ -228,19 +254,27 @@ export function DepartmentProductGallery({
     });
   }, [products, isGirls, readyMadeOnly]);
 
-  // Search filters within this department (matching name; Girls Ready-Made also matches colour & fabric).
-  const filteredProducts = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return departmentProducts;
-    return departmentProducts.filter((p) => {
-      if (p.name.toLowerCase().includes(query)) return true;
-      if (isGirls && readyMadeOnly) {
-        if ((p.fabricName || '').toLowerCase().includes(query)) return true;
-        if (p.variants.some((v) => v.colorName.toLowerCase().includes(query))) return true;
-      }
-      return false;
-    });
-  }, [departmentProducts, search, isGirls, readyMadeOnly]);
+  // Dynamic brands from actual uploaded products in this Ready-to-Wear gallery only.
+  const availableBrands = useMemo(
+    () => extractAvailableBrands(departmentProducts),
+    [departmentProducts]
+  );
+
+  const { products: filteredProducts, hasVerifiedBestSellers } = useMemo(
+    () =>
+      filterAndSortReadyToWearProducts(departmentProducts, filters, search, {
+        matchColorAndFabricInSearch: isGirls && readyMadeOnly,
+      }),
+    [departmentProducts, filters, search, isGirls, readyMadeOnly]
+  );
+
+  const activeFilterCount = countActiveFilters(filters);
+  const isEmptyBestSellers =
+    filters.sort === 'best_sellers' && !hasVerifiedBestSellers;
+
+  const handleClearAllFilters = () => {
+    setFilters({ ...DEFAULT_READY_TO_WEAR_FILTERS, brands: [], sizes: [] });
+  };
 
   const searchPlaceholder = isGirls ? "Search girls' dresses..." : "Search men's clothing...";
   const searchLabel = isGirls ? "Search girls' dresses by name" : "Search men's clothing by name";
@@ -254,37 +288,19 @@ export function DepartmentProductGallery({
       } text-[#141413] dark:text-[#F5F3EE]`}
     >
       <div className="max-w-7xl 2xl:max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 pt-6 sm:pt-12 pb-14 sm:pb-24 space-y-6 sm:space-y-12">
-        {/* Element 1: Clean Search Bar */}
-        <div className="max-w-xl mx-auto">
-          <div className="relative group">
-            <Search
-              className="w-4 h-4 text-[#B39458] dark:text-[#D4B475] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={searchPlaceholder}
-              aria-label={searchLabel}
-              className={`w-full min-h-[48px] sm:min-h-[52px] pl-11 pr-11 py-3 rounded-full border text-sm text-[#141413] dark:text-[#FAF9F7] placeholder:text-[#8E877B] dark:placeholder:text-[#7E786E] outline-none transition-all duration-200 ${
-                isGirls
-                  ? 'border-[#E6DBD0] dark:border-[#2C282B] bg-[#FFFFFF] dark:bg-[#171518] focus:border-[#D4B475] focus:ring-2 focus:ring-[#D4B475]/20 shadow-[0_6px_24px_-14px_rgba(20,16,12,0.16)]'
-                  : 'border-[#E4DED3] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#151519] focus:border-[#D4B475] focus:ring-2 focus:ring-[#D4B475]/20 shadow-[0_6px_24px_-14px_rgba(20,20,19,0.16)]'
-              }`}
-            />
-            {search.trim() !== '' && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[#7A7368] hover:text-[#141413] dark:hover:text-[#FAF9F7] hover:bg-[#F3EFE8] dark:hover:bg-[#242429] transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        </div>
+        {/* Element 1: Clean Search Bar + Adjacent Amazon-Style Filter Button */}
+        <ReadyToWearFilterBar
+          isGirls={isGirls}
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder={searchPlaceholder}
+          searchLabel={searchLabel}
+          filters={filters}
+          availableBrands={availableBrands}
+          onApplyFilters={setFilters}
+          onClearAllFilters={handleClearAllFilters}
+          resultCount={filteredProducts.length}
+        />
 
         {/* Element 2: Uploaded Product Gallery */}
         {loadingStore && products.length === 0 ? (
@@ -305,23 +321,48 @@ export function DepartmentProductGallery({
               <span className="h-px w-10 bg-[#D4B475]/55" />
             </div>
             <p className="font-display text-2xl font-medium text-[#141413] dark:text-[#FAF9F7]">
-              {search.trim()
-                ? isGirls
-                  ? 'No matching dresses found'
-                  : 'No matching clothing found'
-                : isGirls
-                  ? "No girls' dresses available yet"
-                  : "No men's products available yet"}
+              {isEmptyBestSellers
+                ? 'No verified Best Sellers yet'
+                : search.trim() || activeFilterCount > 0
+                  ? 'No Products Found'
+                  : isGirls
+                    ? "No girls' dresses available yet"
+                    : "No men's products available yet"}
             </p>
-            {search.trim() && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                className="inline-flex items-center justify-center min-h-[40px] px-5 rounded-full border border-[#D4B475]/60 hover:bg-[#D4B475]/10 text-xs font-medium tracking-[0.14em] uppercase text-[#8A6D32] dark:text-[#E8CE96] transition-colors cursor-pointer"
-              >
-                Clear Search
-              </button>
+            {isEmptyBestSellers && (
+              <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                Best Sellers are ranked strictly from completed and delivered customer orders.
+              </p>
             )}
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              {isEmptyBestSellers && (
+                <button
+                  type="button"
+                  onClick={() => setFilters((prev) => ({ ...prev, sort: 'featured' }))}
+                  className="inline-flex items-center justify-center min-h-[40px] px-5 rounded-full bg-[#8C1D2F] hover:bg-[#731625] text-white text-xs font-medium tracking-[0.12em] uppercase transition-colors cursor-pointer"
+                >
+                  Show Featured
+                </button>
+              )}
+              {activeFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearAllFilters}
+                  className="inline-flex items-center justify-center min-h-[40px] px-5 rounded-full border border-[#D4B475]/60 hover:bg-[#D4B475]/10 text-xs font-medium tracking-[0.14em] uppercase text-[#8A6D32] dark:text-[#E8CE96] transition-colors cursor-pointer"
+                >
+                  Clear All Filters
+                </button>
+              )}
+              {search.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="inline-flex items-center justify-center min-h-[40px] px-5 rounded-full border border-[#D4B475]/60 hover:bg-[#D4B475]/10 text-xs font-medium tracking-[0.14em] uppercase text-[#8A6D32] dark:text-[#E8CE96] transition-colors cursor-pointer"
+                >
+                  Clear Search
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-6 sm:gap-x-6 sm:gap-y-10 lg:gap-x-7 lg:gap-y-12">
@@ -353,6 +394,11 @@ export function DepartmentProductGallery({
                   </div>
 
                   <div className="pt-3.5 sm:pt-4 space-y-1.5 min-w-0">
+                    {product.brand?.trim() && (
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8A6D32] dark:text-[#D4B475] truncate">
+                        {product.brand.trim()}
+                      </p>
+                    )}
                     <h2 className="text-[13px] sm:text-[15px] font-medium text-[#141413] dark:text-[#FAF9F7] leading-snug line-clamp-2 group-hover:text-[#8A6D32] dark:group-hover:text-[#E8CE96] transition-colors">
                       {product.name}
                     </h2>

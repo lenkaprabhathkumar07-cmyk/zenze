@@ -315,7 +315,7 @@ export function getExchangeStockOptionsForOrderItem(
         `SELECT i.size_code, i.stock_qty
          FROM inventory i
          LEFT JOIN sizes s ON s.code = i.size_code
-         WHERE i.variant_id = ?
+         WHERE i.variant_id = ? AND COALESCE(i.is_enabled, 1) = 1
          ORDER BY COALESCE(s.sort_order, 99) ASC, i.id ASC`
       )
       .all(Number(v.id)) as Array<{ size_code: string; stock_qty: number }>;

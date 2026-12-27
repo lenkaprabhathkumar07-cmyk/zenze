@@ -102,6 +102,7 @@ export function initDatabase(): void {
       is_trending INTEGER NOT NULL DEFAULT 0,
       is_new_arrival INTEGER NOT NULL DEFAULT 0,
       fabric_name TEXT NOT NULL DEFAULT '',
+      brand TEXT NOT NULL DEFAULT '',
       fabric_composition TEXT NOT NULL DEFAULT '',
       fabric_quality TEXT NOT NULL DEFAULT '',
       dress_material TEXT NOT NULL DEFAULT '',
@@ -195,6 +196,7 @@ export function initDatabase(): void {
       variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
       size_code TEXT NOT NULL,
       stock_qty INTEGER NOT NULL DEFAULT 0,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
       sku TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(variant_id, size_code)
@@ -4554,6 +4556,7 @@ function seedInitialData(): void {
   safeAddColumn('products', 'unlock_discount_5_to_6m REAL NOT NULL DEFAULT 0');
   safeAddColumn('products', 'unlock_discount_6_to_7m REAL NOT NULL DEFAULT 0');
   safeAddColumn('products', 'unlock_discount_after_7m REAL NOT NULL DEFAULT 0');
+  safeAddColumn('inventory', 'is_enabled INTEGER NOT NULL DEFAULT 1');
   safeAddColumn('zenze_cart_unlock_runs', "launch_state TEXT NOT NULL DEFAULT 'confirmed'");
 
   // Safe idempotent default discount backfill ONLY for ready-made dresses with all 5 bands unset (0) and no legacy special price
@@ -4617,6 +4620,7 @@ function seedInitialData(): void {
   `);
 
   safeAddColumn('products', 'assigned_game_id INTEGER REFERENCES zenze_game_library(id) ON DELETE SET NULL');
+  safeAddColumn('products', "brand TEXT NOT NULL DEFAULT ''");
   safeAddColumn('zenze_game_library', 'is_archived INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('zenze_cart_unlock_runs', "cart_id TEXT NOT NULL DEFAULT ''");
   safeAddColumn('zenze_cart_unlock_runs', 'selected_game_id INTEGER');

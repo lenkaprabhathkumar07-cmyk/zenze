@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Boxes,
   CheckCircle2,
+  Edit3,
   PackagePlus,
   RefreshCw,
   Search,
@@ -12,7 +13,6 @@ import {
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
-import { isApprovedInventoryItem } from '../../shared/approvedCatalogue';
 
 interface InventoryItem {
   inventoryId: number;
@@ -27,6 +27,7 @@ interface InventoryItem {
   imageUrl: string;
   sizeCode: string;
   stockQty: number;
+  isEnabled?: boolean;
   sku: string;
   status: 'out_of_stock' | 'low_stock' | 'in_stock';
   updatedAt: string;
@@ -97,6 +98,11 @@ function eventLabel(eventType: string): { label: string; tone: string } {
         label: 'Exchange Reserved',
         tone: 'text-[#92400E] dark:text-[#FCD34D] bg-[#FEF3C7]/70 dark:bg-[#3A2B12]',
       };
+    case 'admin_set':
+      return {
+        label: 'Admin Set Stock',
+        tone: 'text-[#6D28D9] dark:text-[#C4B5FD] bg-[#EDE9FE]/70 dark:bg-[#23193D]',
+      };
     default:
       return {
         label: 'Updated',
@@ -123,6 +129,12 @@ export function AdminInventoryPanel({
   const [restockQty, setRestockQty] = useState('5');
   const [restockNote, setRestockNote] = useState('');
   const [restockBusy, setRestockBusy] = useState(false);
+
+  const [editTarget, setEditTarget] = useState<InventoryItem | null>(null);
+  const [editQty, setEditQty] = useState('0');
+  const [editEnabled, setEditEnabled] = useState(true);
+  const [editNote, setEditNote] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadInventory = useCallback(async () => {
@@ -137,18 +149,7 @@ export function AdminInventoryPanel({
         `/api/admin/inventory${qs.toString() ? `?${qs.toString()}` : ''}`,
         { token }
       );
-      const filteredItems = (res.items || []).filter(isApprovedInventoryItem);
-      setData({
-        ...res,
-        items: filteredItems,
-        summary: {
-          ...res.summary,
-          totalSkus: filteredItems.length,
-          totalUnits: filteredItems.reduce((sum, item) => sum + (item.stockQty || 0), 0),
-          lowStockCount: filteredItems.filter((item) => item.status === 'low_stock').length,
-          outOfStockCount: filteredItems.filter((item) => item.status === 'out_of_stock').length,
-        },
-      });
+      setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load inventory.');
     } finally {
@@ -207,6 +208,57 @@ export function AdminInventoryPanel({
       });
     } finally {
       setRestockBusy(false);
+    }
+  };
+
+  const handleSubmitEditSize = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !editTarget) return;
+    const raw = editQty.trim();
+    const qty = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(qty) || !Number.isInteger(qty) || qty < 0 || qty > 100000) {
+      setNotice({ type: 'err', text: 'Stock quantity must be a whole number (0 or greater).' });
+      return;
+    }
+    setEditBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{
+        updated: boolean;
+        result: {
+          productName: string;
+          colorName: string;
+          sizeCode: string;
+          previousQty: number;
+          newQty: number;
+          isEnabled: boolean;
+        };
+      }>('/api/admin/inventory/size', {
+        method: 'PUT',
+        token,
+        body: {
+          variantId: editTarget.variantId,
+          sizeCode: editTarget.sizeCode,
+          stockQty: qty,
+          isEnabled: editEnabled,
+          note: editNote.trim(),
+        },
+      });
+      setNotice({
+        type: 'ok',
+        text: `Updated ${res.result.productName} (${res.result.colorName}, Size ${res.result.sizeCode}): ${res.result.previousQty} → ${res.result.newQty} · ${res.result.isEnabled ? 'Enabled' : 'Hidden'}.`,
+      });
+      setEditTarget(null);
+      setEditNote('');
+      await loadInventory();
+      onInventoryChanged?.();
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update size stock.',
+      });
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -453,9 +505,13 @@ export function AdminInventoryPanel({
                     {item.stockQty}
                   </td>
                   <td className="px-4 py-3">
-                    {item.status === 'out_of_stock' ? (
+                    {item.isEnabled === false ? (
+                      <span className="inline-block px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider bg-[#E8E4DC] text-[#6B6862] dark:bg-[#27272C] dark:text-[#A39F97]">
+                        Hidden
+                      </span>
+                    ) : item.status === 'out_of_stock' ? (
                       <span className="inline-block px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider bg-[#FEE2E2] text-[#991B1B] dark:bg-[#451A1A] dark:text-[#FCA5A5]">
-                        Out of Stock
+                        Not Available
                       </span>
                     ) : item.status === 'low_stock' ? (
                       <span className="inline-block px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider bg-[#FEF3C7] text-[#92400E] dark:bg-[#45310F] dark:text-[#FCD34D]">
@@ -467,19 +523,34 @@ export function AdminInventoryPanel({
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRestockTarget(item);
-                        setRestockQty('5');
-                        setRestockNote('');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0B0B0D] text-white border border-[#C6A769]/60 hover:bg-[#C6A769] hover:text-[#0B0B0D] text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer"
-                    >
-                      <PackagePlus className="w-3.5 h-3.5" />
-                      <span>Add Stock</span>
-                    </button>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditTarget(item);
+                          setEditQty(String(item.stockQty));
+                          setEditEnabled(item.isEnabled !== false);
+                          setEditNote('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#C6A769] text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRestockTarget(item);
+                          setRestockQty('5');
+                          setRestockNote('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0B0B0D] text-white border border-[#C6A769]/60 hover:bg-[#C6A769] hover:text-[#0B0B0D] text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+                      >
+                        <PackagePlus className="w-3.5 h-3.5" />
+                        <span>Add Stock</span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -623,6 +694,100 @@ export function AdminInventoryPanel({
                   className="px-4 py-2 bg-[#0B0B0D] text-white border border-[#C6A769]/60 hover:bg-[#C6A769] hover:text-[#0B0B0D] font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-50"
                 >
                   {restockBusy ? 'Adding...' : 'Add New Stock'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Exact Set Size Stock & Enable/Disable Modal */}
+      {editTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Size Stock"
+        >
+          <div className="w-full max-w-md border border-[#C6A769]/50 bg-white dark:bg-[#16161A] p-5 sm:p-6 space-y-4 text-xs">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E8E4DC] dark:border-[#27272C] pb-3">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  Edit Size Stock &amp; Visibility
+                </h3>
+                <p className="text-[#6B6862] mt-0.5">
+                  {editTarget.productName} · {editTarget.colorName} · Size {editTarget.sizeCode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                aria-label="Close edit size dialog"
+                className="p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitEditSize} className="space-y-3">
+              <label className="flex items-center justify-between gap-3 p-3 bg-[#FAF9F7] dark:bg-[#111114] border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer">
+                <div>
+                  <div className="font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                    Show Size {editTarget.sizeCode} to Customers
+                  </div>
+                  <div className="text-[11px] text-[#6B6862]">
+                    {editEnabled
+                      ? 'Visible on product page (shows "Not Available" if stock is 0).'
+                      : 'Hidden from customer product page.'}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={editEnabled}
+                  onChange={(e) => setEditEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#8C1D2F] cursor-pointer"
+                />
+              </label>
+
+              <div>
+                <label className="block font-semibold mb-1">Exact Stock Quantity (whole number, min 0)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  step={1}
+                  required
+                  value={editQty}
+                  onChange={(e) => setEditQty(e.target.value)}
+                  className="w-full px-3 py-2 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10] font-mono-tabular text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">Note (optional)</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="e.g. Stock recount"
+                  className="w-full px-3 py-2 border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#0E0E10]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditTarget(null)}
+                  className="px-4 py-2 border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editBusy}
+                  className="px-4 py-2 bg-[#8C1D2F] text-white font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                >
+                  {editBusy ? 'Saving...' : 'Save Size Stock'}
                 </button>
               </div>
             </form>

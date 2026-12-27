@@ -67,10 +67,31 @@ export interface Category {
   isActive: boolean;
 }
 
+export const READY_MADE_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'] as const;
+
+const SIZE_ORDER_MAP = new Map<string, number>(
+  READY_MADE_SIZES.map((s, idx) => [s, idx])
+);
+
+export function sortInventoryBySize<T extends { sizeCode: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aKey = a.sizeCode.trim().toUpperCase();
+    const bKey = b.sizeCode.trim().toUpperCase();
+    const aIdx = SIZE_ORDER_MAP.has(aKey) ? SIZE_ORDER_MAP.get(aKey)! : 100;
+    const bIdx = SIZE_ORDER_MAP.has(bKey) ? SIZE_ORDER_MAP.get(bKey)! : 100;
+    if (aIdx !== bIdx) return aIdx - bIdx;
+    const aNum = Number(aKey);
+    const bNum = Number(bKey);
+    if (Number.isFinite(aNum) && Number.isFinite(bNum)) return aNum - bNum;
+    return aKey.localeCompare(bKey);
+  });
+}
+
 export interface VariantInventory {
   sizeCode: string;
   stockQty: number;
   sku: string;
+  isEnabled?: boolean;
 }
 
 export interface ProductVariant {
@@ -212,6 +233,7 @@ export interface Product {
   categoryName: string;
   parentSection: string;
   collectionName: string;
+  brand?: string;
   description: string;
   dressType?: string;
   seoTitle?: string;
@@ -282,6 +304,7 @@ export interface Product {
   reviewSummary?: ProductReviewSummary;
   departmentGender?: 'Mens' | 'Girls' | 'Kids';
   unitsSold?: number;
+  completedSalesCount?: number;
   isDemo?: boolean;
   createdAt: string;
 }

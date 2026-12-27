@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { sortInventoryBySize } from '../shared/types.ts';
 
 export const LOW_STOCK_THRESHOLD = 3;
 
@@ -115,7 +116,13 @@ export function syncVariantOutOfStockFlag(variantId: number) {
   if (!meta || meta.product_type !== 'ready_to_ship') return;
 
   const agg = db
-    .prepare(`SELECT COALESCE(SUM(stock_qty), 0) AS total_stock, COUNT(*) AS size_count FROM inventory WHERE variant_id = ?`)
+    .prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN COALESCE(is_enabled, 1) = 1 THEN stock_qty ELSE 0 END), 0) AS total_stock,
+        COUNT(*) AS size_count
+       FROM inventory
+       WHERE variant_id = ?`
+    )
     .get(variantId) as { total_stock: number; size_count: number };
 
   if (Number(agg.size_count) === 0) return;
@@ -147,13 +154,20 @@ export function reserveReadyStockLine(params: {
   }
 
   const before = db
-    .prepare(`SELECT stock_qty FROM inventory WHERE variant_id = ? AND size_code = ?`)
-    .get(params.variantId, params.sizeCode) as { stock_qty: number } | undefined;
+    .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled FROM inventory WHERE variant_id = ? AND size_code = ?`)
+    .get(params.variantId, params.sizeCode) as { stock_qty: number; is_enabled: number } | undefined;
 
   const previousQty = before ? Number(before.stock_qty) : 0;
   const label = params.variantLabel ? `${params.variantLabel}, ` : '';
 
-  if (!before || previousQty <= 0) {
+  if (!before || Number(before.is_enabled) === 0) {
+    throw new InsufficientStockError(
+      `Size ${params.sizeCode} (${params.variantLabel || 'Standard'}) is not available for ${params.productName}.`,
+      { statusCode: 409, productName: params.productName, sizeCode: params.sizeCode, availableQty: 0 }
+    );
+  }
+
+  if (previousQty <= 0) {
     throw new InsufficientStockError(
       `Size ${params.sizeCode} (${params.variantLabel || 'Standard'}) is currently out of stock for ${params.productName}.`,
       { statusCode: 409, productName: params.productName, sizeCode: params.sizeCode, availableQty: 0 }
@@ -164,7 +178,7 @@ export function reserveReadyStockLine(params: {
     .prepare(
       `UPDATE inventory
        SET stock_qty = stock_qty - ?, updated_at = datetime('now')
-       WHERE variant_id = ? AND size_code = ? AND stock_qty >= ?`
+       WHERE variant_id = ? AND size_code = ? AND COALESCE(is_enabled, 1) = 1 AND stock_qty >= ?`
     )
     .run(qty, params.variantId, params.sizeCode, qty);
 
@@ -509,6 +523,134 @@ export function addStockArrival(params: {
   }
 }
 
+/**
+ * Atomic admin update to set an exact whole-number stock quantity (>= 0)
+ * and/or toggle enable/disable state for a single (variant_id, size_code).
+ */
+export function setSizeInventory(params: {
+  variantId: number;
+  sizeCode: string;
+  stockQty?: number;
+  isEnabled?: boolean;
+  actorEmail: string;
+  note?: string;
+}) {
+  const cleanSize = String(params.sizeCode || '').trim();
+  if (!Number.isInteger(params.variantId) || params.variantId <= 0) {
+    throw new InsufficientStockError('Valid variant is required.', { statusCode: 400 });
+  }
+  if (!cleanSize) {
+    throw new InsufficientStockError('Size code is required.', { statusCode: 400 });
+  }
+
+  let validatedQty: number | undefined;
+  if (params.stockQty !== undefined) {
+    const rawNum = Number(params.stockQty);
+    if (!Number.isFinite(rawNum) || !Number.isInteger(rawNum) || rawNum < 0 || rawNum > 100000) {
+      throw new InsufficientStockError('Stock quantity must be a whole number (0 or greater).', {
+        statusCode: 400,
+      });
+    }
+    validatedQty = rawNum;
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const variant = db
+      .prepare(
+        `SELECT pv.id, pv.product_id, pv.color_name, p.name AS product_name
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id
+         WHERE pv.id = ?`
+      )
+      .get(params.variantId) as
+      | { id: number; product_id: number; color_name: string; product_name: string }
+      | undefined;
+
+    if (!variant) {
+      throw new InsufficientStockError('Product variant not found.', { statusCode: 404 });
+    }
+
+    const existing = db
+      .prepare(`SELECT stock_qty, COALESCE(is_enabled, 1) AS is_enabled, sku FROM inventory WHERE variant_id = ? AND size_code = ?`)
+      .get(params.variantId, cleanSize) as { stock_qty: number; is_enabled: number; sku: string } | undefined;
+
+    const previousQty = existing ? Math.max(0, Number(existing.stock_qty)) : 0;
+    const previousEnabled = existing ? Number(existing.is_enabled) !== 0 : false;
+    const nextQty = validatedQty !== undefined ? validatedQty : previousQty;
+    const nextEnabled = params.isEnabled !== undefined ? Boolean(params.isEnabled) : existing ? previousEnabled : true;
+
+    if (existing) {
+      db.prepare(
+        `UPDATE inventory
+         SET stock_qty = ?, is_enabled = ?, updated_at = datetime('now')
+         WHERE variant_id = ? AND size_code = ?`
+      ).run(nextQty, nextEnabled ? 1 : 0, params.variantId, cleanSize);
+    } else {
+      db.prepare(
+        `INSERT INTO inventory (product_id, variant_id, size_code, stock_qty, is_enabled, sku, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      ).run(
+        variant.product_id,
+        variant.id,
+        cleanSize,
+        nextQty,
+        nextEnabled ? 1 : 0,
+        `ZK-${variant.product_id}-${variant.id}-${cleanSize}`
+      );
+    }
+
+    const noteParts: string[] = [];
+    if (String(params.note || '').trim()) {
+      noteParts.push(String(params.note).trim());
+    } else {
+      if (nextQty !== previousQty) {
+        noteParts.push(`Stock set ${previousQty} → ${nextQty}`);
+      }
+      if (nextEnabled !== previousEnabled) {
+        noteParts.push(nextEnabled ? 'Size enabled' : 'Size disabled');
+      }
+      if (noteParts.length === 0) {
+        noteParts.push(`Size ${cleanSize} verified (${nextQty})`);
+      }
+    }
+
+    logInventoryMovement({
+      productId: variant.product_id,
+      variantId: variant.id,
+      sizeCode: cleanSize,
+      eventType: existing ? 'admin_set' : 'initial',
+      deltaQty: nextQty - previousQty,
+      previousQty,
+      newQty: nextQty,
+      note: `${noteParts.join(' · ')} (${variant.product_name}, Size ${cleanSize})`,
+      actorEmail: params.actorEmail,
+    });
+
+    syncVariantOutOfStockFlag(variant.id);
+    db.exec('COMMIT;');
+
+    return {
+      productId: variant.product_id,
+      productName: variant.product_name,
+      variantId: variant.id,
+      colorName: variant.color_name,
+      sizeCode: cleanSize,
+      previousQty,
+      newQty: nextQty,
+      previousEnabled,
+      isEnabled: nextEnabled,
+    };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
 export function getLiveProductStock(slug: string) {
   const prod = db
     .prepare(`SELECT id, slug, name, product_type FROM products WHERE slug = ? AND is_published = 1`)
@@ -531,7 +673,10 @@ export function getLiveProductStock(slug: string) {
   }>;
 
   const getInv = db.prepare(
-    `SELECT size_code, stock_qty, sku, updated_at FROM inventory WHERE variant_id = ? ORDER BY id ASC`
+    `SELECT size_code, stock_qty, sku, COALESCE(is_enabled, 1) AS is_enabled, updated_at
+     FROM inventory
+     WHERE variant_id = ? AND COALESCE(is_enabled, 1) = 1
+     ORDER BY id ASC`
   );
 
   return {
@@ -545,6 +690,7 @@ export function getLiveProductStock(slug: string) {
         size_code: string;
         stock_qty: number;
         sku: string;
+        is_enabled: number;
         updated_at: string;
       }>;
       return {
@@ -552,12 +698,15 @@ export function getLiveProductStock(slug: string) {
         colorName: v.color_name,
         isEnabled: Boolean(v.is_enabled),
         isOutOfStock: Boolean(v.is_out_of_stock),
-        inventory: invRows.map((i) => ({
-          sizeCode: i.size_code,
-          stockQty: Number(i.stock_qty),
-          sku: i.sku,
-          updatedAt: i.updated_at,
-        })),
+        inventory: sortInventoryBySize(
+          invRows.map((i) => ({
+            sizeCode: i.size_code,
+            stockQty: Math.max(0, Number(i.stock_qty) || 0),
+            sku: i.sku,
+            isEnabled: Number(i.is_enabled) !== 0,
+            updatedAt: i.updated_at,
+          }))
+        ),
       };
     }),
   };
@@ -572,6 +721,7 @@ export function getAdminInventoryOverview(params?: { status?: string; search?: s
         i.variant_id,
         i.size_code,
         i.stock_qty,
+        COALESCE(i.is_enabled, 1) AS size_is_enabled,
         i.sku,
         i.updated_at,
         p.name AS product_name,
@@ -589,7 +739,7 @@ export function getAdminInventoryOverview(params?: { status?: string; search?: s
        JOIN products p ON p.id = i.product_id
        JOIN product_variants pv ON pv.id = i.variant_id
        WHERE p.product_type = 'ready_to_ship'
-       ORDER BY i.stock_qty ASC, p.name ASC, pv.sort_order ASC, i.id ASC`
+       ORDER BY p.name ASC, pv.sort_order ASC, i.id ASC`
     )
     .all() as Array<Record<string, unknown>>;
 
@@ -597,13 +747,16 @@ export function getAdminInventoryOverview(params?: { status?: string; search?: s
   let lowStockCount = 0;
   let outOfStockCount = 0;
 
-  const allItems = rows.map((r) => {
+  const rawAllItems = rows.map((r) => {
     const qty = Math.max(0, Number(r.stock_qty));
-    totalUnits += qty;
+    const sizeEnabled = Number(r.size_is_enabled) !== 0;
+    if (sizeEnabled) totalUnits += qty;
     const status: 'out_of_stock' | 'low_stock' | 'in_stock' =
       qty <= 0 ? 'out_of_stock' : qty <= LOW_STOCK_THRESHOLD ? 'low_stock' : 'in_stock';
-    if (status === 'out_of_stock') outOfStockCount += 1;
-    else if (status === 'low_stock') lowStockCount += 1;
+    if (sizeEnabled) {
+      if (status === 'out_of_stock') outOfStockCount += 1;
+      else if (status === 'low_stock') lowStockCount += 1;
+    }
 
     return {
       inventoryId: Number(r.inventory_id),
@@ -618,10 +771,17 @@ export function getAdminInventoryOverview(params?: { status?: string; search?: s
       imageUrl: String(r.variant_image || r.product_image || ''),
       sizeCode: String(r.size_code || ''),
       stockQty: qty,
+      isEnabled: sizeEnabled,
       sku: String(r.sku || ''),
       status,
       updatedAt: String(r.updated_at || ''),
     };
+  });
+
+  const allItems = sortInventoryBySize(rawAllItems).sort((a, b) => {
+    if (a.productId !== b.productId) return a.productId - b.productId;
+    if (a.variantId !== b.variantId) return a.variantId - b.variantId;
+    return 0;
   });
 
   const q = String(params?.search || '').trim().toLowerCase();

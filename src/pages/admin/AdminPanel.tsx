@@ -1331,7 +1331,33 @@ export function AdminPanel() {
                             {formatINR(totalPriceDisplay)}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular">
-                            {p.totalStockQty ?? 0}
+                            <div className="font-semibold">{p.totalStockQty ?? 0}</div>
+                            {p.productType === 'ready_to_ship' && p.variants?.[0]?.inventory && p.variants[0].inventory.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1 max-w-[180px]">
+                                {p.variants[0].inventory.map((inv) => {
+                                  const enabled = inv.isEnabled !== false;
+                                  return (
+                                    <span
+                                      key={inv.sizeCode}
+                                      title={
+                                        !enabled
+                                          ? `${inv.sizeCode}: Disabled (hidden)`
+                                          : `${inv.sizeCode}: ${inv.stockQty} in stock`
+                                      }
+                                      className={`px-1 py-0.5 text-[10px] rounded border leading-none ${
+                                        !enabled
+                                          ? 'border-[#E8E4DC] dark:border-[#27272C] text-[#9E9990] line-through opacity-70'
+                                          : inv.stockQty > 0
+                                            ? 'border-[#E8E4DC] dark:border-[#27272C] text-[#141413] dark:text-[#F5F3EE]'
+                                            : 'border-[#DC2626]/40 text-[#DC2626] bg-[#FEF2F2]/60 dark:bg-[#2A1418]/40'
+                                      }`}
+                                    >
+                                      {inv.sizeCode}:{inv.stockQty}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 pr-4 font-mono-tabular text-[#8C1D2F]">
                             {p.tasksEnabled && p.taskCompletionPrice != null
@@ -1635,18 +1661,24 @@ export function AdminPanel() {
                       ))}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {v.inventory.map((inv) => (
-                        <span
-                          key={inv.sizeCode}
-                          className={`px-2 py-0.5 rounded border font-mono-tabular ${
-                            inv.stockQty > 0
-                              ? 'border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]'
-                              : 'border-[#DC2626]/40 text-[#DC2626]'
-                          }`}
-                        >
-                          {inv.sizeCode}: {inv.stockQty}
-                        </span>
-                      ))}
+                      {v.inventory.map((inv) => {
+                        const enabled = inv.isEnabled !== false;
+                        return (
+                          <span
+                            key={inv.sizeCode}
+                            className={`px-2 py-0.5 rounded border font-mono-tabular ${
+                              !enabled
+                                ? 'border-[#E8E4DC] dark:border-[#27272C] text-[#9E9990] line-through opacity-70'
+                                : inv.stockQty > 0
+                                  ? 'border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]'
+                                  : 'border-[#DC2626]/40 text-[#DC2626]'
+                            }`}
+                          >
+                            {inv.sizeCode}: {inv.stockQty}
+                            {!enabled ? ' (Hidden)' : ''}
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
