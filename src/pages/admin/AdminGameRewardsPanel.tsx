@@ -96,6 +96,9 @@ export function AdminGameRewardsPanel({ token }: Props) {
             applyDiscountToDelivery: Boolean(settings.applyDiscountToDelivery),
             minGuaranteedRewardAfter7m: Number(settings.minGuaranteedRewardAfter7m),
             maxRewardCap: parsedCap,
+            dinoCart3Plus700: Number(settings.dinoCart3Plus700 ?? 150),
+            dinoCart3Plus1500: Number(settings.dinoCart3Plus1500 ?? 200),
+            dinoCart3Plus2500: Number(settings.dinoCart3Plus2500 ?? 270),
           },
         }
       );
@@ -292,6 +295,81 @@ export function AdminGameRewardsPanel({ token }: Props) {
                 <option value="yes">Allow on Delivery Too</option>
               </select>
             </label>
+          </div>
+
+          <div className="pt-4 border-t border-[#E8E4DC] dark:border-[#27272C] space-y-3">
+            <div>
+              <h4 className="text-xs font-bold uppercase tracking-[0.1em] text-[#8C1D2F] dark:text-[#E06D7E]">
+                3+ DRESS CART REWARDS
+              </h4>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                Cart-level Dino Runner discounts when a customer has 3 or more eligible dress units. Only the highest achieved milestone applies once per cart. Scores 0–699 always award ₹50 guaranteed.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  700 score reward (₹)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={settings.dinoCart3Plus700 ?? 150}
+                  onChange={(e) =>
+                    setSettings((prev) =>
+                      prev ? { ...prev, dinoCart3Plus700: Number(e.target.value || 0) } : prev
+                    )
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                />
+                <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97] block">
+                  Default: ₹150
+                </span>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  1500 score reward (₹)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={settings.dinoCart3Plus1500 ?? 200}
+                  onChange={(e) =>
+                    setSettings((prev) =>
+                      prev ? { ...prev, dinoCart3Plus1500: Number(e.target.value || 0) } : prev
+                    )
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                />
+                <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97] block">
+                  Default: ₹200
+                </span>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                  2500 score reward (₹)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={settings.dinoCart3Plus2500 ?? 270}
+                  onChange={(e) =>
+                    setSettings((prev) =>
+                      prev ? { ...prev, dinoCart3Plus2500: Number(e.target.value || 0) } : prev
+                    )
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono-tabular rounded-lg border border-[#E8E4DC] dark:border-[#2E2E36] bg-[#FAF9F7] dark:bg-[#111115]"
+                />
+                <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97] block">
+                  Default: ₹270
+                </span>
+              </label>
+            </div>
           </div>
         </form>
       )}

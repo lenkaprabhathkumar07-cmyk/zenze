@@ -6,15 +6,13 @@ import { listPublishedGameRows, pickFairRandomPublishedGameRow } from './gameLib
 import { verifySurvivalSprintRunCompletedServerSide } from './survivalSprintService.ts';
 import type { CartAssignedGameOption, GameEngineKey } from '../shared/gameLibrary.ts';
 import {
-  CART_UNLOCK_DAILY_LIMIT,
   CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD,
   CART_UNLOCK_DURATION_SECONDS,
-  CART_UNLOCK_EXHAUSTED_MESSAGE,
   CART_UNLOCK_LEVEL_COUNT,
   CART_UNLOCK_MAX_REVIVES_PER_SESSION,
   CART_UNLOCK_MYSTERY_KEY_PREFIX,
+  CART_UNLOCK_NO_CHANCES_MESSAGE,
   CART_UNLOCK_OFFER_TTL_HOURS,
-  formatDailyBonusMessage,
   resolveTimeBand,
   type AdminCartUnlockOverview,
   type CartUnlockCombinedTierTotals,
@@ -29,6 +27,22 @@ import {
   type CartUnlockStatusResponse,
 } from '../shared/cartUnlock.ts';
 import type { CustomerMysterySession, ProductType } from '../shared/types.ts';
+import {
+  calculateDinoCartReward,
+  calculateDinoDiscountForProduct,
+  DINO_DEFAULT_CART_3PLUS_1500,
+  DINO_DEFAULT_CART_3PLUS_2500,
+  DINO_DEFAULT_CART_3PLUS_700,
+  DINO_DEFAULT_DISCOUNT_1500,
+  DINO_DEFAULT_DISCOUNT_2500,
+  DINO_DEFAULT_DISCOUNT_700,
+  getHighestDinoMilestone,
+  isPlausibleDinoRun,
+  type DinoCart3PlusConfig,
+  type DinoEligibleDressUnit,
+  type DinoRewardConfig,
+  type DinoRewardSummary,
+} from '../shared/dinoRunner.ts';
 
 const SETTINGS_KEY = 'zenze_cart_unlock_settings';
 
@@ -45,20 +59,27 @@ function normalizeMaxCap(raw: unknown): number | null {
   return Math.min(50000, Math.round(num));
 }
 
+function normalizeCart3PlusAmount(raw: unknown, fallback: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.min(50000, Math.round(num));
+}
+
 export function getCartUnlockSettings(): CartUnlockSettings {
+  const defaults: CartUnlockSettings = {
+    offerValidityHours: CART_UNLOCK_OFFER_TTL_HOURS,
+    applyDiscountToDelivery: false,
+    minGuaranteedRewardAfter7m: CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD,
+    maxRewardCap: null,
+    dinoCart3Plus700: DINO_DEFAULT_CART_3PLUS_700,
+    dinoCart3Plus1500: DINO_DEFAULT_CART_3PLUS_1500,
+    dinoCart3Plus2500: DINO_DEFAULT_CART_3PLUS_2500,
+  };
   try {
     const row = db
       .prepare(`SELECT value_json FROM admin_settings WHERE key = ?`)
       .get(SETTINGS_KEY) as { value_json: string } | undefined;
-    if (!row) {
-      return {
-        offerValidityHours: CART_UNLOCK_OFFER_TTL_HOURS,
-        applyDiscountToDelivery: false,
-        dailyLimit: CART_UNLOCK_DAILY_LIMIT,
-        minGuaranteedRewardAfter7m: CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD,
-        maxRewardCap: null,
-      };
-    }
+    if (!row) return defaults;
     const parsed = JSON.parse(row.value_json) as Partial<CartUnlockSettings>;
     const validity = Number(parsed.offerValidityHours);
     return {
@@ -67,22 +88,27 @@ export function getCartUnlockSettings(): CartUnlockSettings {
           ? Math.round(validity)
           : CART_UNLOCK_OFFER_TTL_HOURS,
       applyDiscountToDelivery: Boolean(parsed.applyDiscountToDelivery),
-      dailyLimit: CART_UNLOCK_DAILY_LIMIT,
       minGuaranteedRewardAfter7m:
         parsed.minGuaranteedRewardAfter7m !== undefined
           ? normalizeMinGuaranteed(parsed.minGuaranteedRewardAfter7m)
           : CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD,
       maxRewardCap:
         parsed.maxRewardCap !== undefined ? normalizeMaxCap(parsed.maxRewardCap) : null,
+      dinoCart3Plus700:
+        parsed.dinoCart3Plus700 !== undefined
+          ? normalizeCart3PlusAmount(parsed.dinoCart3Plus700, DINO_DEFAULT_CART_3PLUS_700)
+          : DINO_DEFAULT_CART_3PLUS_700,
+      dinoCart3Plus1500:
+        parsed.dinoCart3Plus1500 !== undefined
+          ? normalizeCart3PlusAmount(parsed.dinoCart3Plus1500, DINO_DEFAULT_CART_3PLUS_1500)
+          : DINO_DEFAULT_CART_3PLUS_1500,
+      dinoCart3Plus2500:
+        parsed.dinoCart3Plus2500 !== undefined
+          ? normalizeCart3PlusAmount(parsed.dinoCart3Plus2500, DINO_DEFAULT_CART_3PLUS_2500)
+          : DINO_DEFAULT_CART_3PLUS_2500,
     };
   } catch {
-    return {
-      offerValidityHours: CART_UNLOCK_OFFER_TTL_HOURS,
-      applyDiscountToDelivery: false,
-      dailyLimit: CART_UNLOCK_DAILY_LIMIT,
-      minGuaranteedRewardAfter7m: CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD,
-      maxRewardCap: null,
-    };
+    return defaults;
   }
 }
 
@@ -106,13 +132,27 @@ export function saveCartUnlockSettings(input: Partial<CartUnlockSettings>): Cart
     input.maxRewardCap !== undefined
       ? normalizeMaxCap(input.maxRewardCap)
       : current.maxRewardCap;
+  const dinoCart3Plus700 =
+    input.dinoCart3Plus700 !== undefined
+      ? normalizeCart3PlusAmount(input.dinoCart3Plus700, current.dinoCart3Plus700)
+      : current.dinoCart3Plus700;
+  const dinoCart3Plus1500 =
+    input.dinoCart3Plus1500 !== undefined
+      ? normalizeCart3PlusAmount(input.dinoCart3Plus1500, current.dinoCart3Plus1500)
+      : current.dinoCart3Plus1500;
+  const dinoCart3Plus2500 =
+    input.dinoCart3Plus2500 !== undefined
+      ? normalizeCart3PlusAmount(input.dinoCart3Plus2500, current.dinoCart3Plus2500)
+      : current.dinoCart3Plus2500;
 
   const next: CartUnlockSettings = {
     offerValidityHours,
     applyDiscountToDelivery,
-    dailyLimit: CART_UNLOCK_DAILY_LIMIT,
     minGuaranteedRewardAfter7m,
     maxRewardCap,
+    dinoCart3Plus700,
+    dinoCart3Plus1500,
+    dinoCart3Plus2500,
   };
   db.prepare(
     `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
@@ -259,7 +299,7 @@ export function expireStaleCartUnlockRecords(now: Date = new Date()): void {
       ).run(nowIso, durSec, tierLabel, Number(runRow.id));
     }
 
-    // Auto-fail stale unconfirmed 'launching' rows older than 60s without consuming any daily attempt
+    // Auto-fail stale unconfirmed 'launching' rows older than 60s and RELEASE their reserved game chance
     const staleLaunchCutoffIso = new Date(now.getTime() - 60_000).toISOString();
     const staleLaunches = db
       .prepare(
@@ -268,15 +308,18 @@ export function expireStaleCartUnlockRecords(now: Date = new Date()): void {
       )
       .all(staleLaunchCutoffIso) as Array<{ id: number; run_token: string }>;
     for (const st of staleLaunches) {
+      const staleId = Number(st.id);
+      releaseUnconsumedChanceForRun(staleId);
       db.prepare(
         `UPDATE zenze_cart_unlock_runs
          SET status = 'abandoned',
              launch_state = 'failed',
+             chance_id = NULL,
              discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
              is_paused = 0,
              updated_at = datetime('now')
          WHERE id = ? AND launch_state = 'launching'`
-      ).run(Number(st.id));
+      ).run(staleId);
       try {
         db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(
           String(st.run_token)
@@ -306,6 +349,17 @@ export function bindGuestCartUnlockRecordsToUser(sessionKey: string | undefined,
      WHERE session_key = ? AND user_id IS NULL`
   ).run(userId, cleanKey);
 
+  // Claim any guest cart-addition game chances safely on login/signup (unique event_id prevents conflicts)
+  try {
+    db.prepare(
+      `UPDATE zenze_dino_game_chances
+       SET user_id = ?
+       WHERE session_key = ? AND user_id IS NULL`
+    ).run(userId, cleanKey);
+  } catch {
+    // ignore if table not yet migrated
+  }
+
   // Merge guest daily game assignments into the authenticated user account without violating unique (user_id, assignment_date)
   const guestAssignments = db
     .prepare(`SELECT id, assignment_date FROM zenze_daily_game_assignments WHERE session_key = ? AND user_id IS NULL`)
@@ -322,6 +376,208 @@ export function bindGuestCartUnlockRecordsToUser(sessionKey: string | undefined,
       ).run(userId, ga.id);
     }
   }
+}
+
+export interface GameChanceBalances {
+  availableChances: number;
+  reservedChances: number;
+  consumedChances: number;
+  grantedChances: number;
+}
+
+export function getGameChanceBalances(userId: number | null, sessionKey: string): GameChanceBalances {
+  const cleanKey = String(sessionKey || '').trim();
+  if (!userId && !cleanKey) {
+    return { availableChances: 0, reservedChances: 0, consumedChances: 0, grantedChances: 0 };
+  }
+  const row = userId
+    ? (db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS avail,
+             SUM(CASE WHEN status = 'reserved' THEN 1 ELSE 0 END) AS resv,
+             SUM(CASE WHEN status = 'consumed' THEN 1 ELSE 0 END) AS cons,
+             SUM(CASE WHEN status IN ('available', 'reserved', 'consumed') THEN 1 ELSE 0 END) AS granted
+           FROM zenze_dino_game_chances
+           WHERE user_id = ?`
+        )
+        .get(userId) as { avail?: number; resv?: number; cons?: number; granted?: number } | undefined)
+    : (db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS avail,
+             SUM(CASE WHEN status = 'reserved' THEN 1 ELSE 0 END) AS resv,
+             SUM(CASE WHEN status = 'consumed' THEN 1 ELSE 0 END) AS cons,
+             SUM(CASE WHEN status IN ('available', 'reserved', 'consumed') THEN 1 ELSE 0 END) AS granted
+           FROM zenze_dino_game_chances
+           WHERE session_key = ? AND user_id IS NULL`
+        )
+        .get(cleanKey) as { avail?: number; resv?: number; cons?: number; granted?: number } | undefined);
+
+  return {
+    availableChances: Number(row?.avail || 0),
+    reservedChances: Number(row?.resv || 0),
+    consumedChances: Number(row?.cons || 0),
+    grantedChances: Number(row?.granted || 0),
+  };
+}
+
+function releaseUnconsumedChanceForRun(runId: number): boolean {
+  const info = db
+    .prepare(
+      `UPDATE zenze_dino_game_chances
+       SET status = 'available', run_id = NULL
+       WHERE run_id = ? AND status = 'reserved'`
+    )
+    .run(runId);
+  return info.changes > 0;
+}
+
+function consumeChanceForRunAtomic(runId: number, nowIso: string): boolean {
+  const chanceInfo = db
+    .prepare(
+      `UPDATE zenze_dino_game_chances
+       SET status = 'consumed', consumed_at = COALESCE(consumed_at, ?)
+       WHERE run_id = ? AND status = 'reserved'`
+    )
+    .run(nowIso, runId);
+  const runInfo = db
+    .prepare(
+      `UPDATE zenze_cart_unlock_runs
+       SET chance_consumed = 1, updated_at = datetime('now')
+       WHERE id = ? AND COALESCE(chance_consumed, 0) = 0`
+    )
+    .run(runId);
+  return chanceInfo.changes > 0 || runInfo.changes > 0;
+}
+
+export function grantCartGameChance(params: {
+  eventId: string;
+  userId?: number | null;
+  sessionKey: string;
+  productId: number;
+  reason: 'cart_add' | 'qty_increase';
+  deltaQty?: number;
+}): {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  granted: number;
+  duplicate: boolean;
+  balances: GameChanceBalances;
+} {
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+  if (!userId && !cleanKey) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Missing session key.',
+      granted: 0,
+      duplicate: false,
+      balances: { availableChances: 0, reservedChances: 0, consumedChances: 0, grantedChances: 0 },
+    };
+  }
+  if (userId && cleanKey) {
+    bindGuestCartUnlockRecordsToUser(cleanKey, userId);
+  }
+
+  const rawEventId = String(params.eventId || '').trim();
+  if (!rawEventId || rawEventId.length > 120 || !/^[a-zA-Z0-9_.:-]+$/.test(rawEventId)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Invalid event ID.',
+      granted: 0,
+      duplicate: false,
+      balances: getGameChanceBalances(userId, cleanKey),
+    };
+  }
+
+  const productId = Number(params.productId);
+  if (!Number.isInteger(productId) || productId <= 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Invalid product ID.',
+      granted: 0,
+      duplicate: false,
+      balances: getGameChanceBalances(userId, cleanKey),
+    };
+  }
+
+  const reason = params.reason === 'qty_increase' ? 'qty_increase' : params.reason === 'cart_add' ? 'cart_add' : null;
+  if (!reason) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Invalid chance reason.',
+      granted: 0,
+      duplicate: false,
+      balances: getGameChanceBalances(userId, cleanKey),
+    };
+  }
+
+  const deltaQty =
+    params.deltaQty === undefined ? 1 : Math.floor(Number(params.deltaQty));
+  if (!Number.isFinite(deltaQty) || deltaQty < 1 || deltaQty > 20) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Quantity increase must be between 1 and 20.',
+      granted: 0,
+      duplicate: false,
+      balances: getGameChanceBalances(userId, cleanKey),
+    };
+  }
+
+  const snap = getProductEligibilitySnapshot(productId, userId);
+  if (!snap) {
+    return {
+      ok: true,
+      granted: 0,
+      duplicate: false,
+      balances: getGameChanceBalances(userId, cleanKey),
+    };
+  }
+
+  let granted = 0;
+  let duplicate = false;
+  const nowIso = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const insertStmt = db.prepare(
+      `INSERT OR IGNORE INTO zenze_dino_game_chances (
+         event_id, user_id, session_key, product_id, reason, delta_qty, status, created_at
+       ) VALUES (?, ?, ?, ?, ?, 1, 'available', ?)`
+    );
+    const countToInsert = reason === 'cart_add' ? 1 : deltaQty;
+    for (let i = 0; i < countToInsert; i += 1) {
+      const unitEventId = countToInsert === 1 ? rawEventId : `${rawEventId}:${i}`;
+      const info = insertStmt.run(unitEventId, userId, cleanKey, productId, reason, nowIso);
+      if (info.changes > 0) {
+        granted += 1;
+      } else {
+        duplicate = true;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  return {
+    ok: true,
+    granted,
+    duplicate: granted === 0 && duplicate,
+    balances: getGameChanceBalances(userId, cleanKey),
+  };
 }
 
 interface DailyGameAssignmentRow {
@@ -505,7 +761,7 @@ function resolveLockedDailyGameRow(params: {
     ).run(
       Number(replacement.id),
       String(replacement.title || 'ZENZE Game'),
-      String(replacement.engine_key || 'mystery_shuffled'),
+      String(replacement.engine_key || 'dino_runner'),
       String(replacement.engine_ref || ''),
       attemptsUsed,
       existing.id
@@ -569,11 +825,13 @@ function hydrateRewardRow(row: Record<string, unknown>): CartUnlockRewardItem {
     rewardMultiplier: Number(row.reward_multiplier || 0),
     discountTier: String(row.discount_tier || ''),
     rewardSource:
-      String(row.reward_source || 'completion') === 'after_7m'
-        ? 'after_7m'
-        : String(row.reward_source || 'completion') === 'daily_limit_bonus'
-          ? 'daily_limit_bonus'
-          : 'completion',
+      String(row.reward_source || 'completion') === 'dino_runner'
+        ? 'dino_runner'
+        : String(row.reward_source || 'completion') === 'after_7m'
+          ? 'after_7m'
+          : String(row.reward_source || 'completion') === 'daily_limit_bonus'
+            ? 'daily_limit_bonus'
+            : 'completion',
     variantId: row.variant_id != null ? Number(row.variant_id) : null,
     sizeCode: String(row.size_code || ''),
     colorName: String(row.color_name || ''),
@@ -797,7 +1055,7 @@ function hydrateRunRow(row: Record<string, unknown>, nowMs: number = Date.now())
         ? Number(row.selected_game_id)
         : null,
     selectedGameTitle: String(row.selected_game_title || ''),
-    selectedGameEngineKey: (String(row.selected_game_engine_key || 'mystery_shuffled') as GameEngineKey),
+    selectedGameEngineKey: (String(row.selected_game_engine_key || 'dino_runner') as GameEngineKey),
     selectedGameEngineRef: String(row.selected_game_engine_ref || ''),
     primaryProductId: Number(row.primary_product_id),
     primaryProductSlug: String(row.primary_product_slug),
@@ -821,6 +1079,16 @@ function hydrateRunRow(row: Record<string, unknown>, nowMs: number = Date.now())
         : null,
     discountTier: String(row.discount_tier || ''),
     rewardMultiplier: Number(row.reward_multiplier || 0),
+    dinoScore: Math.max(0, Math.floor(Number(row.dino_score || 0))),
+    dinoMilestone: Math.max(0, Math.floor(Number(row.dino_milestone || 0))),
+    dinoRewardSummary:
+      String(row.selected_game_engine_key || 'dino_runner') === 'dino_runner' && status === 'completed'
+        ? computeDinoSummaryForSnapshot({
+            verifiedScore: Math.max(0, Math.floor(Number(row.dino_score || 0))),
+            items: cartSnapshot,
+            userId: row.user_id ? Number(row.user_id) : null,
+          })
+        : null,
     rewards: rewardRows.map(hydrateRewardRow),
     deathCount: Number(row.death_count || 0),
     reviveCount: Math.max(0, Number(row.revive_count || 0)),
@@ -846,6 +1114,40 @@ interface ProductEligibilitySnapshot {
     after7m: number;
     hasExplicitBands: boolean;
   };
+  dinoRewards: DinoRewardConfig;
+}
+
+function getDinoRewardConfigFromRow(prod: Record<string, unknown>): DinoRewardConfig {
+  const enabled =
+    Boolean(prod.tasks_enabled) &&
+    (prod.dino_reward_enabled === undefined || prod.dino_reward_enabled === null
+      ? true
+      : Number(prod.dino_reward_enabled) !== 0);
+  const discountAt700 =
+    prod.dino_discount_700 === undefined || prod.dino_discount_700 === null
+      ? DINO_DEFAULT_DISCOUNT_700
+      : Math.max(0, Math.round(Number(prod.dino_discount_700)));
+  const discountAt1500 =
+    prod.dino_discount_1500 === undefined || prod.dino_discount_1500 === null
+      ? DINO_DEFAULT_DISCOUNT_1500
+      : Math.max(0, Math.round(Number(prod.dino_discount_1500)));
+  const discountAt2500 =
+    prod.dino_discount_2500 === undefined || prod.dino_discount_2500 === null
+      ? DINO_DEFAULT_DISCOUNT_2500
+      : Math.max(0, Math.round(Number(prod.dino_discount_2500)));
+  const maxDiscount =
+    prod.dino_max_discount === undefined ||
+    prod.dino_max_discount === null ||
+    Number(prod.dino_max_discount) <= 0
+      ? null
+      : Math.max(0, Math.round(Number(prod.dino_max_discount)));
+  return {
+    enabled,
+    discountAt700,
+    discountAt1500,
+    discountAt2500,
+    maxDiscount,
+  };
 }
 
 function getProductEligibilitySnapshot(productId: number, userId: number | null): ProductEligibilitySnapshot | null {
@@ -854,6 +1156,9 @@ function getProductEligibilitySnapshot(productId: number, userId: number | null)
     .get(productId) as Record<string, unknown> | undefined;
   if (!prod) return null;
   if (!Boolean(prod.tasks_enabled)) return null;
+
+  const dinoRewards = getDinoRewardConfigFromRow(prod);
+  if (!dinoRewards.enabled) return null;
 
   const settings = getCartUnlockSettings();
   const normalBreakdown = calculateCustomerPriceBreakdown({
@@ -892,12 +1197,19 @@ function getProductEligibilitySnapshot(productId: number, userId: number | null)
     adminSpecialPrice = Math.min(normalPrice, Math.max(0, specialBreakdown.unitTotal));
   }
 
-  if (hasExplicitBands) {
+  const maxDinoDiscount = Math.max(
+    calculateDinoDiscountForProduct(700, dinoRewards, normalPrice).discount,
+    calculateDinoDiscountForProduct(1500, dinoRewards, normalPrice).discount,
+    calculateDinoDiscountForProduct(2500, dinoRewards, normalPrice).discount
+  );
+
+  if (maxDinoDiscount > 0) {
+    adminSpecialPrice = Math.max(0, normalPrice - maxDinoDiscount);
+  } else if (hasExplicitBands) {
     const maxBandDiscount = Math.max(under2m, between2And5m, between5And6m, between6And7m, after7m);
     if (maxBandDiscount <= 0 && settings.minGuaranteedRewardAfter7m <= 0) return null;
     adminSpecialPrice = Math.max(0, normalPrice - maxBandDiscount);
   } else if (adminSpecialPrice <= 0 || adminSpecialPrice >= normalPrice) {
-    // Allow product with tasks_enabled=1 to participate when guaranteed full-5:00 reward is enabled
     if (settings.minGuaranteedRewardAfter7m <= 0) return null;
     adminSpecialPrice = normalPrice;
   }
@@ -917,6 +1229,7 @@ function getProductEligibilitySnapshot(productId: number, userId: number | null)
       after7m,
       hasExplicitBands,
     },
+    dinoRewards,
   };
 }
 
@@ -1095,10 +1408,17 @@ export function calculateCartUnlockDiscountForLine(params: {
   reward: CartUnlockRewardItem | null;
 } {
   const qty = Math.max(1, Math.floor(params.quantity || 1));
+  // Dino Runner rewards are evaluated strictly at the cart level via calculateDinoCartDiscountForCaller
+  // (never summed or multiplied per line). Only legacy non-Dino rewards flow through line calculation.
   const rewards = getActiveCartUnlockRewardsForCaller({
     userId: params.userId,
     sessionKey: params.sessionKey,
-  }).filter((r) => r.productId === Number(params.productId) && r.quantityAvailable > 0);
+  }).filter(
+    (r) =>
+      r.rewardSource !== 'dino_runner' &&
+      r.productId === Number(params.productId) &&
+      r.quantityAvailable > 0
+  );
 
   if (rewards.length === 0) {
     return { discountedUnits: 0, totalDiscount: 0, discountPerUnit: 0, reward: null };
@@ -1107,6 +1427,7 @@ export function calculateCartUnlockDiscountForLine(params: {
   let remaining = qty;
   let totalDiscount = 0;
   let discountedUnits = 0;
+
   for (const r of rewards) {
     if (remaining <= 0) break;
     const take = Math.min(remaining, r.quantityAvailable);
@@ -1515,13 +1836,13 @@ export function getCartUnlockStatus(params: {
   }
   const dayKey = getKolkataDayKey(now);
   const usedToday = countUsedAttemptsToday(userId, cleanKey, dayKey);
-  const remainingToday = Math.max(0, CART_UNLOCK_DAILY_LIMIT - usedToday);
+  const chanceBalances = getGameChanceBalances(userId, cleanKey);
   const assignedRow = syncDailyGameAssignmentAttempts(userId, cleanKey, dayKey, usedToday);
   const dailyAssignedGame: CartUnlockDailyGameAssignment | null = assignedRow
     ? {
         gameId: Number(assignedRow.game_id),
         title: String(assignedRow.game_title || 'ZENZE Game'),
-        engineKey: String(assignedRow.game_engine_key || 'mystery_shuffled') as GameEngineKey,
+        engineKey: String(assignedRow.game_engine_key || 'dino_runner') as GameEngineKey,
         assignmentDate: String(assignedRow.assignment_date),
         attemptsUsed: usedToday,
       }
@@ -1529,26 +1850,6 @@ export function getCartUnlockStatus(params: {
 
   const snapshot = normalizeCartSnapshot(params.cartSnapshot, params.productIds);
   const qtyByProduct = aggregateQtyByProduct(snapshot);
-
-  // Automatic guaranteed ₹50 reward when all 7 daily attempts have been consumed
-  let dailyBonusUnlocked = false;
-  let dailyBonusAmount = settings.minGuaranteedRewardAfter7m;
-  let dailyBonusMessage: string | null = null;
-  if (remainingToday <= 0) {
-    const bonusRes = ensureDailyLimitGuaranteedReward({
-      userId,
-      sessionKey: cleanKey,
-      dayKey,
-      snapshot,
-      now,
-      settings,
-    });
-    dailyBonusUnlocked = bonusRes.unlocked;
-    dailyBonusAmount = bonusRes.amount;
-    if (dailyBonusUnlocked) {
-      dailyBonusMessage = formatDailyBonusMessage(dailyBonusAmount);
-    }
-  }
 
   const activeUnitCounts = getActiveUnitCountsByProduct({ userId, sessionKey: cleanKey });
   const legacyBlocked = getBlockedProductIdsForDuplicateGuard({ userId, sessionKey: cleanKey });
@@ -1574,21 +1875,23 @@ export function getCartUnlockStatus(params: {
 
     eligibleProductIds.push(pid);
     const isLegacyBlocked = legacyBlocked.has(pid);
-    const coveredQty = isLegacyBlocked ? qty : (activeUnitCounts.get(pid) || 0);
-    const newUnits = isLegacyBlocked ? 0 : Math.max(0, qty - coveredQty);
+    const existingRewardUnits = activeUnitCounts.get(pid) || 0;
+    // For Dino Runner: each distinct eligible dress earns AT MOST 1 milestone reward (never multiplied by qty)
+    const coveredQty = isLegacyBlocked ? 1 : existingRewardUnits > 0 ? 1 : 0;
+    const newUnits = isLegacyBlocked || existingRewardUnits > 0 ? 0 : 1;
 
     if (coveredQty > 0) {
       alreadyRewardedProductIds.push(pid);
     }
     if (newUnits > 0) {
       unrewardedEligibleProductIds.push(pid);
-      unrewardedEligibleUnits += newUnits;
+      unrewardedEligibleUnits += 1;
     }
 
     const imgRow = imgStmt.get(pid) as { image_url: string } | undefined;
-    const under2mCalc = computeProductRewardForBand(snap, 60, false, settings);
-    const midCalc = computeProductRewardForBand(snap, 180, false, settings);
-    const lateCalc = computeProductRewardForBand(snap, 270, false, settings);
+    const at700Calc = calculateDinoDiscountForProduct(700, snap.dinoRewards, snap.normalPrice);
+    const at1500Calc = calculateDinoDiscountForProduct(1500, snap.dinoRewards, snap.normalPrice);
+    const at2500Calc = calculateDinoDiscountForProduct(2500, snap.dinoRewards, snap.normalPrice);
     const after7Calc = computeProductRewardForBand(snap, null, true, settings);
 
     eligibleDressPreviews.push({
@@ -1598,26 +1901,31 @@ export function getCartUnlockStatus(params: {
       normalPrice: Math.round(snap.normalPrice),
       quantity: qty,
       unrewardedQty: newUnits,
-      under2m: under2mCalc.discountPerUnit,
-      between2And5m: midCalc.discountPerUnit,
-      between5And7m: lateCalc.discountPerUnit,
+      under2m: at2500Calc.discount,
+      between2And5m: at1500Calc.discount,
+      between5And7m: at700Calc.discount,
       after7m: after7Calc.discountPerUnit,
+      dinoEnabled: snap.dinoRewards.enabled,
+      at700: at700Calc.discount,
+      at1500: at1500Calc.discount,
+      at2500: at2500Calc.discount,
+      maxDiscount: snap.dinoRewards.maxDiscount,
     });
   }
 
-  // Expose published games count without leaking game selection requirements to customer cart UI
+  // Expose published games count (only ZENZE DINO RUNNER)
   if (eligibleProductIds.length > 0) {
     for (const gameRow of publishedGameRows) {
       const gid = Number(gameRow.id);
       availableGamesMap.set(gid, {
         gameId: gid,
         slug: String(gameRow.slug || ''),
-        title: String(gameRow.title || 'ZENZE Game'),
+        title: String(gameRow.title || 'ZENZE DINO RUNNER'),
         coverImageUrl: String(gameRow.cover_image_url || ''),
         description: String(gameRow.description || ''),
-        category: String(gameRow.category || ''),
-        engineKey: (String(gameRow.engine_key || 'mystery_shuffled') as GameEngineKey),
-        engineRef: String(gameRow.engine_ref || ''),
+        category: String(gameRow.category || '3D Endless Runner'),
+        engineKey: 'dino_runner',
+        engineRef: '',
         eligibleProductIds: [...eligibleProductIds],
         unrewardedProductIds: [...unrewardedEligibleProductIds],
         alreadyRewardedProductIds: [...alreadyRewardedProductIds],
@@ -1635,17 +1943,18 @@ export function getCartUnlockStatus(params: {
     eligibleDressPreviews.some((d) => d.unrewardedQty > 0)
       ? eligibleDressPreviews.filter((d) => d.unrewardedQty > 0)
       : eligibleDressPreviews;
+  // IMPORTANT: Sum each eligible dress ONCE (never multiply reward by item quantity)
   const combinedTierTotals: CartUnlockCombinedTierTotals = previewSource.reduce(
-    (acc, d) => {
-      const mult = d.unrewardedQty > 0 ? d.unrewardedQty : d.quantity;
-      return {
-        under2m: acc.under2m + d.under2m * mult,
-        between2And5m: acc.between2And5m + d.between2And5m * mult,
-        between5And7m: acc.between5And7m + d.between5And7m * mult,
-        originalTotal: acc.originalTotal + d.normalPrice * mult,
-      };
-    },
-    { under2m: 0, between2And5m: 0, between5And7m: 0, originalTotal: 0 }
+    (acc, d) => ({
+      under2m: acc.under2m + (d.at2500 ?? d.under2m),
+      between2And5m: acc.between2And5m + (d.at1500 ?? d.between2And5m),
+      between5And7m: acc.between5And7m + (d.at700 ?? d.between5And7m),
+      at700: (acc.at700 ?? 0) + (d.at700 ?? 0),
+      at1500: (acc.at1500 ?? 0) + (d.at1500 ?? 0),
+      at2500: (acc.at2500 ?? 0) + (d.at2500 ?? 0),
+      originalTotal: acc.originalTotal + d.normalPrice * d.quantity,
+    }),
+    { under2m: 0, between2And5m: 0, between5And7m: 0, at700: 0, at1500: 0, at2500: 0, originalTotal: 0 }
   );
 
   // Global rule: NEVER expose old active or paused game sessions to customers for resume/recovery.
@@ -1657,25 +1966,23 @@ export function getCartUnlockStatus(params: {
   let startDisabledReason: string | null = null;
   let exhaustedMessage: string | null = null;
 
-  if (remainingToday <= 0) {
-    exhaustedMessage = dailyBonusMessage || CART_UNLOCK_EXHAUSTED_MESSAGE;
-    canStartNewRun = false;
-    startDisabledReason = exhaustedMessage;
-  } else if (!hasPublishedGames) {
+  if (!hasPublishedGames) {
     canStartNewRun = false;
     startDisabledReason = 'No published ZENZE UNLOCK games are currently available.';
   } else if (eligibleProductIds.length === 0) {
     canStartNewRun = false;
     startDisabledReason = 'Add an eligible ready-made dress to your cart to unlock an offer.';
-  } else if (unrewardedEligibleUnits === 0) {
+  } else if (chanceBalances.availableChances <= 0) {
     canStartNewRun = false;
-    startDisabledReason = 'All eligible units in your cart already have valid unlocked offers. Add a new dress or quantity to play again.';
+    exhaustedMessage = CART_UNLOCK_NO_CHANCES_MESSAGE;
+    startDisabledReason = CART_UNLOCK_NO_CHANCES_MESSAGE;
   }
 
   return {
-    dailyLimit: CART_UNLOCK_DAILY_LIMIT,
-    usedToday,
-    remainingToday,
+    availableChances: chanceBalances.availableChances,
+    grantedChances: chanceBalances.grantedChances,
+    consumedChances: chanceBalances.consumedChances,
+    reservedChances: chanceBalances.reservedChances,
     dayKey,
     serverNow: now.toISOString(),
     offerValidityHours: settings.offerValidityHours,
@@ -1697,10 +2004,15 @@ export function getCartUnlockStatus(params: {
     canStartNewRun,
     startDisabledReason,
     exhaustedMessage,
-    dailyBonusUnlocked,
-    dailyBonusAmount,
-    dailyBonusMessage,
     dailyAssignedGame,
+    dinoCart3Plus700: settings.dinoCart3Plus700,
+    dinoCart3Plus1500: settings.dinoCart3Plus1500,
+    dinoCart3Plus2500: settings.dinoCart3Plus2500,
+    dinoRewardSummary: calculateDinoCartDiscountForCaller({
+      userId,
+      sessionKey: cleanKey,
+      items: snapshot.map((s) => ({ productId: s.productId, quantity: s.quantity })),
+    }).summary,
   };
 }
 
@@ -1730,13 +2042,13 @@ export function startCartUnlockRun(params: {
   }
   const dayKey = getKolkataDayKey(now);
 
-  // Global rule: Never resume or continue an old active/paused session.
-  // Any leftover open confirmed run (from refresh, closed tab, navigation away, or disconnect)
-  // is permanently marked abandoned while its daily attempt stays consumed.
+  // Global rule: No daily attempt limit. Check available cart-addition game chances instead.
+  // Release any leftover open confirmed run (from refresh, closed tab, or disconnect) so a fresh session starts.
   const leftoverActive = findActiveRun(userId, cleanKey);
   if (leftoverActive) {
     const leftoverId = Number(leftoverActive.id);
     const leftoverToken = String(leftoverActive.run_token || '');
+    consumeChanceForRunAtomic(leftoverId, now.toISOString());
     db.prepare(
       `UPDATE zenze_cart_unlock_runs
        SET status = 'abandoned',
@@ -1763,23 +2075,7 @@ export function startCartUnlockRun(params: {
     }
   }
 
-  // Enforce daily attempt limit before product-bucket selection so exhausted users always get 429 + bonus offer
-  if (countUsedAttemptsToday(userId, cleanKey, dayKey) >= CART_UNLOCK_DAILY_LIMIT) {
-    const exhaustedStatus = getCartUnlockStatus({
-      userId,
-      sessionKey: cleanKey,
-      productIds: params.productIds,
-      cartSnapshot: params.cartSnapshot,
-    });
-    return {
-      ok: false,
-      statusCode: 429,
-      error: exhaustedStatus.dailyBonusMessage || CART_UNLOCK_EXHAUSTED_MESSAGE,
-      status: exhaustedStatus,
-    };
-  }
-
-  // Atomic selection strictly scoped to eligible products assigned to the selected game
+  // Atomic selection strictly scoped to eligible products in the cart
   const incomingSnapshot = normalizeCartSnapshot(params.cartSnapshot, params.productIds);
   const qtyByProduct = aggregateQtyByProduct(incomingSnapshot);
   const activeUnitCounts = getActiveUnitCountsByProduct({ userId, sessionKey: cleanKey });
@@ -1805,49 +2101,35 @@ export function startCartUnlockRun(params: {
     };
   }
 
-  // Collect ALL unrewarded eligible dresses in cart into a single session snapshot
+  // Collect ALL eligible dresses in cart into a single session snapshot (allow replay with a newly granted chance)
   let primarySnap: ProductEligibilitySnapshot | null = null;
   const eligibleUnitSnapshot: CartUnlockSnapshotItem[] = [];
 
   for (const [pid, qty] of qtyByProduct.entries()) {
-    if (legacyBlocked.has(pid)) continue;
     const snap = getProductEligibilitySnapshot(pid, userId);
     if (!snap) continue;
-    const coveredQty = activeUnitCounts.get(pid) || 0;
-    const unrewardedQty = Math.max(0, qty - coveredQty);
-    if (unrewardedQty <= 0) continue;
-
     if (!primarySnap) primarySnap = snap;
     const matchingLines = incomingSnapshot.filter((i) => i.productId === pid);
-    let rem = unrewardedQty;
     if (matchingLines.length > 0) {
       for (const line of matchingLines) {
-        if (rem <= 0) break;
-        const take = Math.min(rem, Math.max(1, line.quantity));
         eligibleUnitSnapshot.push({
           productId: pid,
           variantId: line.variantId ?? null,
           sizeCode: line.sizeCode || '',
           colorName: line.colorName || '',
-          quantity: take,
+          quantity: Math.max(1, line.quantity),
         });
-        rem -= take;
       }
     } else {
-      eligibleUnitSnapshot.push({ productId: pid, quantity: unrewardedQty });
+      eligibleUnitSnapshot.push({ productId: pid, quantity: Math.max(1, qty) });
     }
   }
 
   if (!primarySnap || eligibleUnitSnapshot.length === 0) {
-    const anyEligible = Array.from(qtyByProduct.keys()).some(
-      (pid) => getProductEligibilitySnapshot(pid, userId) !== null
-    );
     return {
       ok: false,
       statusCode: 400,
-      error: anyEligible
-        ? 'All eligible units in your cart already have valid unlocked offers. Add a new eligible dress or quantity to start another attempt.'
-        : 'Add at least one eligible ready-made dress to your cart before starting ZENZE UNLOCK.',
+      error: 'Add at least one eligible ready-made dress to your cart before starting ZENZE UNLOCK.',
       status: getCartUnlockStatus({
         userId,
         sessionKey: cleanKey,
@@ -1864,24 +2146,71 @@ export function startCartUnlockRun(params: {
   const eligibleIds = Array.from(new Set(eligibleUnitSnapshot.map((s) => s.productId)));
 
   let selectedGameId = 0;
-  let selectedGameTitle = 'ZENZE Game';
-  let selectedGameEngineKey: GameEngineKey = 'mystery_shuffled';
+  let selectedGameTitle = 'ZENZE DINO RUNNER';
+  let selectedGameEngineKey: GameEngineKey = 'dino_runner';
   let selectedGameEngineRef = '';
   let noGameAvailable = false;
-  let limitExceeded = false;
+  let noChancesAvailable = false;
   let concurrentActive: Record<string, unknown> | undefined;
 
   db.exec('BEGIN IMMEDIATE');
   try {
     concurrentActive = findActiveRun(userId, cleanKey);
     if (!concurrentActive) {
-      const usedNow = countUsedAttemptsToday(userId, cleanKey, dayKey);
-      if (usedNow >= CART_UNLOCK_DAILY_LIMIT) {
-        limitExceeded = true;
+      // Clear any previous stale unconfirmed 'launching' rows for this caller and release their reserved chances
+      const prevLaunching = userId
+        ? (db
+            .prepare(`SELECT id, run_token FROM zenze_cart_unlock_runs WHERE user_id = ? AND launch_state = 'launching'`)
+            .all(userId) as Array<{ id: number; run_token: string }>)
+        : (db
+            .prepare(
+              `SELECT id, run_token FROM zenze_cart_unlock_runs
+               WHERE session_key = ? AND user_id IS NULL AND launch_state = 'launching'`
+            )
+            .all(cleanKey) as Array<{ id: number; run_token: string }>);
+      for (const pl of prevLaunching) {
+        const prevId = Number(pl.id);
+        releaseUnconsumedChanceForRun(prevId);
+        db.prepare(
+          `UPDATE zenze_cart_unlock_runs
+           SET status = 'abandoned',
+               launch_state = 'failed',
+               chance_id = NULL,
+               discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
+               is_paused = 0,
+               updated_at = datetime('now')
+           WHERE id = ? AND launch_state = 'launching'`
+        ).run(prevId);
+        try {
+          db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(
+            String(pl.run_token)
+          );
+        } catch {
+          // ignore if table not initialized yet
+        }
+      }
+
+      // Atomically claim one available cart-addition game chance (no daily limit!)
+      const availableChance = userId
+        ? (db
+            .prepare(
+              `SELECT id FROM zenze_dino_game_chances
+               WHERE user_id = ? AND status = 'available' AND run_id IS NULL
+               ORDER BY id ASC LIMIT 1`
+            )
+            .get(userId) as { id: number } | undefined)
+        : (db
+            .prepare(
+              `SELECT id FROM zenze_dino_game_chances
+               WHERE session_key = ? AND user_id IS NULL AND status = 'available' AND run_id IS NULL
+               ORDER BY id ASC LIMIT 1`
+            )
+            .get(cleanKey) as { id: number } | undefined);
+
+      if (!availableChance) {
+        noChancesAvailable = true;
       } else {
-        // Atomically enforce the 24-hour / Asia/Kolkata daily game lock on the backend.
-        // Once assigned for today, every remaining attempt MUST launch the exact same game
-        // (as a brand-new session) regardless of exits, refreshes, closes, or client-supplied gameId.
+        const usedNow = countUsedAttemptsToday(userId, cleanKey, dayKey);
         const selectedGameRow = resolveLockedDailyGameRow({
           userId,
           sessionKey: cleanKey,
@@ -1895,69 +2224,52 @@ export function startCartUnlockRun(params: {
         } else {
           selectedGameId = Number(selectedGameRow.id);
           selectedGameTitle = String(selectedGameRow.title || 'ZENZE Game');
-          selectedGameEngineKey = String(selectedGameRow.engine_key || 'mystery_shuffled') as GameEngineKey;
+          selectedGameEngineKey = String(selectedGameRow.engine_key || 'dino_runner') as GameEngineKey;
           selectedGameEngineRef = String(selectedGameRow.engine_ref || '');
 
-          // Clear any previous stale unconfirmed 'launching' rows for this caller
-          const prevLaunching = userId
-            ? (db
-                .prepare(`SELECT id, run_token FROM zenze_cart_unlock_runs WHERE user_id = ? AND launch_state = 'launching'`)
-                .all(userId) as Array<{ id: number; run_token: string }>)
-            : (db
-                .prepare(
-                  `SELECT id, run_token FROM zenze_cart_unlock_runs
-                   WHERE session_key = ? AND user_id IS NULL AND launch_state = 'launching'`
-                )
-                .all(cleanKey) as Array<{ id: number; run_token: string }>);
-          for (const pl of prevLaunching) {
-            db.prepare(
-              `UPDATE zenze_cart_unlock_runs
-               SET status = 'abandoned',
-                   launch_state = 'failed',
-                   discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
-                   is_paused = 0,
-                   updated_at = datetime('now')
-               WHERE id = ? AND launch_state = 'launching'`
-            ).run(Number(pl.id));
-            try {
-              db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(
-                String(pl.run_token)
-              );
-            } catch {
-              // ignore if table not initialized yet
-            }
+          // Insert fresh session with status='active', launch_state='launching', chance_id linked & unconsumed.
+          const insertRes = db
+            .prepare(
+              `INSERT INTO zenze_cart_unlock_runs (
+                run_token, user_id, session_key, day_key, cart_id,
+                selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref,
+                primary_product_id, primary_product_slug, eligible_product_ids_json,
+                cart_snapshot_json, mystery_session_key, status, launch_state, is_paused, paused_remaining_sec,
+                duration_limit_sec, started_at, expires_at, chance_id, chance_consumed
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'launching', 1, ?, ?, ?, ?, ?, 0)`
+            )
+            .run(
+              runToken,
+              userId,
+              cleanKey,
+              dayKey,
+              cleanCartId,
+              selectedGameId,
+              selectedGameTitle,
+              selectedGameEngineKey,
+              selectedGameEngineRef,
+              primarySnap.productId,
+              primarySnap.slug,
+              JSON.stringify(eligibleIds),
+              JSON.stringify(eligibleUnitSnapshot),
+              mysterySessionKey,
+              CART_UNLOCK_DURATION_SECONDS,
+              CART_UNLOCK_DURATION_SECONDS,
+              startedAt,
+              expiresAt,
+              Number(availableChance.id)
+            );
+          const createdRunId = Number(insertRes.lastInsertRowid);
+          const reserveRes = db
+            .prepare(
+              `UPDATE zenze_dino_game_chances
+               SET status = 'reserved', run_id = ?
+               WHERE id = ? AND status = 'available' AND run_id IS NULL`
+            )
+            .run(createdRunId, Number(availableChance.id));
+          if (reserveRes.changes !== 1) {
+            throw new Error('Could not reserve game chance atomically.');
           }
-
-          // Insert fresh session with status='active' (satisfies SQLite CHECK constraint), launch_state='launching',
-          // fresh timer (300s), and zero carried-over gameplay progress.
-          db.prepare(
-            `INSERT INTO zenze_cart_unlock_runs (
-              run_token, user_id, session_key, day_key, cart_id,
-              selected_game_id, selected_game_title, selected_game_engine_key, selected_game_engine_ref,
-              primary_product_id, primary_product_slug, eligible_product_ids_json,
-              cart_snapshot_json, mystery_session_key, status, launch_state, is_paused, paused_remaining_sec,
-              duration_limit_sec, started_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'launching', 1, ?, ?, ?, ?)`
-          ).run(
-            runToken,
-            userId,
-            cleanKey,
-            dayKey,
-            cleanCartId,
-            selectedGameId,
-            selectedGameTitle,
-            selectedGameEngineKey,
-            selectedGameEngineRef,
-            primarySnap.productId,
-            primarySnap.slug,
-            JSON.stringify(eligibleIds),
-            JSON.stringify(eligibleUnitSnapshot),
-            mysterySessionKey,
-            CART_UNLOCK_DURATION_SECONDS,
-            CART_UNLOCK_DURATION_SECONDS,
-            startedAt,
-            expiresAt
-          );
         }
       }
     }
@@ -1990,9 +2302,11 @@ export function startCartUnlockRun(params: {
     const prod = db
       .prepare(`SELECT * FROM products WHERE id = ? AND is_published = 1`)
       .get(run.primaryProductId) as Record<string, unknown> | undefined;
+    const runEngineStr = String(run.selectedGameEngineKey || 'dino_runner');
     const isStandalone3D =
-      run.selectedGameEngineKey === 'grand_meridian' ||
-      run.selectedGameEngineKey === 'survival_sprint';
+      runEngineStr === 'dino_runner' ||
+      runEngineStr === 'grand_meridian' ||
+      runEngineStr === 'survival_sprint';
     const session =
       !isStandalone3D && prod
         ? buildCustomerMysterySessionResponse({
@@ -2015,23 +2329,25 @@ export function startCartUnlockRun(params: {
     };
   }
 
-  if (limitExceeded) {
-    const exhaustedStatus = getCartUnlockStatus({
-      userId,
-      sessionKey: cleanKey,
-      productIds: params.productIds,
-      cartSnapshot: params.cartSnapshot,
-    });
+  if (noChancesAvailable) {
     return {
       ok: false,
-      statusCode: 429,
-      error: exhaustedStatus.dailyBonusMessage || CART_UNLOCK_EXHAUSTED_MESSAGE,
-      status: exhaustedStatus,
+      statusCode: 400,
+      error: CART_UNLOCK_NO_CHANCES_MESSAGE,
+      status: getCartUnlockStatus({
+        userId,
+        sessionKey: cleanKey,
+        productIds: params.productIds,
+        cartSnapshot: params.cartSnapshot,
+      }),
     };
   }
 
+  const selectedEngineStr = String(selectedGameEngineKey || 'dino_runner');
   const session =
-    selectedGameEngineKey === 'grand_meridian' || selectedGameEngineKey === 'survival_sprint'
+    selectedEngineStr === 'dino_runner' ||
+    selectedEngineStr === 'grand_meridian' ||
+    selectedEngineStr === 'survival_sprint'
       ? undefined
       : buildCustomerMysterySessionResponse({
           productRow: primarySnap.productRow,
@@ -2114,60 +2430,43 @@ export function confirmCartUnlockLaunch(params: {
           // Idempotent: reconnect/refresh/duplicate callback MUST NOT reset timer or add another attempt
           alreadyActive = true;
         } else if (launchState === 'launching') {
-          const usedNow = countUsedAttemptsToday(effectiveUserId, effectiveSessionKey, dayKey);
-          if (usedNow >= CART_UNLOCK_DAILY_LIMIT) {
-            db.prepare(
-              `UPDATE zenze_cart_unlock_runs
-               SET status = 'abandoned',
-                   launch_state = 'failed',
-                   discount_tier = 'DAILY_LIMIT_REACHED',
-                   is_paused = 0,
-                   updated_at = datetime('now')
-               WHERE id = ? AND launch_state = 'launching'`
-            ).run(Number(row.id));
-            try {
-              db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(token);
-            } catch {
-              // ignore
-            }
-            errCode = 429;
-            errMsg = CART_UNLOCK_EXHAUSTED_MESSAGE;
-          } else {
-            const durSec = Math.max(1, Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS));
-            const expiresIso = new Date(now.getTime() + durSec * 1000).toISOString();
-            db.prepare(
-              `UPDATE zenze_cart_unlock_runs
-               SET status = 'active',
-                   launch_state = 'confirmed',
-                   day_key = ?,
-                   is_paused = 0,
-                   paused_at = NULL,
-                   paused_remaining_sec = NULL,
-                   started_at = ?,
-                   expires_at = ?,
-                   updated_at = datetime('now')
-               WHERE id = ? AND launch_state = 'launching'`
-            ).run(dayKey, nowIso, expiresIso, Number(row.id));
+          const runIdNum = Number(row.id);
+          const durSec = Math.max(1, Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS));
+          const expiresIso = new Date(now.getTime() + durSec * 1000).toISOString();
+          db.prepare(
+            `UPDATE zenze_cart_unlock_runs
+             SET status = 'active',
+                 launch_state = 'confirmed',
+                 day_key = ?,
+                 is_paused = 0,
+                 paused_at = NULL,
+                 paused_remaining_sec = NULL,
+                 started_at = ?,
+                 expires_at = ?,
+                 updated_at = datetime('now')
+             WHERE id = ? AND launch_state = 'launching'`
+          ).run(dayKey, nowIso, expiresIso, runIdNum);
 
-            // Keep linked Survival Sprint attempt strictly synced to the confirmed 5:00 window
-            try {
-              db.prepare(
-                `UPDATE survival_sprint_attempts
-                 SET started_at = ?, expires_at = ?, day_key = ?
-                 WHERE run_token = ? AND status = 'started'`
-              ).run(nowIso, expiresIso, dayKey, token);
-            } catch {
-              // ignore if table not initialized yet
-            }
+          // Atomically consume this run's single reserved game chance exactly once upon gameplay start.
+          consumeChanceForRunAtomic(runIdNum, nowIso);
 
-            // Persist & sync daily assignment attempt count immediately on confirmed launch
-            syncDailyGameAssignmentAttempts(
-              effectiveUserId,
-              effectiveSessionKey,
-              dayKey,
-              countUsedAttemptsToday(effectiveUserId, effectiveSessionKey, dayKey)
-            );
+          // Keep linked Survival Sprint attempt strictly synced to the confirmed 5:00 window
+          try {
+            db.prepare(
+              `UPDATE survival_sprint_attempts
+               SET started_at = ?, expires_at = ?, day_key = ?
+               WHERE run_token = ? AND status = 'started'`
+            ).run(nowIso, expiresIso, dayKey, token);
+          } catch {
+            // ignore if table not initialized yet
           }
+
+          syncDailyGameAssignmentAttempts(
+            effectiveUserId,
+            effectiveSessionKey,
+            dayKey,
+            countUsedAttemptsToday(effectiveUserId, effectiveSessionKey, dayKey)
+          );
         } else {
           errCode = 409;
           errMsg = 'This game session is no longer available to start.';
@@ -2264,17 +2563,21 @@ export function failCartUnlockLaunch(params: {
         effectiveUserId = rowUserId ?? userId;
         effectiveSessionKey = String(row.session_key);
         const launchState = String(row.launch_state || 'confirmed');
-        if (launchState === 'launching') {
+        if (launchState === 'launching' && !Number(row.chance_consumed || 0)) {
+          const runIdNum = Number(row.id);
+          // Game failed to initialize before gameplay started — DO NOT consume the chance!
+          releaseUnconsumedChanceForRun(runIdNum);
           db.prepare(
             `UPDATE zenze_cart_unlock_runs
              SET status = 'abandoned',
                  launch_state = 'failed',
+                 chance_id = NULL,
                  discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'LAUNCH_FAILED' ELSE discount_tier END,
                  is_paused = 0,
                  paused_at = NULL,
                  updated_at = datetime('now')
              WHERE id = ? AND launch_state = 'launching'`
-          ).run(Number(row.id));
+          ).run(runIdNum);
           try {
             db.prepare(`DELETE FROM survival_sprint_attempts WHERE run_token = ? AND status = 'started'`).run(token);
           } catch {
@@ -2400,7 +2703,7 @@ export function resumeCartUnlockRun(_params: {
   return {
     ok: false,
     statusCode: 410,
-    error: 'Resume is disabled across all ZENZE games. Start a new game session if daily attempts remain.',
+    error: 'Resume is disabled across all ZENZE games. Start a new game session if you have available game chances.',
   };
 }
 
@@ -2642,9 +2945,13 @@ export function abandonCartUnlockRun(params: {
         effectiveSessionKey = String(row.session_key);
         const rawStatus = String(row.status || 'active');
         if (rawStatus === 'active') {
+          const runIdNum = Number(row.id);
+          const nowIso = now.toISOString();
+          consumeChanceForRunAtomic(runIdNum, nowIso);
           db.prepare(
             `UPDATE zenze_cart_unlock_runs
              SET status = 'abandoned',
+                 launch_state = CASE WHEN launch_state = 'launching' THEN 'confirmed' ELSE launch_state END,
                  discount_tier = CASE WHEN discount_tier = '' OR discount_tier IS NULL THEN 'EXITED' ELSE discount_tier END,
                  completed_at = COALESCE(completed_at, ?),
                  is_paused = 0,
@@ -2652,7 +2959,7 @@ export function abandonCartUnlockRun(params: {
                  paused_remaining_sec = NULL,
                  updated_at = datetime('now')
              WHERE id = ? AND status = 'active'`
-          ).run(now.toISOString(), Number(row.id));
+          ).run(nowIso, runIdNum);
           try {
             db.prepare(
               `UPDATE survival_sprint_attempts
@@ -2750,6 +3057,13 @@ export function completeCartUnlockRun(params: {
     heroHp?: number;
     ammoCollected?: number;
   } | null;
+  dinoResult?: {
+    score?: number;
+    obstaclesCleared?: number;
+    gemsCollected?: number;
+    runElapsedMs?: number;
+    endedReason?: 'collision' | 'completed' | 'exit';
+  } | null;
 }): {
   ok: boolean;
   statusCode?: number;
@@ -2780,7 +3094,7 @@ export function completeCartUnlockRun(params: {
 
   const runId = Number(row.id);
   const currentStatus = String(row.status);
-  if (currentStatus === 'completed' || currentStatus === 'expired') {
+  if (currentStatus === 'completed' || currentStatus === 'expired' || currentStatus === 'abandoned') {
     const run = hydrateRunRow(row, now.getTime());
     return {
       ok: true,
@@ -2795,6 +3109,194 @@ export function completeCartUnlockRun(params: {
 
   const isCurrentlyPaused = currentStatus === 'active' && Boolean(row.is_paused);
   const expiresMs = parseIsoMs(row.expires_at);
+  const runEngineKey = String(row.selected_game_engine_key || 'dino_runner');
+
+  // ==================== ZENZE DINO RUNNER (3D Milestone Rewards) ====================
+  if (runEngineKey === 'dino_runner') {
+    if (!params.dinoResult) {
+      return { ok: false, statusCode: 400, error: 'Missing Dino Runner result payload.' };
+    }
+    const rawScore = Math.floor(Number(params.dinoResult.score ?? 0));
+    const startedMs = parseIsoMs(row.started_at);
+    const serverElapsedMs = Math.max(0, now.getTime() - startedMs);
+    const plausibility = isPlausibleDinoRun({
+      score: rawScore,
+      elapsedMs: serverElapsedMs,
+    });
+    if (!plausibility.ok) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: plausibility.reason || 'Score could not be validated by the server.',
+      };
+    }
+
+    const milestone = getHighestDinoMilestone(rawScore);
+    const completionDurationSec = Math.max(1, Math.round(serverElapsedMs / 1000));
+    const effectiveUserId = rowUserId ?? userId;
+    const effectiveSessionKey = String(row.session_key);
+    const nowIso = now.toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const freshRow = db
+        .prepare(`SELECT status, chance_consumed FROM zenze_cart_unlock_runs WHERE id = ?`)
+        .get(runId) as { status: string; chance_consumed?: number } | undefined;
+      if (!freshRow || freshRow.status !== 'active') {
+        db.exec('COMMIT');
+        const alreadyFinalRow = db.prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE id = ?`).get(runId) as Record<string, unknown>;
+        const alreadyFinalRun = hydrateRunRow(alreadyFinalRow, now.getTime());
+        return {
+          ok: true,
+          run: alreadyFinalRun,
+          status: getCartUnlockStatus({
+            userId: effectiveUserId,
+            sessionKey: effectiveSessionKey,
+            productIds: alreadyFinalRun.eligibleProductIds,
+          }),
+        };
+      }
+
+      // Atomically consume this run's single reserved chance (no-op if already consumed on confirmLaunch)
+      consumeChanceForRunAtomic(runId, nowIso);
+
+      let snapshot: CartUnlockSnapshotItem[] = [];
+      try {
+        snapshot = normalizeCartSnapshot(JSON.parse(String(row.cart_snapshot_json || '[]')));
+      } catch {
+        snapshot = [];
+      }
+      if (snapshot.length === 0) {
+        try {
+          const ids = normalizeProductIds(JSON.parse(String(row.eligible_product_ids_json || '[]')));
+          snapshot = ids.map((productId) => ({ productId, quantity: 1 }));
+        } catch {
+          snapshot = [];
+        }
+      }
+
+      const legacyBlocked = getBlockedProductIdsForDuplicateGuard({
+        userId: effectiveUserId,
+        sessionKey: effectiveSessionKey,
+      });
+      const activeUnitCounts = getActiveUnitCountsByProduct({
+        userId: effectiveUserId,
+        sessionKey: effectiveSessionKey,
+      });
+      const offerExpiresAt = new Date(now.getTime() + settings.offerValidityHours * 3600 * 1000).toISOString();
+
+      // Unified cart-level Dino reward calculation:
+      // - score < 700 → Guaranteed ₹50 OFF (regardless of 1, 2, or 3+ eligible dresses)
+      // - 1 eligible dress unit → individual dress reward config
+      // - 2 eligible dress units → higher of the two (applied once)
+      // - 3+ eligible dress units → cart-level 3+ reward config (default ₹150/₹200/₹270)
+      const dinoSummary = computeDinoSummaryForSnapshot({
+        verifiedScore: rawScore,
+        items: snapshot,
+        userId: effectiveUserId,
+      });
+
+      const insertDinoReward = db.prepare(
+        `INSERT OR IGNORE INTO zenze_cart_unlock_rewards (
+          run_id, user_id, session_key, product_id,
+          normal_price, admin_special_price, unlocked_price, discount_amount,
+          discount_per_unit, quantity_allocated, quantity_redeemed,
+          variant_id, size_code, color_name,
+          reward_multiplier, discount_tier, reward_source, status, expires_at, unlocked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, 'dino_runner', 'active', ?, ?)`
+      );
+
+      if (dinoSummary.eligibleDressCount > 0 && dinoSummary.discountAmount > 0 && dinoSummary.selectedProductId) {
+        const primaryItem =
+          snapshot.find((s) => s.productId === dinoSummary.selectedProductId) || snapshot[0];
+        const unlockedTotal = Math.max(0, dinoSummary.eligiblePayableTotal - dinoSummary.discountAmount);
+        const multiplier =
+          dinoSummary.eligiblePayableTotal > 0
+            ? Math.round((dinoSummary.discountAmount / dinoSummary.eligiblePayableTotal) * 100) / 100
+            : 0;
+
+        insertDinoReward.run(
+          runId,
+          effectiveUserId,
+          effectiveSessionKey,
+          dinoSummary.selectedProductId,
+          dinoSummary.eligiblePayableTotal,
+          unlockedTotal,
+          unlockedTotal,
+          dinoSummary.discountAmount,
+          dinoSummary.discountAmount,
+          primaryItem?.variantId ?? null,
+          primaryItem?.sizeCode || '',
+          primaryItem?.colorName || '',
+          multiplier,
+          dinoSummary.calculationLabel,
+          offerExpiresAt,
+          nowIso
+        );
+      }
+
+      const rewardsSnapshot = (
+        db.prepare(`SELECT * FROM zenze_cart_unlock_rewards WHERE run_id = ? ORDER BY id ASC`).all(runId) as Array<
+          Record<string, unknown>
+        >
+      ).map(hydrateRewardRow);
+
+      const tierLabel = dinoSummary.eligibleDressCount > 0
+        ? dinoSummary.calculationLabel
+        : milestone > 0
+          ? `Score ${milestone}+`
+          : 'Guaranteed ₹50 Reward';
+      db.prepare(
+        `UPDATE zenze_cart_unlock_runs
+         SET status = 'completed',
+             launch_state = CASE WHEN launch_state = 'launching' THEN 'confirmed' ELSE launch_state END,
+             chance_consumed = 1,
+             is_paused = 0,
+             paused_at = NULL,
+             completed_at = ?,
+             completion_duration_sec = ?,
+             discount_tier = ?,
+             reward_multiplier = ?,
+             dino_score = ?,
+             dino_milestone = ?,
+             dino_elapsed_ms = ?,
+             rewards_json = ?,
+             updated_at = datetime('now')
+         WHERE id = ? AND status = 'active'`
+      ).run(
+        nowIso,
+        completionDurationSec,
+        tierLabel,
+        milestone === 2500 ? 1 : milestone === 1500 ? 0.6 : milestone === 700 ? 0.28 : 0,
+        rawScore,
+        milestone,
+        serverElapsedMs,
+        JSON.stringify(rewardsSnapshot),
+        runId
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM zenze_cart_unlock_runs WHERE id = ?`).get(runId) as Record<string, unknown>;
+    const run = hydrateRunRow(updatedRow, now.getTime());
+    return {
+      ok: true,
+      run,
+      status: getCartUnlockStatus({
+        userId: effectiveUserId,
+        sessionKey: effectiveSessionKey,
+        productIds: run.eligibleProductIds,
+      }),
+    };
+  }
+
   if (!isCurrentlyPaused && now.getTime() > expiresMs - 3000) {
     const awardedCount = applyAfter7mRewardsIfConfigured(row, now);
     const durSec = Math.max(1, Number(row.duration_limit_sec || CART_UNLOCK_DURATION_SECONDS));
@@ -2831,8 +3333,7 @@ export function completeCartUnlockRun(params: {
     };
   }
 
-  // Server-authoritative completion validation per game engine
-  const runEngineKey = String(row.selected_game_engine_key || 'mystery_shuffled');
+  // Legacy engine completion guards (kept safe for historical runs)
   if (runEngineKey === 'grand_meridian') {
     const gmRes = params.grandMeridianResult;
     const defeated = Number(gmRes?.enemiesDefeated ?? 0);
@@ -3005,6 +3506,185 @@ export function completeCartUnlockRun(params: {
   };
 }
 
+export function computeDinoSummaryForSnapshot(params: {
+  verifiedScore: number;
+  items: Array<{ productId: number; quantity: number; unitNormalPrice?: number }>;
+  userId?: number | null;
+}): DinoRewardSummary {
+  const settings = getCartUnlockSettings();
+  const cart3PlusConfig: DinoCart3PlusConfig = {
+    discountAt700: settings.dinoCart3Plus700,
+    discountAt1500: settings.dinoCart3Plus1500,
+    discountAt2500: settings.dinoCart3Plus2500,
+  };
+  const eligibleUnits: DinoEligibleDressUnit[] = [];
+  for (const item of params.items) {
+    const qty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    if (qty <= 0) continue;
+    const snap = getProductEligibilitySnapshot(Number(item.productId), params.userId ?? null);
+    if (!snap || !snap.dinoRewards.enabled) continue;
+    const unitPrice =
+      item.unitNormalPrice !== undefined && Number(item.unitNormalPrice) > 0
+        ? Number(item.unitNormalPrice)
+        : snap.normalPrice;
+    if (unitPrice <= 0) continue;
+    for (let i = 0; i < qty; i += 1) {
+      eligibleUnits.push({
+        productId: snap.productId,
+        productName: snap.name,
+        unitNormalPrice: unitPrice,
+        dinoRewards: snap.dinoRewards,
+      });
+    }
+  }
+  return calculateDinoCartReward({
+    verifiedScore: params.verifiedScore,
+    eligibleUnits,
+    cart3PlusConfig,
+  });
+}
+
+/**
+ * Authoritative live cart-level Dino Runner discount calculator.
+ * Uses verified server-stored run scores (`zenze_cart_unlock_runs.dino_score`),
+ * live product reward settings, live Admin 3+ cart reward settings, and current cart quantities.
+ * Picks the single best active unredeemed Dino run (never stacks multiple runs).
+ */
+export function calculateDinoCartDiscountForCaller(params: {
+  userId?: number | null;
+  sessionKey?: string | null;
+  items: Array<{ productId: number; quantity: number; unitNormalPrice?: number }>;
+}): {
+  runId: number | null;
+  discountAmount: number;
+  summary: DinoRewardSummary | null;
+} {
+  const nowIso = new Date().toISOString();
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+  if (!userId && !cleanKey) {
+    return { runId: null, discountAmount: 0, summary: null };
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    return { runId: null, discountAmount: 0, summary: null };
+  }
+
+  const candidateRuns = userId
+    ? (db
+        .prepare(
+          `SELECT r.id AS run_id, r.dino_score
+           FROM zenze_cart_unlock_runs r
+           WHERE r.selected_game_engine_key = 'dino_runner'
+             AND r.status = 'completed'
+             AND (r.user_id = ? ${cleanKey ? `OR (r.user_id IS NULL AND r.session_key = ?)` : ''})
+             AND EXISTS (
+               SELECT 1 FROM zenze_cart_unlock_rewards rw
+               WHERE rw.run_id = r.id
+                 AND rw.reward_source = 'dino_runner'
+                 AND rw.status = 'active'
+                 AND rw.quantity_redeemed < rw.quantity_allocated
+                 AND (rw.expires_at IS NULL OR rw.expires_at > ?)
+             )
+           ORDER BY r.id DESC`
+        )
+        .all(...(cleanKey ? [userId, cleanKey, nowIso] : [userId, nowIso])) as Array<{
+        run_id: number;
+        dino_score: number;
+      }>)
+    : (db
+        .prepare(
+          `SELECT r.id AS run_id, r.dino_score
+           FROM zenze_cart_unlock_runs r
+           WHERE r.selected_game_engine_key = 'dino_runner'
+             AND r.status = 'completed'
+             AND r.user_id IS NULL
+             AND r.session_key = ?
+             AND EXISTS (
+               SELECT 1 FROM zenze_cart_unlock_rewards rw
+               WHERE rw.run_id = r.id
+                 AND rw.reward_source = 'dino_runner'
+                 AND rw.status = 'active'
+                 AND rw.quantity_redeemed < rw.quantity_allocated
+                 AND (rw.expires_at IS NULL OR rw.expires_at > ?)
+             )
+           ORDER BY r.id DESC`
+        )
+        .all(cleanKey, nowIso) as Array<{ run_id: number; dino_score: number }>);
+
+  if (candidateRuns.length === 0) {
+    return { runId: null, discountAmount: 0, summary: null };
+  }
+
+  let bestRunId: number | null = null;
+  let bestSummary: DinoRewardSummary | null = null;
+  for (const run of candidateRuns) {
+    const summary = computeDinoSummaryForSnapshot({
+      verifiedScore: Math.max(0, Math.floor(Number(run.dino_score || 0))),
+      items: params.items,
+      userId,
+    });
+    if (!bestSummary || summary.discountAmount > bestSummary.discountAmount) {
+      bestRunId = Number(run.run_id);
+      bestSummary = summary;
+    }
+  }
+
+  return {
+    runId: bestRunId,
+    discountAmount: bestSummary ? bestSummary.discountAmount : 0,
+    summary: bestSummary,
+  };
+}
+
+/**
+ * Atomically marks a single completed Dino Runner run's active reward row(s) as redeemed.
+ * Returns { ok: false } if already redeemed or unauthorized so caller can abort/prevent duplicates.
+ */
+export function redeemDinoCartRewardForOrderAtomic(params: {
+  runId: number;
+  orderId: number;
+  userId?: number | null;
+  sessionKey?: string | null;
+}): { ok: boolean; rowsUpdated: number } {
+  const userId = params.userId && params.userId > 0 ? Number(params.userId) : null;
+  const cleanKey = String(params.sessionKey || '').trim();
+  if (!params.runId || !params.orderId) {
+    return { ok: false, rowsUpdated: 0 };
+  }
+
+  const info = userId
+    ? db
+        .prepare(
+          `UPDATE zenze_cart_unlock_rewards
+           SET quantity_redeemed = quantity_allocated,
+               status = 'redeemed',
+               redeemed_order_id = ?
+           WHERE run_id = ?
+             AND reward_source = 'dino_runner'
+             AND status = 'active'
+             AND quantity_redeemed < quantity_allocated
+             AND (user_id = ? ${cleanKey ? `OR (user_id IS NULL AND session_key = ?)` : ''})`
+        )
+        .run(...(cleanKey ? [params.orderId, params.runId, userId, cleanKey] : [params.orderId, params.runId, userId]))
+    : db
+        .prepare(
+          `UPDATE zenze_cart_unlock_rewards
+           SET quantity_redeemed = quantity_allocated,
+               status = 'redeemed',
+               redeemed_order_id = ?
+           WHERE run_id = ?
+             AND reward_source = 'dino_runner'
+             AND status = 'active'
+             AND quantity_redeemed < quantity_allocated
+             AND user_id IS NULL
+             AND session_key = ?`
+        )
+        .run(params.orderId, params.runId, cleanKey);
+
+  const rowsUpdated = Number(info.changes || 0);
+  return { ok: rowsUpdated > 0, rowsUpdated };
+}
+
 export function redeemCartUnlockRewardForOrder(params: {
   productId: number;
   quantity?: number;
@@ -3016,7 +3696,12 @@ export function redeemCartUnlockRewardForOrder(params: {
   const rewards = getActiveCartUnlockRewardsForCaller({
     userId: params.userId,
     sessionKey: params.sessionKey,
-  }).filter((r) => r.productId === Number(params.productId) && r.quantityAvailable > 0);
+  }).filter(
+    (r) =>
+      r.rewardSource !== 'dino_runner' &&
+      r.productId === Number(params.productId) &&
+      r.quantityAvailable > 0
+  );
 
   for (const r of rewards) {
     if (remaining <= 0) break;
@@ -3156,7 +3841,7 @@ export function getAdminCartUnlockOverview(): AdminCartUnlockOverview {
         customerEmail: String(c.customer_email || ''),
         dayKey,
         usedToday,
-        remainingToday: Math.max(0, CART_UNLOCK_DAILY_LIMIT - usedToday),
+        remainingToday: 0,
         completedToday: Number(c.completed_today || 0),
         expiredToday: Number(c.expired_today || 0),
         totalLifetimeAttempts: Number(c.lifetime_attempts || 0),

@@ -1,6 +1,6 @@
 import type { CartAssignedGameOption, GameEngineKey } from './gameLibrary';
+import type { DinoRewardSummary } from './dinoRunner';
 
-export const CART_UNLOCK_DAILY_LIMIT = 7;
 export const CART_UNLOCK_MAX_REVIVES_PER_SESSION = 5;
 export const CART_UNLOCK_DURATION_SECONDS = 300; // 5 minutes continuous timer
 export const CART_UNLOCK_LEVEL_COUNT = 5;
@@ -13,24 +13,15 @@ export const DEFAULT_UNLOCK_DISCOUNT_2_TO_4M = DEFAULT_UNLOCK_DISCOUNT_2_TO_5M;
 export const DEFAULT_UNLOCK_DISCOUNT_4_TO_5M = DEFAULT_UNLOCK_DISCOUNT_5_TO_7M;
 export const CART_UNLOCK_MYSTERY_KEY_PREFIX = 'zk_cu_';
 
-export const CART_UNLOCK_EXHAUSTED_MESSAGE =
-  'DAILY LIMIT REACHED – 0/7 REMAINING';
+export const CART_UNLOCK_NO_CHANCES_MESSAGE =
+  'Add an eligible dress or increase quantity by +1 to earn a new Dino Runner game chance.';
 
-export function formatDailyAttemptsStatus(
-  usedToday: number,
-  dailyLimit: number = CART_UNLOCK_DAILY_LIMIT
-): string {
-  const limit = Math.max(1, Math.floor(Number.isFinite(dailyLimit) ? dailyLimit : CART_UNLOCK_DAILY_LIMIT));
-  const used = Math.max(0, Math.min(limit, Math.floor(Number.isFinite(usedToday) ? usedToday : 0)));
-  const remaining = Math.max(0, limit - used);
-  if (remaining <= 0) {
-    return `DAILY LIMIT REACHED – 0/${limit} REMAINING`;
+export function formatGameChancesStatus(availableChances: number): string {
+  const count = Math.max(0, Math.floor(Number.isFinite(availableChances) ? availableChances : 0));
+  if (count <= 0) {
+    return 'NO GAME CHANCES AVAILABLE';
   }
-  return `DAILY ATTEMPTS: ${used}/${limit} USED – ${remaining} REMAINING`;
-}
-
-export function formatDailyBonusMessage(amount: number = CART_UNLOCK_DEFAULT_MIN_GUARANTEED_REWARD): string {
-  return `YOU PLAYED THE GAME! Your guaranteed ₹${Math.round(amount)} offer is unlocked.`;
+  return count === 1 ? 'GAME CHANCES: 1 AVAILABLE' : `GAME CHANCES: ${count} AVAILABLE`;
 }
 
 export function formatRevivesRemaining(
@@ -58,8 +49,8 @@ export const CART_UNLOCK_RULES: readonly string[] = [
   'Only eligible unrewarded product units in the cart snapshot can receive rewards.',
   'One attempt is permanently counted once gameplay begins — exiting, refreshing, closing the browser, navigating away, or disconnecting does NOT refund the attempt.',
   'One game is assigned per customer for the entire Asia/Kolkata calendar day (resets daily at 12:00 AM IST). All remaining attempts that day start a fresh session of the same assigned game.',
-  'Maximum 7 attempts per account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 daily attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Maximum 5 revives per game session where supported. Reviving never creates an extra daily attempt.',
+  'No daily limit — earn 1 new game chance every time you add an eligible dress to your cart or increase an eligible dress quantity by +1.',
+  'Maximum 5 revives per game session where supported. Reviving never consumes an extra game chance.',
   'Previously earned valid product offers remain saved (24h default validity). New eligible products can be unlocked in another available attempt.',
 ] as const;
 
@@ -70,8 +61,8 @@ export const GRAND_MERIDIAN_UNLOCK_RULES: readonly string[] = [
   'Each session allows up to 5 revives (REVIVES: 0/5). Reviving restores 500 HP and 100/100 bullets, resets enemy eliminations to 0/10, and never resets the 5:00 timer.',
   'Reviving inside an existing session does NOT consume another daily attempt.',
   'One game is assigned for the entire Asia/Kolkata calendar day. Exiting starts the same game again on a fresh session with reset HP, bullets, enemies, and timer.',
-  'Maximum 7 game starts per customer account per calendar day in Asia/Kolkata (resets daily at 12:00 AM IST). Using all 7 attempts automatically unlocks a guaranteed ₹50 offer.',
-  'Opening instructions or pressing CANCEL does NOT consume an attempt. Once gameplay begins, exiting, refreshing, closing the tab, navigating away, or losing connection consumes that attempt permanently.',
+  'No daily limit — earn 1 new game chance every time you add an eligible dress to your cart or increase an eligible dress quantity by +1.',
+  'Opening instructions or pressing CANCEL does NOT consume a game chance. Once gameplay begins, exiting, refreshing, closing the tab, navigating away, or losing connection consumes that chance.',
   'Faster completion unlocks higher Admin-configured product-specific discounts (0–2 min, 2–4 min, 4–5 min) for eligible cart items.',
 ] as const;
 
@@ -84,6 +75,18 @@ export const SURVIVAL_SPRINT_UNLOCK_RULES: readonly string[] = [
   'If you play until the full 5:00 timer completes or consume all 7 daily attempts, a guaranteed ₹50 OFF offer unlocks automatically for eligible items.',
   'One game is assigned for the entire Asia/Kolkata calendar day. Every retry starts a brand-new session of the same game until the next calendar day.',
   'Rewards do not stack, cannot be transferred across products, and are strictly verified on the backend to block duplicate claims.',
+] as const;
+
+export const DINO_RUNNER_UNLOCK_RULES: readonly string[] = [
+  'Play ZENZE DINO RUNNER (3D Endless Runner) to unlock milestone discounts on eligible dresses in your cart.',
+  'Jump (Space / Up Arrow / W or Tap Jump) over cacti and rocks. Slide (Down Arrow / S or Tap Slide) under flying raptors and stone arches.',
+  'Score 0–699: ALWAYS earn a guaranteed ₹50 OFF (subject to eligible payable cart amount), regardless of whether your cart has 1, 2, or 3+ eligible dresses.',
+  'Exactly 1 eligible dress unit: uses that dress’s Admin-configured reward at scores 700, 1500, and 2500.',
+  'Exactly 2 eligible dress units: compares both dresses’ rewards at your verified score and applies ONLY the higher discount once (never added together).',
+  '3 or more eligible dress units: uses the cart-level 3+ dress reward (default: 700 → ₹150, 1500 → ₹200, 2500 → ₹270), applied once per cart.',
+  'No pause button, no pause menu, and no resume option. Click EXIT GAME at any time to terminate the session and return directly to your cart.',
+  'Rewards are verified on the backend from your live score, live cart quantities, and live Admin settings at checkout.',
+  'No daily limit — earn 1 new game chance every time you add an eligible dress to your cart or increase an eligible dress quantity by +1. Each chance starts 1 fresh session.',
 ] as const;
 
 export const CART_UNLOCK_UPDATED_EVENT = 'zenze:cart-unlock-updated';
@@ -141,9 +144,11 @@ export interface ProductUnlockDiscountConfig {
 export interface CartUnlockSettings {
   offerValidityHours: number;
   applyDiscountToDelivery: boolean;
-  dailyLimit: number;
   minGuaranteedRewardAfter7m: number;
   maxRewardCap: number | null;
+  dinoCart3Plus700: number;
+  dinoCart3Plus1500: number;
+  dinoCart3Plus2500: number;
 }
 
 export interface CartUnlockSnapshotItem {
@@ -171,7 +176,7 @@ export interface CartUnlockRewardItem {
   quantityAvailable: number;
   rewardMultiplier: number;
   discountTier: string;
-  rewardSource: 'completion' | 'after_7m' | 'daily_limit_bonus';
+  rewardSource: 'completion' | 'after_7m' | 'daily_limit_bonus' | 'dino_runner';
   variantId?: number | null;
   sizeCode?: string;
   colorName?: string;
@@ -215,6 +220,9 @@ export interface CartUnlockRunSummary {
   completionDurationSec: number | null;
   discountTier: string;
   rewardMultiplier: number;
+  dinoScore?: number;
+  dinoMilestone?: number;
+  dinoRewardSummary?: DinoRewardSummary | null;
   rewards: CartUnlockRewardItem[];
 }
 
@@ -229,6 +237,11 @@ export interface CartUnlockEligibleDressPreview {
   between2And5m: number;
   between5And7m: number;
   after7m: number;
+  dinoEnabled?: boolean;
+  at700?: number;
+  at1500?: number;
+  at2500?: number;
+  maxDiscount?: number | null;
 }
 
 export interface CartUnlockCombinedTierTotals {
@@ -236,12 +249,16 @@ export interface CartUnlockCombinedTierTotals {
   between2And5m: number;
   between5And7m: number;
   originalTotal: number;
+  at700?: number;
+  at1500?: number;
+  at2500?: number;
 }
 
 export interface CartUnlockStatusResponse {
-  dailyLimit: number;
-  usedToday: number;
-  remainingToday: number;
+  availableChances: number;
+  grantedChances: number;
+  consumedChances: number;
+  reservedChances: number;
   dayKey: string;
   serverNow: string;
   offerValidityHours: number;
@@ -263,10 +280,11 @@ export interface CartUnlockStatusResponse {
   canStartNewRun: boolean;
   startDisabledReason: string | null;
   exhaustedMessage: string | null;
-  dailyBonusUnlocked?: boolean;
-  dailyBonusAmount?: number;
-  dailyBonusMessage?: string | null;
   dailyAssignedGame?: CartUnlockDailyGameAssignment | null;
+  dinoCart3Plus700?: number;
+  dinoCart3Plus1500?: number;
+  dinoCart3Plus2500?: number;
+  dinoRewardSummary?: DinoRewardSummary | null;
 }
 
 export interface CartUnlockDailyGameAssignment {

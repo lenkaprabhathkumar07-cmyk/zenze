@@ -7,7 +7,6 @@ import {
   Gamepad2,
   Play,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
@@ -15,14 +14,13 @@ import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
 import {
-  CART_UNLOCK_DAILY_LIMIT,
   CART_UNLOCK_DURATION_SECONDS,
-  CART_UNLOCK_EXHAUSTED_MESSAGE,
   CART_UNLOCK_LEVEL_COUNT,
+  CART_UNLOCK_NO_CHANCES_MESSAGE,
   CART_UNLOCK_UPDATED_EVENT,
+  DINO_RUNNER_UNLOCK_RULES,
   formatCountdownMMSS,
-  formatDailyAttemptsStatus,
-  formatDailyBonusMessage,
+  formatGameChancesStatus,
   formatValidityRemaining,
   type CartUnlockRunSummary,
   type CartUnlockSnapshotItem,
@@ -35,6 +33,8 @@ import type {
 } from '../shared/types';
 import type { CartAssignedGameOption } from '../shared/gameLibrary';
 import { SmartImage } from './SmartImage';
+import { DinoRunnerGame } from './dinoRunner/DinoRunnerGame';
+import type { DinoRunResult } from './dinoRunner/types';
 import { GrandMeridianGame } from './grandMeridian/GrandMeridianGame';
 import type { GrandMeridianSnapshot } from './grandMeridian/types';
 import { SurvivalSprintGame } from './survivalSprint/SurvivalSprintGame';
@@ -103,6 +103,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const [mysterySession, setMysterySession] = useState<CustomerMysterySession | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const [gmViewportOpen, setGmViewportOpen] = useState(false);
+  const [dinoViewportOpen, setDinoViewportOpen] = useState(false);
   const [ssSession, setSsSession] = useState<SSSessionData | null>(null);
   const [serverNowOffsetMs, setServerNowOffsetMs] = useState<number>(0);
   const [liveRemainingSec, setLiveRemainingSec] = useState<number>(0);
@@ -110,13 +111,14 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
   const [resultRun, setResultRun] = useState<CartUnlockRunSummary | null>(null);
   const completingRef = useRef(false);
-  const dailyBonusNotifiedRef = useRef(false);
   const onRewardsUpdatedRef = useRef(onRewardsUpdated);
   onRewardsUpdatedRef.current = onRewardsUpdated;
   const activeSlotIndexRef = useRef<number | null>(null);
   activeSlotIndexRef.current = activeSlotIndex;
   const gmViewportOpenRef = useRef(false);
   gmViewportOpenRef.current = gmViewportOpen;
+  const dinoViewportOpenRef = useRef(false);
+  dinoViewportOpenRef.current = dinoViewportOpen;
   const ssViewportOpenRef = useRef(false);
   ssViewportOpenRef.current = Boolean(ssSession);
   const confirmedLaunchTokensRef = useRef<Set<string>>(new Set());
@@ -162,14 +164,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         }
       }
       setStatus(res);
-      if (res.dailyBonusUnlocked && !dailyBonusNotifiedRef.current) {
-        dailyBonusNotifiedRef.current = true;
-        onRewardsUpdatedRef.current?.();
-      } else if (!res.dailyBonusUnlocked) {
-        dailyBonusNotifiedRef.current = false;
-      }
       // Global rule: never restore an exited/interrupted/paused run on refresh or reconnect.
-      if (activeSlotIndexRef.current === null && !gmViewportOpenRef.current && !ssViewportOpenRef.current) {
+      if (activeSlotIndexRef.current === null && !gmViewportOpenRef.current && !dinoViewportOpenRef.current && !ssViewportOpenRef.current) {
         setActiveRun(null);
       }
     } catch {
@@ -213,6 +209,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const closeActiveViewport = useCallback(() => {
     setActiveSlotIndex(null);
     setGmViewportOpen(false);
+    setDinoViewportOpen(false);
     setSsSession(null);
     setExitConfirmSignal(0);
     popOverlayState();
@@ -245,15 +242,13 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         }
         if (res?.run) {
           setActiveRun(res.run);
-          if (res.run.selectedGameEngineKey === 'survival_sprint') {
+          if ((res.run.selectedGameEngineKey as string) === 'survival_sprint') {
             setSsSession((prev) =>
               prev && prev.runToken === res.run.runToken
                 ? {
                     ...prev,
                     startedAt: res.run.startedAt,
                     expiresAt: res.run.expiresAt,
-                    usedToday: res.status?.usedToday ?? prev.usedToday,
-                    remainingToday: res.status?.remainingToday ?? prev.remainingToday,
                   }
                 : prev
             );
@@ -305,7 +300,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   const finalizeRun = useCallback(
     async (
       runToFinalize: CartUnlockRunSummary,
-      grandMeridianResult?: { enemiesDefeated: number; heroHp: number; ammoCollected: number }
+      grandMeridianResult?: { enemiesDefeated: number; heroHp: number; ammoCollected: number },
+      dinoResult?: DinoRunResult
     ) => {
       if (completingRef.current) return;
       completingRef.current = true;
@@ -321,16 +317,30 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             runToken: runToFinalize.runToken,
             sessionKey,
             grandMeridianResult: grandMeridianResult || undefined,
+            dinoResult: dinoResult
+              ? {
+                  score: dinoResult.score,
+                  obstaclesCleared: dinoResult.obstaclesCleared,
+                  gemsCollected: dinoResult.gemsCollected,
+                  runElapsedMs: dinoResult.runElapsedMs,
+                  endedReason: dinoResult.endedReason,
+                }
+              : undefined,
           },
         });
-        if (activeSlotIndexRef.current !== null || gmViewportOpenRef.current || ssViewportOpenRef.current) {
+        if (
+          activeSlotIndexRef.current !== null ||
+          gmViewportOpenRef.current ||
+          dinoViewportOpenRef.current ||
+          ssViewportOpenRef.current
+        ) {
           closeActiveViewport();
         }
         setStatus(res.status);
         setActiveRun(null);
         setMysterySession(null);
         setResultRun(res.run);
-        if (res.run.status === 'completed') {
+        if (res.run.status === 'completed' && (res.run.rewards.length > 0 || !dinoResult)) {
           playSuccessSound();
         }
         window.dispatchEvent(
@@ -464,8 +474,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
   );
 
   // Global rule: refreshing, closing tab/browser, or navigating away terminates the active game session
-  // immediately and permanently keeps the consumed daily attempt.
-  const isAnyViewportOpen = gmViewportOpen || Boolean(ssSession) || activeSlotIndex !== null;
+  // immediately and keeps the consumed game chance.
+  const isAnyViewportOpen = gmViewportOpen || dinoViewportOpen || Boolean(ssSession) || activeSlotIndex !== null;
   const activeRunRef = useRef<CartUnlockRunSummary | null>(activeRun);
   activeRunRef.current = activeRun;
   const ssSessionRef = useRef<SSSessionData | null>(ssSession);
@@ -587,6 +597,24 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       }
       setStatus(statusOut);
 
+      // Launch ZENZE DINO RUNNER (3D Endless Runner) directly inside ZENZE Cart
+      if (runOut.selectedGameEngineKey === 'dino_runner') {
+        setActiveRun(runOut);
+        setRulesOpen(false);
+        setMysterySession(null);
+        setActiveSlotIndex(null);
+        setGmViewportOpen(false);
+        setSsSession(null);
+        pushOverlayState('mystery-3d');
+        setDinoViewportOpen(true);
+        window.dispatchEvent(
+          new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+            detail: { source: 'cart-unlock-section', viewportOpen: true, pausedRun: null },
+          })
+        );
+        return;
+      }
+
       // Launch internal Grand Meridian 3D game directly inside ZENZE Cart
       if (runOut.selectedGameEngineKey === 'grand_meridian') {
         setActiveRun(runOut);
@@ -694,21 +722,28 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
     [activeRun]
   );
 
-  const dailyLimit = status?.dailyLimit ?? CART_UNLOCK_DAILY_LIMIT;
-  const usedToday = status?.usedToday ?? 0;
-  const remainingToday = status?.remainingToday ?? dailyLimit;
-  const attemptsStatusLabel = formatDailyAttemptsStatus(usedToday, dailyLimit);
+  const availableChances = status?.availableChances ?? 0;
+  const chancesStatusLabel = formatGameChancesStatus(availableChances);
   const availableGames: CartAssignedGameOption[] = status?.availableGames || [];
   const dressPreviews = status?.eligibleDressPreviews || [];
+  const isDinoMode = status?.dailyAssignedGame
+    ? status.dailyAssignedGame.engineKey === 'dino_runner'
+    : availableGames.length > 0
+      ? availableGames.some((g) => g.engineKey === 'dino_runner')
+      : true;
   const combinedTotals = status?.combinedTierTotals || {
     under2m: 0,
     between2And5m: 0,
     between5And7m: 0,
+    at700: 0,
+    at1500: 0,
+    at2500: 0,
     originalTotal: 0,
   };
-  const showCombinedSummary =
-    dressPreviews.length > 1 ||
-    dressPreviews.some((d) => (d.unrewardedQty > 0 ? d.unrewardedQty : d.quantity) > 1);
+  const showCombinedSummary = isDinoMode
+    ? dressPreviews.length > 1
+    : dressPreviews.length > 1 ||
+      dressPreviews.some((d) => (d.unrewardedQty > 0 ? d.unrewardedQty : d.quantity) > 1);
   const canLaunchAction = Boolean(status?.canStartNewRun);
   const orderedSlots = mysterySession ? getOrderedSlots(mysterySession.slots) : [];
   const activeSlot =
@@ -729,7 +764,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
   return (
     <div className="w-full space-y-2" data-testid="zenze-unlock-section">
-      {/* Compact Green/White ZENZE UNLOCK Button + Daily Attempt Status */}
+      {/* Compact Green/White ZENZE UNLOCK Button + Available Game Chances */}
       <div className="flex flex-col items-end gap-1.5">
         <button
           type="button"
@@ -740,49 +775,27 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
           <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
           <span>ZENZE UNLOCK</span>
         </button>
-        {!loadingStatus && remainingToday > 0 && (
+        {!loadingStatus && availableChances > 0 && (
           <p
-            data-testid="daily-attempts-status"
+            data-testid="game-chances-status"
             className="text-[11px] font-mono-tabular font-semibold tracking-wide text-[#065F46] dark:text-[#6EE7B7]"
           >
-            {attemptsStatusLabel}
+            {chancesStatusLabel}
           </p>
         )}
       </div>
 
-      {!loadingStatus && remainingToday <= 0 && (
+      {!loadingStatus && availableChances <= 0 && (
         <div
-          className="space-y-2"
-          data-testid="daily-attempts-exhausted-panel"
+          className="space-y-1.5"
+          data-testid="no-game-chances-panel"
         >
           <p
-            data-testid="daily-attempts-status"
-            className="text-center text-xs font-mono-tabular font-semibold text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-1.5 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
+            data-testid="game-chances-status"
+            className="text-center text-xs font-medium text-[#57544F] dark:text-[#C5C0B8] px-3 py-2 rounded-lg bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#2C2C33]"
           >
-            {attemptsStatusLabel}
+            {status?.exhaustedMessage || CART_UNLOCK_NO_CHANCES_MESSAGE}
           </p>
-          {(status?.dailyBonusUnlocked || status?.dailyBonusMessage) ? (
-            <div
-              role="status"
-              data-testid="daily-bonus-unlocked-banner"
-              className="flex items-center justify-center gap-2 text-center text-xs sm:text-sm font-semibold text-[#0F5132] dark:text-[#86EFAC] px-4 py-2.5 rounded-lg bg-[#ECFDF5] dark:bg-[#0D2A1F] border border-[#10B981]/45"
-            >
-              <Sparkles className="w-4 h-4 shrink-0 text-[#059669] dark:text-[#6EE7B7]" />
-              <span>
-                {status?.dailyBonusMessage ||
-                  formatDailyBonusMessage(
-                    status?.dailyBonusAmount ?? status?.minGuaranteedRewardAfter7m ?? 50
-                  )}
-              </span>
-            </div>
-          ) : (
-            <p
-              role="alert"
-              className="text-center text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5] px-3 py-2 rounded-lg bg-[#FEF2F2] dark:bg-[#2A1416] border border-[#DC2626]/30"
-            >
-              {status?.exhaustedMessage || CART_UNLOCK_EXHAUSTED_MESSAGE}
-            </p>
-          )}
         </div>
       )}
 
@@ -820,14 +833,16 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             </div>
 
             <div className="p-5 space-y-4">
-              {/* Attempts Strip */}
+              {/* Available Chances Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/25 border border-[#0F6B4E]/25">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span className="font-mono-tabular">{attemptsStatusLabel}</span>
+                  <span className="font-mono-tabular">{chancesStatusLabel}</span>
                 </div>
                 <span className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
-                  {Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer · No Pause
+                  {isDinoMode
+                    ? '3D Endless Runner · No Pause'
+                    : `${Math.floor(CART_UNLOCK_DURATION_SECONDS / 60)}:00 Timer · No Pause`}
                 </span>
               </div>
 
@@ -853,6 +868,9 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                 <div className="space-y-2.5">
                   {dressPreviews.map((dress) => {
                     const displayQty = dress.unrewardedQty > 0 ? dress.unrewardedQty : dress.quantity;
+                    const tier700 = dress.at700 ?? 70;
+                    const tier1500 = dress.at1500 ?? 150;
+                    const tier2500 = dress.at2500 ?? 250;
                     return (
                       <div
                         key={dress.productId}
@@ -872,32 +890,56 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                             <p className="text-xs sm:text-sm font-semibold truncate">{dress.productName}</p>
                             <p className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
                               {formatINR(dress.normalPrice)}
-                              {displayQty > 1 ? ` × ${displayQty}` : ''}
+                              {!isDinoMode && displayQty > 1 ? ` × ${displayQty}` : ''}
+                              {isDinoMode && dress.maxDiscount != null ? ` · Max ${formatINR(dress.maxDiscount)} OFF` : ''}
                               {dress.unrewardedQty === 0 ? ' · Offer already active' : ''}
                             </p>
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
-                            <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">0–2 min</span>
-                            <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
-                              {formatINR(dress.under2m)} OFF
-                            </span>
+                        {isDinoMode ? (
+                          <div className="grid grid-cols-3 gap-2 text-center">
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Score 700</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(tier700)} OFF
+                              </span>
+                            </div>
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Score 1500</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(tier1500)} OFF
+                              </span>
+                            </div>
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">Score 2500</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(tier2500)} OFF
+                              </span>
+                            </div>
                           </div>
-                          <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
-                            <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">2–4 min</span>
-                            <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
-                              {formatINR(dress.between2And5m)} OFF
-                            </span>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2 text-center">
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">0–2 min</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(dress.under2m)} OFF
+                              </span>
+                            </div>
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">2–4 min</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(dress.between2And5m)} OFF
+                              </span>
+                            </div>
+                            <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
+                              <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">4–5 min</span>
+                              <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
+                                {formatINR(dress.between5And7m)} OFF
+                              </span>
+                            </div>
                           </div>
-                          <div className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#0F6B4E]/25">
-                            <span className="block text-[10px] text-[#6B6862] dark:text-[#A39F97]">4–5 min</span>
-                            <span className="text-xs font-mono-tabular font-bold text-[#0F6B4E] dark:text-[#34D399]">
-                              {formatINR(dress.between5And7m)} OFF
-                            </span>
-                          </div>
-                        </div>
+                        )}
                       </div>
                     );
                   })}
@@ -907,35 +949,66 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                       <p className="text-[11px] font-bold uppercase tracking-wider text-[#064E3B] dark:text-[#6EE7B7]">
                         Combined Potential Discount
                       </p>
-                      <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular">
-                        <div>
-                          <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">0–2 min</span>
-                          <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
-                            {formatINR(combinedTotals.under2m)} OFF
-                          </span>
+                      {isDinoMode ? (
+                        <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular">
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">Score 700</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.at700 ?? 0)} OFF
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">Score 1500</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.at1500 ?? 0)} OFF
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">Score 2500</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.at2500 ?? 0)} OFF
+                            </span>
+                          </div>
                         </div>
-                        <div>
-                          <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">2–4 min</span>
-                          <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
-                            {formatINR(combinedTotals.between2And5m)} OFF
-                          </span>
+                      ) : (
+                        <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular">
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">0–2 min</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.under2m)} OFF
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">2–4 min</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.between2And5m)} OFF
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">4–5 min</span>
+                            <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
+                              {formatINR(combinedTotals.between5And7m)} OFF
+                            </span>
+                          </div>
                         </div>
-                        <div>
-                          <span className="block text-[10px] text-[#065F46] dark:text-[#A7F3D0]">4–5 min</span>
-                          <span className="text-xs sm:text-sm font-bold text-[#064E3B] dark:text-[#6EE7B7]">
-                            {formatINR(combinedTotals.between5And7m)} OFF
-                          </span>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Short Verified Timing Note */}
-              <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
-                Final discount is calculated using your verified backend completion time. The timer starts only after the game loads successfully. Opening this note or pressing CANCEL does not use an attempt. There is no pause or resume—exiting, refreshing, or closing the game ends the session immediately and permanently uses one daily attempt.
-              </p>
+              {/* Short Verified Timing / Scoring Note */}
+              {isDinoMode ? (
+                <div className="space-y-1.5 text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                  <p>{DINO_RUNNER_UNLOCK_RULES[3]}</p>
+                  <p>{DINO_RUNNER_UNLOCK_RULES[5]}</p>
+                  <p>{DINO_RUNNER_UNLOCK_RULES[7]}</p>
+                </div>
+              ) : (
+                <p className="text-xs text-[#57544F] dark:text-[#B5B0A8] leading-relaxed">
+                  Final discount is calculated using your verified backend completion time. The timer starts only after the game loads successfully. Opening this note or pressing CANCEL does not use a game chance. There is no pause or resume—exiting, refreshing, or closing the game ends the session immediately and consumes 1 game chance.
+                </p>
+              )}
 
               {/* Inline eligibility / error message */}
               {(startError || status?.startDisabledReason) && (
@@ -977,11 +1050,21 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
       {/* Animated Discount Reward Note Modal */}
       {resultRun && (() => {
+        const isDinoRun =
+          resultRun.selectedGameEngineKey === 'dino_runner' || resultRun.dinoScore !== undefined;
+        const dinoSummary = isDinoRun ? resultRun.dinoRewardSummary ?? null : null;
+        const isGuaranteed50 =
+          isDinoRun &&
+          ((resultRun.dinoScore ?? 0) < 700 || dinoSummary?.calculationType === 'guaranteed_50') &&
+          ((dinoSummary?.eligibleDressCount ?? 0) > 0 || resultRun.rewards.length > 0);
         const isTimedOutWithReward =
+          !isDinoRun &&
           resultRun.status === 'expired' &&
           resultRun.rewards.some((r) => r.rewardSource === 'after_7m');
         const guaranteedAmount = status?.minGuaranteedRewardAfter7m ?? 50;
-        const totalSavings = resultRun.rewards.reduce((s, r) => s + r.discountAmount, 0);
+        const totalSavings = isDinoRun && dinoSummary
+          ? dinoSummary.discountAmount
+          : resultRun.rewards.reduce((s, r) => s + r.discountAmount, 0);
         const actualDurationSec =
           resultRun.completionDurationSec ??
           (resultRun.status === 'expired' ? resultRun.durationLimitSec : 0);
@@ -999,17 +1082,25 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                 0% { opacity: 0; transform: translateY(18px) scale(0.96); }
                 100% { opacity: 1; transform: translateY(0) scale(1); }
               }
+              @keyframes zenzeGuaranteedPop {
+                0% { opacity: 0; transform: scale(0.88); }
+                60% { opacity: 1; transform: scale(1.04); }
+                100% { opacity: 1; transform: scale(1); }
+              }
               .zenze-note-enter {
                 animation: zenzeNoteEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
               }
+              .zenze-guaranteed-pop {
+                animation: zenzeGuaranteedPop 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+              }
               @media (prefers-reduced-motion: reduce) {
-                .zenze-note-enter { animation: none; opacity: 1; transform: none; }
+                .zenze-note-enter, .zenze-guaranteed-pop { animation: none; opacity: 1; transform: none; }
               }
             `}</style>
             <div className="zenze-note-enter w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border-2 border-[#C6A769] bg-[#FAF9F7] dark:bg-[#111114] text-[#141413] dark:text-[#F5F3EE] shadow-2xl">
               <div className="px-6 py-5 bg-[#0B0B0D] text-white border-b border-[#C6A769]/40 flex items-start gap-3.5">
                 <div className="w-11 h-11 rounded-full bg-[#C6A769]/20 border border-[#C6A769] flex items-center justify-center shrink-0 mt-0.5">
-                  {resultRun.status === 'completed' || isTimedOutWithReward ? (
+                  {totalSavings > 0 || resultRun.rewards.length > 0 || resultRun.status === 'completed' || isTimedOutWithReward ? (
                     <Award className="w-6 h-6 text-[#D8BA73]" />
                   ) : (
                     <Clock className="w-6 h-6 text-[#F87171]" />
@@ -1018,15 +1109,32 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                 <div className="min-w-0 flex-1 space-y-1">
                   <h2
                     id="zenze-unlock-result-title"
-                    className="font-display text-lg sm:text-xl font-semibold tracking-[0.06em] uppercase text-[#FAF7F0]"
+                    className={`font-display text-lg sm:text-xl font-semibold tracking-[0.06em] uppercase ${
+                      isGuaranteed50 ? 'text-[#F6D68A] zenze-guaranteed-pop' : 'text-[#FAF7F0]'
+                    }`}
                   >
-                    {isTimedOutWithReward
-                      ? 'YOUR GAME TIME IS COMPLETE!'
-                      : resultRun.status === 'completed'
-                        ? 'MISSION COMPLETE — REWARD UNLOCKED'
-                        : 'TIME LIMIT COMPLETE'}
+                    {isDinoRun
+                      ? isGuaranteed50
+                        ? 'YOU GOT ₹50 OFF – GUARANTEED!'
+                        : totalSavings > 0 || resultRun.rewards.length > 0
+                          ? 'RUN VERIFIED — REWARD UNLOCKED'
+                          : 'RUN ENDED — TRY AGAIN'
+                      : isTimedOutWithReward
+                        ? 'YOUR GAME TIME IS COMPLETE!'
+                        : resultRun.status === 'completed'
+                          ? 'MISSION COMPLETE — REWARD UNLOCKED'
+                          : 'TIME LIMIT COMPLETE'}
                   </h2>
-                  {isTimedOutWithReward ? (
+                  {isDinoRun ? (
+                    <p className="text-xs font-mono-tabular text-[#D8BA73]">
+                      Verified Score: {resultRun.dinoScore ?? 0}
+                      {dinoSummary?.calculationLabel
+                        ? ` · ${dinoSummary.calculationLabel}`
+                        : resultRun.discountTier
+                          ? ` · ${resultRun.discountTier}`
+                          : ''}
+                    </p>
+                  ) : isTimedOutWithReward ? (
                     <div className="space-y-0.5 text-xs sm:text-sm">
                       <p className="font-semibold text-[#E8C97A]">
                         Congratulations! You have unlocked a guaranteed ₹{guaranteedAmount} OFF offer.
@@ -1046,31 +1154,78 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
               </div>
 
               <div className="p-5 sm:p-6 space-y-4">
+                {isGuaranteed50 && (
+                  <div className="zenze-guaranteed-pop rounded-xl border border-[#C6A769] bg-gradient-to-r from-[#0F6B4E]/15 via-[#C6A769]/15 to-[#0F6B4E]/15 p-3.5 text-center space-y-1">
+                    <p className="font-display text-base sm:text-lg font-bold tracking-[0.04em] text-[#0F6B4E] dark:text-[#6EE7B7]">
+                      YOU GOT ₹50 OFF – GUARANTEED!
+                    </p>
+                    <p className="text-[11px] text-[#57544F] dark:text-[#B5B0A8]">
+                      Every score from 0 to 699 unlocks a guaranteed {formatINR(totalSavings)} discount at checkout.
+                    </p>
+                  </div>
+                )}
+
                 {/* Run Summary Strip */}
-                <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className={`grid gap-2.5 text-center ${isDinoRun && dinoSummary ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+                  {isDinoRun ? (
+                    <>
+                      <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                        <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          Score
+                        </span>
+                        <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                          {resultRun.dinoScore ?? 0}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                        <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          Milestone
+                        </span>
+                        <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                          {dinoSummary?.milestoneLabel ||
+                            (resultRun.dinoMilestone && resultRun.dinoMilestone > 0
+                              ? `${resultRun.dinoMilestone}+`
+                              : 'Below 700')}
+                        </span>
+                      </div>
+                      {dinoSummary && (
+                        <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                          <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                            Eligible Dresses
+                          </span>
+                          <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                            {dinoSummary.eligibleDressCount}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                        <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          Result
+                        </span>
+                        <span className="text-xs font-bold text-[#141413] dark:text-[#F5F3EE]">
+                          {resultRun.status === 'completed'
+                            ? 'Cleared'
+                            : isTimedOutWithReward
+                              ? '5:00 Complete'
+                              : 'Ended'}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
+                        <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
+                          Time Taken
+                        </span>
+                        <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
+                          {formatCountdownMMSS(actualDurationSec)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
                     <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                      Result
-                    </span>
-                    <span className="text-xs font-bold text-[#141413] dark:text-[#F5F3EE]">
-                      {resultRun.status === 'completed'
-                        ? 'Cleared'
-                        : isTimedOutWithReward
-                          ? '5:00 Complete'
-                          : 'Ended'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
-                    <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                      Time Taken
-                    </span>
-                    <span className="text-xs font-mono-tabular font-bold text-[#141413] dark:text-[#F5F3EE]">
-                      {formatCountdownMMSS(actualDurationSec)}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
-                    <span className="block text-[10px] uppercase tracking-wider text-[#6B6862] dark:text-[#A39F97]">
-                      Total Off
+                      Discount
                     </span>
                     <span className="text-xs font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
                       {formatINR(totalSavings)}
@@ -1078,8 +1233,53 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                   </div>
                 </div>
 
-                {/* Per-Dress Breakdown */}
-                {resultRun.rewards.length > 0 ? (() => {
+                {/* Unified Dino Calculation Summary */}
+                {isDinoRun && dinoSummary && dinoSummary.eligibleDressCount > 0 ? (
+                  <div className="p-4 rounded-xl bg-[#FFFFFF] dark:bg-[#18181D] border border-emerald-600/35 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F0EDE6] dark:border-[#24242B]">
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#6B6862] dark:text-[#A39F97]">
+                        Calculation Type
+                      </span>
+                      <span className="font-bold text-[#0F6B4E] dark:text-[#6EE7B7]">
+                        {dinoSummary.calculationLabel}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 font-mono-tabular">
+                      <div>
+                        <span className="block text-[10px] uppercase text-[#6B6862] dark:text-[#A39F97]">
+                          Eligible Dress Total
+                        </span>
+                        <span className="font-semibold text-[#57544F] dark:text-[#B5B0A8]">
+                          {formatINR(dinoSummary.eligiblePayableTotal)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[10px] uppercase text-[#6B6862] dark:text-[#A39F97]">
+                          Final Payable
+                        </span>
+                        <span className="font-bold text-[#141413] dark:text-[#F5F3EE]">
+                          {formatINR(dinoSummary.finalPayableAmount)}
+                        </span>
+                      </div>
+                    </div>
+                    {dinoSummary.calculationType === 'best_of_two' && dinoSummary.candidates.length === 2 && (
+                      <div className="pt-2 border-t border-[#F0EDE6] dark:border-[#24242B] space-y-1 text-[11px]">
+                        <p className="font-semibold text-[#57544F] dark:text-[#B5B0A8]">
+                          Compared Both Eligible Dresses (higher reward applied once):
+                        </p>
+                        {dinoSummary.candidates.map((cand, idx) => (
+                          <div key={`${cand.productId}-${idx}`} className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[#6B6862] dark:text-[#A39F97]">{cand.productName}</span>
+                            <span className="font-mono-tabular font-semibold shrink-0">{formatINR(cand.discount)} OFF</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] pt-1">
+                      Final discount is verified live by the backend against your cart quantities and Admin settings at checkout.
+                    </p>
+                  </div>
+                ) : resultRun.rewards.length > 0 ? (() => {
                   const combinedOriginal = resultRun.rewards.reduce(
                     (s, r) => s + r.normalPrice * Math.max(1, r.quantityAllocated),
                     0
@@ -1126,8 +1326,8 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                                 Discount
                               </span>
                               <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                                -{formatINR(reward.discountPerUnit)}
-                                {reward.quantityAllocated > 1 ? ` ×${reward.quantityAllocated}` : ''}
+                                -{formatINR(isDinoRun ? reward.discountAmount : reward.discountPerUnit)}
+                                {!isDinoRun && reward.quantityAllocated > 1 ? ` ×${reward.quantityAllocated}` : ''}
                               </span>
                             </div>
                             <div className="text-right">
@@ -1156,9 +1356,11 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
                   );
                 })() : (
                   <p className="text-sm text-[#57544F] dark:text-[#B5B0A8]">
-                    {resultRun.status === 'completed'
-                      ? 'Your run is complete. Any eligible unrewarded products with configured discounts receive offers automatically.'
-                      : 'No new rewards were added from this attempt. Previously earned valid offers in your cart remain saved.'}
+                    {isDinoRun
+                      ? 'Add an eligible dress to your cart to apply Dino Runner discounts at checkout.'
+                      : resultRun.status === 'completed'
+                        ? 'Your run is complete. Any eligible unrewarded products with configured discounts receive offers automatically.'
+                        : 'No new rewards were added from this attempt. Previously earned valid offers in your cart remain saved.'}
                   </p>
                 )}
 
@@ -1186,7 +1388,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       })()}
 
       {/* Embedded Full 3D Action Game: Grand Meridian: Solo Survivor */}
-      {gmViewportOpen && activeRun && activeRun.selectedGameEngineKey === 'grand_meridian' && (
+      {gmViewportOpen && activeRun && (activeRun.selectedGameEngineKey as string) === 'grand_meridian' && (
         <GrandMeridianGame
           embeddedMode
           initialExternalSnapshot={
@@ -1238,7 +1440,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       )}
 
       {/* Embedded Full 3D Hardcore Game: SURVIVAL SPRINT */}
-      {ssSession && activeRun && activeRun.selectedGameEngineKey === 'survival_sprint' && (
+      {ssSession && activeRun && (activeRun.selectedGameEngineKey as string) === 'survival_sprint' && (
         <SurvivalSprintGame
           session={ssSession}
           embeddedMode="cart"
@@ -1443,8 +1645,50 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         />
       )}
 
+      {/* Embedded Full 3D Endless Runner: ZENZE DINO RUNNER */}
+      {dinoViewportOpen && activeRun && activeRun.selectedGameEngineKey === 'dino_runner' && (
+        <DinoRunnerGame
+          milestonePreview={{
+            at700: combinedTotals.at700 || 70,
+            at1500: combinedTotals.at1500 || 150,
+            at2500: combinedTotals.at2500 || 250,
+            dressCount: dressPreviews.length,
+          }}
+          onGameReady={() => confirmLaunch(activeRun)}
+          onLaunchError={(msg) => {
+            const failingRun = activeRun;
+            closeActiveViewport();
+            setActiveRun(null);
+            void failLaunch(failingRun, msg, true);
+          }}
+          onCompleteRun={(res) => void finalizeRun(activeRun, undefined, res)}
+          onExitGame={() => {
+            const exitingRun = activeRun;
+            closeActiveViewport();
+            setActiveRun(null);
+            const finishExit = () => {
+              window.dispatchEvent(
+                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                  detail: { source: 'cart-unlock-section', viewportOpen: false },
+                })
+              );
+              void fetchStatus();
+            };
+            if (exitingRun && exitingRun.status === 'launching') {
+              void failLaunch(exitingRun, 'Game exited before loading completed.', false).finally(finishExit);
+              return;
+            }
+            if (exitingRun && exitingRun.status === 'active') {
+              void abandonRunImmediately(exitingRun).finally(finishExit);
+              return;
+            }
+            finishExit();
+          }}
+        />
+      )}
+
       {/* Existing First-Person 3D Mystery Viewport (Continuous 5:00 Timer) */}
-      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'grand_meridian' && activeRun.selectedGameEngineKey !== 'survival_sprint' && (() => {
+      {activeRun && mysterySession && activeSlot && activeRun.selectedGameEngineKey !== 'dino_runner' && activeRun.selectedGameEngineKey !== 'grand_meridian' && activeRun.selectedGameEngineKey !== 'survival_sprint' && (() => {
         const isCurrentCompleted = activeSlot.status === 'Completed';
         const nextSequentialSlot =
           isCurrentCompleted && activeOrderedIdx >= 0 && activeOrderedIdx + 1 < orderedSlots.length

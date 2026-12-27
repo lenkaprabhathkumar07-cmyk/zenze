@@ -7,11 +7,6 @@ import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
-import {
-  DEFAULT_UNLOCK_DISCOUNT_2_TO_5M,
-  DEFAULT_UNLOCK_DISCOUNT_5_TO_7M,
-  DEFAULT_UNLOCK_DISCOUNT_UNDER_2M,
-} from '../../shared/cartUnlock';
 import { READY_MADE_SIZES, sortInventoryBySize } from '../../shared/types';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
 
@@ -213,32 +208,29 @@ export function AdminProductEditor({
   const [deliveryChargeInput, setDeliveryChargeInput] = useState<string>(
     isEditing ? String(initialDelivery) : ''
   );
+  const existingDino = initialProduct?.dinoRewards;
   const [sellingType, setSellingType] = useState<'normal' | 'zenze_unlock'>(() =>
-    isEditing ? (initialProduct?.tasksEnabled ? 'zenze_unlock' : 'normal') : 'zenze_unlock'
+    isEditing
+      ? (existingDino ? existingDino.enabled : Boolean(initialProduct?.tasksEnabled))
+        ? 'zenze_unlock'
+        : 'normal'
+      : 'zenze_unlock'
   );
-  const existingDiscounts = initialProduct?.unlockDiscounts;
-  const existing5to7 =
-    existingDiscounts && (existingDiscounts.between5And6m > 0 || existingDiscounts.between6And7m > 0)
-      ? Math.max(existingDiscounts.between5And6m || 0, existingDiscounts.between6And7m || 0)
-      : 0;
-  const hasSavedAnyBand = Boolean(
-    existingDiscounts &&
-      (existingDiscounts.under2m > 0 || existingDiscounts.between2And5m > 0 || existing5to7 > 0)
+  const [discount700Input, setDiscount700Input] = useState<string>(() =>
+    isEditing && existingDino ? String(Math.round(existingDino.discountAt700)) : '70'
   );
-  const [discountUnder2mInput, setDiscountUnder2mInput] = useState<string>(() =>
-    isEditing && hasSavedAnyBand
-      ? String(Math.round(existingDiscounts!.under2m))
-      : String(DEFAULT_UNLOCK_DISCOUNT_UNDER_2M)
+  const [discount1500Input, setDiscount1500Input] = useState<string>(() =>
+    isEditing && existingDino ? String(Math.round(existingDino.discountAt1500)) : '150'
   );
-  const [discount2To5mInput, setDiscount2To5mInput] = useState<string>(() =>
-    isEditing && hasSavedAnyBand
-      ? String(Math.round(existingDiscounts!.between2And5m))
-      : String(DEFAULT_UNLOCK_DISCOUNT_2_TO_5M)
+  const [discount2500Input, setDiscount2500Input] = useState<string>(() =>
+    isEditing && existingDino ? String(Math.round(existingDino.discountAt2500)) : '250'
   );
-  const [discount5To7mInput, setDiscount5To7mInput] = useState<string>(() =>
-    isEditing && hasSavedAnyBand
-      ? String(Math.round(existing5to7))
-      : String(DEFAULT_UNLOCK_DISCOUNT_5_TO_7M)
+  const [maxDiscountInput, setMaxDiscountInput] = useState<string>(() =>
+    isEditing && existingDino
+      ? existingDino.maxDiscount !== null && existingDino.maxDiscount !== undefined
+        ? String(Math.round(existingDino.maxDiscount))
+        : ''
+      : '250'
   );
 
   // 4. Size & Stock Management (XS, S, M, L, XL, XXL)
@@ -353,29 +345,43 @@ export function AdminProductEditor({
       }
 
       const preservedTasksEnabled = sellingType === 'zenze_unlock';
-      const dUnder2m = Math.max(0, Math.round(Number(discountUnder2mInput) || 0));
-      const d2To5m = Math.max(0, Math.round(Number(discount2To5mInput) || 0));
-      const d5To7m = Math.max(0, Math.round(Number(discount5To7mInput) || 0));
+      const d700 = Math.max(0, Math.round(Number(discount700Input) || 0));
+      const d1500 = Math.max(0, Math.round(Number(discount1500Input) || 0));
+      const d2500 = Math.max(0, Math.round(Number(discount2500Input) || 0));
+      const rawMaxCap = maxDiscountInput.trim();
+      const parsedMaxCap = rawMaxCap === '' ? null : Math.max(0, Math.round(Number(rawMaxCap) || 0));
       if (preservedTasksEnabled) {
-        if (dUnder2m <= 0 && d2To5m <= 0 && d5To7m <= 0) {
-          setError('When ZENZE UNLOCK is enabled, enter at least one discount amount greater than ₹0.');
+        if (d700 <= 0 && d1500 <= 0 && d2500 <= 0) {
+          setError('When Dino Runner rewards are enabled, enter at least one milestone discount greater than ₹0.');
           setSaving(false);
           return;
         }
-        if (dUnder2m > finalCustomerPrice || d2To5m > finalCustomerPrice || d5To7m > finalCustomerPrice) {
-          setError('Discount amounts cannot be higher than the dress selling price.');
+        if (d700 > finalCustomerPrice || d1500 > finalCustomerPrice || d2500 > finalCustomerPrice) {
+          setError('Milestone discount amounts cannot be higher than the dress selling price.');
+          setSaving(false);
+          return;
+        }
+        if (parsedMaxCap !== null && parsedMaxCap > finalCustomerPrice) {
+          setError('Max discount limit cannot be higher than the dress selling price.');
           setSaving(false);
           return;
         }
       }
       const preservedTaskPrice = null;
       const effectiveTasksEnabled = preservedTasksEnabled;
+      const dinoRewardsPayload = {
+        enabled: preservedTasksEnabled,
+        discountAt700: d700,
+        discountAt1500: d1500,
+        discountAt2500: d2500,
+        maxDiscount: parsedMaxCap && parsedMaxCap > 0 ? parsedMaxCap : null,
+      };
       const unlockDiscountsPayload = {
-        under2m: dUnder2m,
-        between2And5m: d2To5m,
-        between5And7m: d5To7m,
-        between5And6m: d5To7m,
-        between6And7m: d5To7m,
+        under2m: d2500,
+        between2And5m: d1500,
+        between5And7m: d700,
+        between5And6m: d700,
+        between6And7m: d700,
       };
 
       const mainInvResult = validateAndSerializeSizeRows(
@@ -491,6 +497,7 @@ export function AdminProductEditor({
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
         unlockDiscounts: unlockDiscountsPayload,
+        dinoRewards: dinoRewardsPayload,
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
@@ -869,7 +876,7 @@ export function AdminProductEditor({
 
         </section>
 
-        {/* ZENZE UNLOCK – DISCOUNT SETTINGS */}
+        {/* ZENZE DINO RUNNER – REWARD CONFIGURATION */}
         <section
           data-testid="admin-zenze-unlock-discount-settings"
           className="space-y-4 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]"
@@ -877,10 +884,10 @@ export function AdminProductEditor({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-[#0F6B4E] dark:text-[#34D399]">
-                ZENZE UNLOCK – DISCOUNT SETTINGS
+                ZENZE DINO RUNNER – Reward Settings
               </h3>
               <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
-                Configure per-dress discount amounts unlocked by game completion time. Applies only to this dress.
+                Milestone rewards are NOT cumulative per dress — only the highest reached score tier applies, capped by the Max Discount Limit.
               </p>
             </div>
             <div className="inline-flex rounded-lg border border-[#0F6B4E]/30 overflow-hidden bg-[#FAF9F7] dark:bg-[#0E0E10]">
@@ -912,82 +919,111 @@ export function AdminProductEditor({
           {sellingType === 'zenze_unlock' && (() => {
             const effectiveBase =
               priceDisplayMode === 'selling_price' ? numericSellingPrice : breakdownTotal;
-            const d1 = Math.max(0, Math.round(Number(discountUnder2mInput) || 0));
-            const d2 = Math.max(0, Math.round(Number(discount2To5mInput) || 0));
-            const d3 = Math.max(0, Math.round(Number(discount5To7mInput) || 0));
+            const capNum = maxDiscountInput.trim() === '' ? null : Math.max(0, Math.round(Number(maxDiscountInput) || 0));
+            const clampPreview = (raw: number) => {
+              let v = Math.max(0, Math.round(raw || 0));
+              if (capNum !== null && capNum > 0) v = Math.min(v, capNum);
+              if (effectiveBase > 0) v = Math.min(v, effectiveBase);
+              return v;
+            };
+            const d7 = clampPreview(Number(discount700Input));
+            const d15 = clampPreview(Number(discount1500Input));
+            const d25 = clampPreview(Number(discount2500Input));
             return (
               <div className="p-4 rounded-xl border border-[#0F6B4E]/30 bg-[#ECFDF5]/60 dark:bg-[#064E3B]/20 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="space-y-1">
                     <label
-                      htmlFor="unlock-discount-0-2"
+                      htmlFor="dino-discount-700"
                       className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
                     >
-                      0–2 Minutes – Discount Amount (₹)
+                      Score 700 Discount (₹)
                     </label>
                     <input
-                      id="unlock-discount-0-2"
+                      id="dino-discount-700"
                       type="number"
                       min={0}
                       step="1"
-                      value={discountUnder2mInput}
-                      onChange={(e) => setDiscountUnder2mInput(e.target.value)}
-                      placeholder="150"
-                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
-                    />
-                    {effectiveBase > 0 && (
-                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
-                        Net: {formatINR(Math.max(0, effectiveBase - d1))}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="unlock-discount-2-4"
-                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
-                    >
-                      2–4 Minutes – Discount Amount (₹)
-                    </label>
-                    <input
-                      id="unlock-discount-2-4"
-                      type="number"
-                      min={0}
-                      step="1"
-                      value={discount2To5mInput}
-                      onChange={(e) => setDiscount2To5mInput(e.target.value)}
-                      placeholder="100"
-                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
-                    />
-                    {effectiveBase > 0 && (
-                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
-                        Net: {formatINR(Math.max(0, effectiveBase - d2))}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="unlock-discount-4-5"
-                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
-                    >
-                      4–5 Minutes – Discount Amount (₹)
-                    </label>
-                    <input
-                      id="unlock-discount-4-5"
-                      type="number"
-                      min={0}
-                      step="1"
-                      value={discount5To7mInput}
-                      onChange={(e) => setDiscount5To7mInput(e.target.value)}
+                      value={discount700Input}
+                      onChange={(e) => setDiscount700Input(e.target.value)}
                       placeholder="70"
                       className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
                     />
                     {effectiveBase > 0 && (
                       <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
-                        Net: {formatINR(Math.max(0, effectiveBase - d3))}
+                        Applies: {formatINR(d7)} OFF · Net {formatINR(Math.max(0, effectiveBase - d7))}
                       </p>
                     )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="dino-discount-1500"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      Score 1500 Discount (₹)
+                    </label>
+                    <input
+                      id="dino-discount-1500"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={discount1500Input}
+                      onChange={(e) => setDiscount1500Input(e.target.value)}
+                      placeholder="150"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    {effectiveBase > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                        Applies: {formatINR(d15)} OFF · Net {formatINR(Math.max(0, effectiveBase - d15))}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="dino-discount-2500"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      Score 2500 Discount (₹)
+                    </label>
+                    <input
+                      id="dino-discount-2500"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={discount2500Input}
+                      onChange={(e) => setDiscount2500Input(e.target.value)}
+                      placeholder="250"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    {effectiveBase > 0 && (
+                      <p className="text-[11px] font-mono-tabular text-[#065F46] dark:text-[#A7F3D0]">
+                        Applies: {formatINR(d25)} OFF · Net {formatINR(Math.max(0, effectiveBase - d25))}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="dino-max-discount"
+                      className="block text-xs font-semibold text-[#064E3B] dark:text-[#6EE7B7]"
+                    >
+                      Max Discount Limit (₹)
+                    </label>
+                    <input
+                      id="dino-max-discount"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={maxDiscountInput}
+                      onChange={(e) => setMaxDiscountInput(e.target.value)}
+                      placeholder="250"
+                      className="w-full px-3.5 py-2 text-sm font-mono-tabular rounded-lg border border-[#0F6B4E]/35 bg-white dark:bg-[#16161A]"
+                    />
+                    <p className="text-[11px] text-[#065F46]/80 dark:text-[#A7F3D0]/80">
+                      {capNum && capNum > 0 ? `Hard cap: ${formatINR(capNum)}` : 'Capped at selling price'}
+                    </p>
                   </div>
                 </div>
               </div>

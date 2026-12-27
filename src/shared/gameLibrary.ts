@@ -1,21 +1,9 @@
 export type GameLibraryStatus = 'draft' | 'published';
 
-export type GameEngineKey =
-  | 'mystery_mission'
-  | 'grand_meridian'
-  | 'survival_sprint'
-  | 'mystery_shuffled'
-  | 'mystery_world';
+export type GameEngineKey = 'dino_runner';
 
 export const GAME_LIBRARY_CATEGORIES = [
-  '3D Mystery Mission',
-  '3D Action Survival',
-  '3D Hardcore Survival',
-  '3D Mystery Adventure',
-  '3D Puzzle Vault',
-  '3D Escape Room',
-  '3D Tactical Mission',
-  '3D Investigation',
+  '3D Endless Runner',
 ] as const;
 
 export interface GameEngineOption {
@@ -28,44 +16,12 @@ export interface GameEngineOption {
 
 export const AVAILABLE_GAME_ENGINES: readonly GameEngineOption[] = [
   {
-    key: 'mystery_mission',
-    label: 'ZENZE MYSTERY MISSION (5-Level Story Campaign)',
+    key: 'dino_runner',
+    label: 'ZENZE DINO RUNNER (3D Endless Runner)',
     description:
-      'Consolidated 5-level 3D mystery campaign (EASY → MEDIUM → HARD → VERY HARD → EXTREME) uniting environments and puzzles from all 50 worlds.',
+      'Premium 3D endless-running dinosaur game with 5 dynamic difficulty tiers (Easy → Very Extreme Hard) and non-cumulative milestone rewards at scores 700, 1500, and 2500.',
     requiresRef: false,
-    defaultCategory: '3D Mystery Mission',
-  },
-  {
-    key: 'grand_meridian',
-    label: 'Grand Meridian: Solo Survivor (3D Action Survival)',
-    description:
-      'Playable 3D hotel emergency survival mission with cinematic intro, 10 cover-using enemies, 500 HP, 10 starting rounds, and +10 ammo crate drops.',
-    requiresRef: false,
-    defaultCategory: '3D Action Survival',
-  },
-  {
-    key: 'survival_sprint',
-    label: 'SURVIVAL SPRINT (Hardcore 3D 50-Level Runner)',
-    description:
-      'One-life, no-pause 7-minute hardcore 3D third-person obstacle gauntlet across 50 levels and 5 stages with precision parkour, 5 hidden relics, traps, and door-code escape.',
-    requiresRef: false,
-    defaultCategory: '3D Hardcore Survival',
-  },
-  {
-    key: 'mystery_shuffled',
-    label: 'ZENZE 3D Mystery Vault (5-Level Random Shuffle)',
-    description:
-      'Existing 50-world first-person 3D mystery engine that shuffles 5 connected chapters per attempt.',
-    requiresRef: false,
-    defaultCategory: '3D Mystery Adventure',
-  },
-  {
-    key: 'mystery_world',
-    label: 'Specific 3D Mystery World (Select World 1–50)',
-    description:
-      'Connects to one of the existing 50 playable 3D Mystery Adventure worlds.',
-    requiresRef: true,
-    defaultCategory: '3D Mystery Adventure',
+    defaultCategory: '3D Endless Runner',
   },
 ] as const;
 

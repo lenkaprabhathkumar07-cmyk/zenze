@@ -460,6 +460,30 @@ export function hydrateProduct(
       between6And7m: Math.max(0, Number(productRow.unlock_discount_6_to_7m || 0)),
       after7m: Math.max(0, Number(productRow.unlock_discount_after_7m || 0)),
     },
+    dinoRewards: {
+      enabled:
+        productRow.dino_reward_enabled === undefined || productRow.dino_reward_enabled === null
+          ? tasksEnabled
+          : Boolean(productRow.dino_reward_enabled) && tasksEnabled,
+      discountAt700:
+        productRow.dino_discount_700 === undefined || productRow.dino_discount_700 === null
+          ? 70
+          : Math.max(0, Number(productRow.dino_discount_700)),
+      discountAt1500:
+        productRow.dino_discount_1500 === undefined || productRow.dino_discount_1500 === null
+          ? 150
+          : Math.max(0, Number(productRow.dino_discount_1500)),
+      discountAt2500:
+        productRow.dino_discount_2500 === undefined || productRow.dino_discount_2500 === null
+          ? 250
+          : Math.max(0, Number(productRow.dino_discount_2500)),
+      maxDiscount:
+        productRow.dino_max_discount === undefined ||
+        productRow.dino_max_discount === null ||
+        Number(productRow.dino_max_discount) <= 0
+          ? null
+          : Math.max(0, Number(productRow.dino_max_discount)),
+    },
     specialPriceUnlocked: isSpecialUnlocked,
     isPublished: Boolean(productRow.is_published),
     isTrending: Boolean(productRow.is_trending),

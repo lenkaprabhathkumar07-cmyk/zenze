@@ -1003,7 +1003,7 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
         {/* Main Account Hub vs Active Sub-View */}
         {activeSection === 'menu' ? (
           <>
-            {/* ZENZE UNLOCK DAILY LIMIT Card */}
+            {/* ZENZE UNLOCK GAME CHANCES Card */}
             {unlockStatus && (
               <div className="p-4 sm:p-5 rounded-2xl border border-[#C6A769]/55 bg-[#FFFFFF] dark:bg-[#16161A] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1012,34 +1012,34 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                     <span>ZENZE UNLOCK</span>
                   </div>
                   <span className="text-[11px] font-mono-tabular font-semibold text-[#141413] dark:text-[#F5F3EE]">
-                    Daily Attempts: {unlockStatus.remainingToday}/{unlockStatus.dailyLimit}
+                    Game Chances: {unlockStatus.availableChances} Available
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2.5 text-center">
                   <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
-                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Total</div>
-                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.dailyLimit}</div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Earned</div>
+                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.grantedChances}</div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
                     <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Used</div>
-                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.usedToday}</div>
+                    <div className="font-mono-tabular text-lg font-bold">{unlockStatus.consumedChances}</div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#FAF9F7] dark:bg-[#111115] border border-[#E8E4DC] dark:border-[#27272C]">
-                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Remaining</div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#6B6862]">Available</div>
                     <div
                       className={`font-mono-tabular text-lg font-bold ${
-                        unlockStatus.remainingToday > 0
+                        unlockStatus.availableChances > 0
                           ? 'text-[#15803D] dark:text-[#86EFAC]'
-                          : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                          : 'text-[#6B6862] dark:text-[#A39F97]'
                       }`}
                     >
-                      {unlockStatus.remainingToday}
+                      {unlockStatus.availableChances}
                     </div>
                   </div>
                 </div>
-                {unlockStatus.remainingToday <= 0 && unlockStatus.exhaustedMessage && (
-                  <p className="text-xs font-medium text-[#8C1D2F] dark:text-[#FCA5A5]">
-                    {unlockStatus.exhaustedMessage}
+                {unlockStatus.availableChances <= 0 && (
+                  <p className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                    Add an eligible dress or increase quantity by +1 in your cart to earn a new Dino Runner game chance.
                   </p>
                 )}
                 {unlockStatus.activeRewards.length > 0 && (

@@ -32,10 +32,10 @@ function hydrateGameLibraryRow(row: Record<string, unknown>): GameLibraryRecord 
     title: String(row.title || ''),
     coverImageUrl: String(row.cover_image_url || ''),
     description: String(row.description || ''),
-    category: String(row.category || '3D Action Survival'),
+    category: String(row.category || '3D Endless Runner'),
     engineKey: (VALID_ENGINE_KEYS.has(String(row.engine_key))
       ? String(row.engine_key)
-      : 'mystery_shuffled') as GameEngineKey,
+      : 'dino_runner') as GameEngineKey,
     engineRef: String(row.engine_ref || ''),
     status: String(row.status) === 'published' ? 'published' : 'draft',
     isSystem: Boolean(row.is_system),
@@ -220,24 +220,14 @@ function validateGameInput(raw: {
   }
 
   const description = String(raw.description || '').trim().slice(0, 1200);
-  const category = String(raw.category || '3D Action Survival').trim().slice(0, 64) || '3D Action Survival';
+  const category = String(raw.category || '3D Endless Runner').trim().slice(0, 64) || '3D Endless Runner';
 
-  const engineKeyRaw = String(raw.engineKey || 'mystery_shuffled').trim();
+  const engineKeyRaw = String(raw.engineKey || 'dino_runner').trim();
   if (!VALID_ENGINE_KEYS.has(engineKeyRaw)) {
-    return { ok: false, error: 'Select a valid internal playable game engine.' };
+    return { ok: false, error: 'Only ZENZE DINO RUNNER (dino_runner) is allowed in Game Management.' };
   }
   const engineKey = engineKeyRaw as GameEngineKey;
-
-  let engineRef = String(raw.engineRef || '').trim().slice(0, 64);
-  if (engineKey === 'mystery_world') {
-    const worldNum = Number(engineRef);
-    if (!Number.isInteger(worldNum) || worldNum < 1 || worldNum > 50) {
-      return { ok: false, error: 'Select a valid Mystery World number between 1 and 50.' };
-    }
-    engineRef = String(worldNum);
-  } else {
-    engineRef = '';
-  }
+  const engineRef = '';
 
   const status: GameLibraryStatus =
     String(raw.status || 'draft').trim().toLowerCase() === 'published' ? 'published' : 'draft';
@@ -473,6 +463,11 @@ export interface GameAdminProductOption {
   assignedGameTitle: string | null;
   tasksEnabled: boolean;
   unlockDiscountUnder2m: number;
+  dinoRewardEnabled: boolean;
+  dinoDiscount700: number;
+  dinoDiscount1500: number;
+  dinoDiscount2500: number;
+  dinoMaxDiscount: number | null;
 }
 
 export interface GameAdminDetailStats {
@@ -503,6 +498,7 @@ export function getGameAdminDetail(gameId: number): GameAdminDetailResponse | nu
     .prepare(
       `SELECT p.id, p.name, p.slug, p.is_published, p.tasks_enabled, p.assigned_game_id,
               p.unlock_discount_under_2m,
+              p.dino_reward_enabled, p.dino_discount_700, p.dino_discount_1500, p.dino_discount_2500, p.dino_max_discount,
               COALESCE(pp.selling_price, pp.customer_dress_price, 0) AS selling_price,
               (SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) AS image_url
        FROM products p
@@ -516,6 +512,7 @@ export function getGameAdminDetail(gameId: number): GameAdminDetailResponse | nu
       p.assigned_game_id !== null && p.assigned_game_id !== undefined
         ? Number(p.assigned_game_id)
         : null;
+    const enabled = Boolean(p.tasks_enabled) && Number(p.dino_reward_enabled ?? 1) !== 0;
     return {
       id: Number(p.id),
       name: String(p.name || ''),
@@ -528,6 +525,14 @@ export function getGameAdminDetail(gameId: number): GameAdminDetailResponse | nu
       assignedGameTitle: assignedId ? gameTitleById.get(assignedId) || null : null,
       tasksEnabled: Boolean(p.tasks_enabled),
       unlockDiscountUnder2m: Math.round(Number(p.unlock_discount_under_2m || 0)),
+      dinoRewardEnabled: enabled,
+      dinoDiscount700: Math.round(Number(p.dino_discount_700 ?? 70)),
+      dinoDiscount1500: Math.round(Number(p.dino_discount_1500 ?? 150)),
+      dinoDiscount2500: Math.round(Number(p.dino_discount_2500 ?? 250)),
+      dinoMaxDiscount:
+        p.dino_max_discount !== null && p.dino_max_discount !== undefined && Number(p.dino_max_discount) > 0
+          ? Math.round(Number(p.dino_max_discount))
+          : null,
     };
   });
 
@@ -603,13 +608,14 @@ export function saveGameProductAssignments(
       `UPDATE products
        SET assigned_game_id = NULL,
            tasks_enabled = 0,
+           dino_reward_enabled = 0,
            updated_at = datetime('now')
        WHERE assigned_game_id = ?`
     ).run(gameId);
 
     // Assign selected products permanently to this game (cleanly moves them if previously on another game)
     const assignStmt = db.prepare(
-      `UPDATE products SET assigned_game_id = ?, tasks_enabled = 1, updated_at = datetime('now') WHERE id = ?`
+      `UPDATE products SET assigned_game_id = ?, tasks_enabled = 1, dino_reward_enabled = 1, updated_at = datetime('now') WHERE id = ?`
     );
     for (const pid of finalAssigned) {
       assignStmt.run(gameId, pid);

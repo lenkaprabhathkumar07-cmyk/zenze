@@ -4625,8 +4625,39 @@ function seedInitialData(): void {
   safeAddColumn('zenze_cart_unlock_runs', "cart_id TEXT NOT NULL DEFAULT ''");
   safeAddColumn('zenze_cart_unlock_runs', 'selected_game_id INTEGER');
   safeAddColumn('zenze_cart_unlock_runs', "selected_game_title TEXT NOT NULL DEFAULT ''");
-  safeAddColumn('zenze_cart_unlock_runs', "selected_game_engine_key TEXT NOT NULL DEFAULT 'mystery_mission'");
+  safeAddColumn('zenze_cart_unlock_runs', "selected_game_engine_key TEXT NOT NULL DEFAULT 'dino_runner'");
   safeAddColumn('zenze_cart_unlock_runs', "selected_game_engine_ref TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('products', 'dino_reward_enabled INTEGER NOT NULL DEFAULT 1');
+  safeAddColumn('products', 'dino_discount_700 REAL NOT NULL DEFAULT 70');
+  safeAddColumn('products', 'dino_discount_1500 REAL NOT NULL DEFAULT 150');
+  safeAddColumn('products', 'dino_discount_2500 REAL NOT NULL DEFAULT 250');
+  safeAddColumn('products', 'dino_max_discount REAL');
+  safeAddColumn('zenze_cart_unlock_runs', 'dino_score INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'dino_milestone INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'dino_elapsed_ms INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('zenze_cart_unlock_runs', 'chance_id INTEGER');
+  safeAddColumn('zenze_cart_unlock_runs', 'chance_consumed INTEGER NOT NULL DEFAULT 0');
+
+  // 28b. Cart-Addition-Based Game Chances Ledger (replaces 7-attempt daily limit)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS zenze_dino_game_chances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      session_key TEXT NOT NULL,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL CHECK (reason IN ('cart_add', 'qty_increase')),
+      delta_qty INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL CHECK (status IN ('available', 'reserved', 'consumed', 'void')) DEFAULT 'available',
+      run_id INTEGER UNIQUE REFERENCES zenze_cart_unlock_runs(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      consumed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_zdgc_user_status ON zenze_dino_game_chances(user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_zdgc_session_status ON zenze_dino_game_chances(session_key, status);
+    CREATE INDEX IF NOT EXISTS idx_zdgc_run_id ON zenze_dino_game_chances(run_id);
+  `);
 
   // 29. Consolidated Single Game Table: ZENZE MYSTERY MISSION (Exactly 5 Playable Levels)
   db.exec(`
@@ -4929,6 +4960,105 @@ function seedInitialData(): void {
           migratedAt: new Date().toISOString(),
           survivalSprintGameId: ssGameId,
           levelsCount: 50,
+        })
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  // One-time safe migration: replace all previous games with ONE active game: ZENZE DINO RUNNER
+  const dinoOnlyMigrated = db
+    .prepare(`SELECT key FROM admin_settings WHERE key = 'zenze_dino_runner_only_v1'`)
+    .get();
+  if (!dinoOnlyMigrated) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const DINO_SLUG = 'zenze-dino-runner';
+      const DINO_TITLE = 'ZENZE DINO RUNNER';
+      const DINO_DESC =
+        'Premium 3D endless-running dinosaur game with 5 dynamic difficulty tiers (Easy → Very Extreme Hard) and non-cumulative milestone rewards at scores 700, 1500, and 2500.';
+      const DINO_CATEGORY = '3D Endless Runner';
+      const DINO_COVER = '/challenge-art/world-compass.svg';
+
+      const existingDino = db
+        .prepare(
+          `SELECT id FROM zenze_game_library
+           WHERE slug = ? OR engine_key = 'dino_runner'
+           ORDER BY id ASC LIMIT 1`
+        )
+        .get(DINO_SLUG) as { id: number } | undefined;
+
+      let dinoGameId: number;
+      if (existingDino) {
+        dinoGameId = Number(existingDino.id);
+        db.prepare(
+          `UPDATE zenze_game_library
+           SET slug = ?, title = ?, cover_image_url = ?, description = ?,
+               category = ?, engine_key = 'dino_runner', engine_ref = '',
+               status = 'published', is_system = 1, is_archived = 0, sort_order = 1,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(DINO_SLUG, DINO_TITLE, DINO_COVER, DINO_DESC, DINO_CATEGORY, dinoGameId);
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO zenze_game_library (
+              slug, title, cover_image_url, description, category, engine_key, engine_ref,
+              status, is_system, is_archived, sort_order
+            ) VALUES (?, ?, ?, ?, ?, 'dino_runner', '', 'published', 1, 0, 1)`
+          )
+          .run(DINO_SLUG, DINO_TITLE, DINO_COVER, DINO_DESC, DINO_CATEGORY);
+        dinoGameId = Number(info.lastInsertRowid);
+      }
+
+      // Archive and unpublish all obsolete games so Admin & Customers see ONLY ZENZE DINO RUNNER
+      db.prepare(
+        `UPDATE zenze_game_library
+         SET is_archived = 1, status = 'draft', updated_at = datetime('now')
+         WHERE id != ?`
+      ).run(dinoGameId);
+
+      // Reassign eligible products referencing old games (or unassigned with tasks_enabled=1) to ZENZE DINO RUNNER
+      db.prepare(
+        `UPDATE products
+         SET assigned_game_id = ?, updated_at = datetime('now')
+         WHERE (tasks_enabled = 1 AND assigned_game_id IS NULL)
+            OR (assigned_game_id IS NOT NULL AND assigned_game_id != ?)`
+      ).run(dinoGameId, dinoGameId);
+
+      // Keep dino_reward_enabled synchronized with existing tasks_enabled flag
+      db.prepare(
+        `UPDATE products
+         SET dino_reward_enabled = CASE WHEN COALESCE(tasks_enabled, 0) = 1 THEN 1 ELSE 0 END,
+             dino_discount_700 = CASE WHEN COALESCE(dino_discount_700, 0) <= 0 THEN 70 ELSE dino_discount_700 END,
+             dino_discount_1500 = CASE WHEN COALESCE(dino_discount_1500, 0) <= 0 THEN 150 ELSE dino_discount_1500 END,
+             dino_discount_2500 = CASE WHEN COALESCE(dino_discount_2500, 0) <= 0 THEN 250 ELSE dino_discount_2500 END,
+             dino_max_discount = CASE WHEN dino_max_discount IS NULL THEN 250 ELSE dino_max_discount END`
+      ).run();
+
+      // Clear any stale daily game assignments pointing to archived old games
+      db.prepare(
+        `UPDATE zenze_daily_game_assignments
+         SET game_id = ?
+         WHERE game_id != ?`
+      ).run(dinoGameId, dinoGameId);
+
+      db.prepare(
+        `INSERT OR REPLACE INTO admin_settings (key, value_json, updated_at)
+         VALUES ('zenze_dino_runner_only_v1', ?, datetime('now'))`
+      ).run(
+        JSON.stringify({
+          migratedAt: new Date().toISOString(),
+          dinoGameId,
+          title: DINO_TITLE,
+          engineKey: 'dino_runner',
         })
       );
       db.exec('COMMIT');

@@ -5,6 +5,7 @@ import {
   filterApprovedStitchingDesigns,
 } from '../shared/approvedCatalogue';
 import { DEFAULT_BRAND_IDENTITY } from '../lib/brand';
+import { CART_UNLOCK_UPDATED_EVENT } from '../shared/cartUnlock';
 import type {
   BrandIdentityConfig,
   Category,
@@ -132,6 +133,42 @@ const RECENTLY_VIEWED_KEY = 'zenkart_recently_viewed';
 const LANGUAGE_KEY = 'zenkart_language';
 const PREFERRED_STYLE_KEY = 'zenze_preferred_style';
 const INTRO_SEEN_SESSION_KEY = 'zenze_intro_seen';
+const TASK_SESSION_STORAGE_KEY = 'zenze_task_session_id';
+
+function getOrCreateTaskSessionKey(): string {
+  try {
+    const existing = window.localStorage.getItem(TASK_SESSION_STORAGE_KEY);
+    if (existing && existing.trim().length >= 8) {
+      return existing.trim();
+    }
+    const randomPart = Array.from(window.crypto.getRandomValues(new Uint8Array(8)))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const nextKey = `zk_ts_${randomPart}`;
+    window.localStorage.setItem(TASK_SESSION_STORAGE_KEY, nextKey);
+    return nextKey;
+  } catch {
+    return `zk_ts_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+function makeChanceEventId(prefix: 'add' | 'qty', productId: number): string {
+  try {
+    if (typeof window.crypto?.randomUUID === 'function') {
+      return `${prefix}_${productId}_${window.crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return `${prefix}_${productId}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isProductDinoChanceEligible(product: Product): boolean {
+  if (product.productType !== 'ready_to_ship') return false;
+  if (!product.tasksEnabled) return false;
+  if (product.dinoRewards && product.dinoRewards.enabled === false) return false;
+  return true;
+}
 
 function isNonIntroUtilityRoute(pathname: string): boolean {
   return (
@@ -993,6 +1030,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!customerToken) return;
+    const taskSessionKey = getOrCreateTaskSessionKey();
     apiRequest<{ products: Product[] }>('/api/wishlist', { token: customerToken })
       .then((res) => setWishlistIds(res.products.map((p) => p.id)))
       .catch(() => {});
@@ -1001,6 +1039,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (res.preferences?.preferredLanguage) {
           setLanguage(res.preferences.preferredLanguage);
         }
+      })
+      .catch(() => {});
+    // Claim any guest Dino Runner chances under this authenticated account & refresh cart unlock badge
+    apiRequest('/api/cart-unlock/status', {
+      token: customerToken,
+      headers: { 'X-Zenze-Task-Session': taskSessionKey },
+    })
+      .then(() => {
+        window.dispatchEvent(new CustomEvent(CART_UNLOCK_UPDATED_EVENT, { detail: { source: 'auth-sync' } }));
       })
       .catch(() => {});
     const pendingLocalItems = cartRef.current.filter((c) => !c.id);
@@ -1113,6 +1160,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ];
       });
+      const grantGameChanceForEvent = (
+        productId: number,
+        reason: 'cart_add' | 'qty_increase',
+        deltaQty: number,
+        tokenOverride?: string | null
+      ) => {
+        const taskSessionKey = getOrCreateTaskSessionKey();
+        const eventId = makeChanceEventId(reason === 'cart_add' ? 'add' : 'qty', productId);
+        apiRequest<{ ok: boolean; granted: number; availableChances: number }>('/api/cart-unlock/grant-chance', {
+          method: 'POST',
+          token: (tokenOverride ?? customerToken) || undefined,
+          headers: { 'X-Zenze-Task-Session': taskSessionKey },
+          body: { eventId, productId, reason, deltaQty, sessionKey: taskSessionKey },
+        })
+          .then((res) => {
+            if (res?.granted > 0) {
+              window.dispatchEvent(
+                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                  detail: { source: 'cart-chance-grant', granted: res.granted },
+                })
+              );
+            }
+          })
+          .catch(() => {});
+      };
+
+      const isEligibleForChance = isProductDinoChanceEligible(item.product);
       if (customerToken) {
         apiRequest<{ duplicate?: boolean; existingQuantity?: number; items: CartItem[] }>('/api/cart/items', {
           method: 'POST',
@@ -1151,6 +1225,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               });
               return;
             }
+            if (isEligibleForChance) {
+              grantGameChanceForEvent(item.product.id, 'cart_add', 1, customerToken);
+            }
             showToast('Added to your cart successfully!');
           })
           .catch((err) => {
@@ -1162,6 +1239,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (isEligibleForChance) {
+        grantGameChanceForEvent(item.product.id, 'cart_add', 1, null);
+      }
       showToast('Added to your cart successfully!');
     },
     [customerToken, showToast, openDuplicateCartNotice, dismissDuplicateCartNotice]
@@ -1182,7 +1262,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
+      const previousQty = targetItem ? targetItem.quantity : 0;
       let nextClampedQty = qty;
+      if (targetItem && targetItem.product.productType === 'ready_to_ship') {
+        const v = targetItem.product.variants.find((vr) => vr.id === targetItem.variantId);
+        const inv = v?.inventory.find((i) => i.sizeCode === targetItem.sizeCode);
+        const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
+        if (maxStock > 0 && qty > maxStock) {
+          nextClampedQty = maxStock;
+        }
+      }
       setCart((prev) =>
         prev.map((c) => {
           if (c.key !== key) return c;
@@ -1191,7 +1280,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const inv = v?.inventory.find((i) => i.sizeCode === c.sizeCode);
             const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
             if (maxStock > 0 && qty > maxStock) {
-              nextClampedQty = maxStock;
               const colorLabel = c.colorName.trim();
               showToast(
                 colorLabel
@@ -1204,15 +1292,52 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { ...c, quantity: qty };
         })
       );
+
+      const deltaIncrease = targetItem ? nextClampedQty - previousQty : 0;
+      const shouldGrantIncrease =
+        deltaIncrease > 0 && targetItem != null && isProductDinoChanceEligible(targetItem.product);
+      const fireQtyGrant = (tok: string | null) => {
+        if (!shouldGrantIncrease || !targetItem) return;
+        const taskSessionKey = getOrCreateTaskSessionKey();
+        const eventId = makeChanceEventId('qty', targetItem.product.id);
+        apiRequest<{ ok: boolean; granted: number }>('/api/cart-unlock/grant-chance', {
+          method: 'POST',
+          token: tok || undefined,
+          headers: { 'X-Zenze-Task-Session': taskSessionKey },
+          body: {
+            eventId,
+            productId: targetItem.product.id,
+            reason: 'qty_increase',
+            deltaQty: deltaIncrease,
+            sessionKey: taskSessionKey,
+          },
+        })
+          .then((res) => {
+            if (res?.granted > 0) {
+              window.dispatchEvent(
+                new CustomEvent(CART_UNLOCK_UPDATED_EVENT, {
+                  detail: { source: 'cart-chance-grant', granted: res.granted },
+                })
+              );
+            }
+          })
+          .catch(() => {});
+      };
+
       if (customerToken && targetItem?.id) {
         apiRequest<{ items: CartItem[] }>(`/api/cart/items/${targetItem.id}`, {
           method: 'PUT',
           token: customerToken,
           body: { quantity: nextClampedQty },
         })
-          .then((res) => setCart(Array.isArray(res.items) ? res.items : []))
+          .then((res) => {
+            setCart(Array.isArray(res.items) ? res.items : []);
+            fireQtyGrant(customerToken);
+          })
           .catch(() => {});
+        return;
       }
+      fireQtyGrant(customerToken || null);
     },
     [customerToken, showToast]
   );

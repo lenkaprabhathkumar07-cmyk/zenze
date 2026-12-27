@@ -95,7 +95,9 @@ import {
 } from './deliveryGuaranteeService.ts';
 import {
   calculateCartUnlockDiscountForLine,
+  calculateDinoCartDiscountForCaller,
   redeemCartUnlockRewardForOrder,
+  redeemDinoCartRewardForOrderAtomic,
 } from './cartUnlockService.ts';
 import {
   calculateCustomerPriceBreakdown,
@@ -112,6 +114,7 @@ import {
   buildCustomerMysterySessionResponse,
   buildTailorDesignMysterySessionResponse,
 } from './mysteryService.ts';
+import { bindGuestCartUnlockRecordsToUser } from './cartUnlockService.ts';
 import { registerSmartAdminAndTaskRoutes } from './smartRoutes.ts';
 import { registerPreRequestRoutes } from './preRequest.ts';
 import { registerSystemAdminRoutes } from './systemRoutes.ts';
@@ -1328,6 +1331,32 @@ export function registerApiRoutes(app: Express): void {
       };
     });
 
+    const previewSessionKey =
+      String(req.headers['x-zenze-task-session'] || '').trim() ||
+      String(items.find((it) => it.taskSessionKey)?.taskSessionKey || '').trim();
+    const dinoPreviewItems = itemBreakdowns.map((ib) => ({
+      productId: Number(ib.productId),
+      quantity: Math.max(1, Number(ib.quantity) || 1),
+      unitNormalPrice: Number(ib.breakdown.unitTotal || 0),
+    }));
+    const dinoCalc = calculateDinoCartDiscountForCaller({
+      userId: req.user?.id ?? null,
+      sessionKey: previewSessionKey,
+      items: dinoPreviewItems,
+    });
+    const dinoCartDiscount = Math.min(grandTotal, Math.max(0, Math.round(dinoCalc.discountAmount)));
+    const adjustedGrandTotal = Math.max(0, grandTotal - dinoCartDiscount);
+    const adjustedDinoSummary =
+      dinoCalc.summary && dinoCalc.summary.eligibleDressCount > 0
+        ? {
+            ...dinoCalc.summary,
+            discountAmount: dinoCartDiscount,
+            finalPayableAmount: Math.max(0, dinoCalc.summary.eligiblePayableTotal - dinoCartDiscount),
+          }
+        : dinoCalc.summary;
+    const totalUnlockDiscount = cartUnlockDiscountTotal + dinoCartDiscount;
+    const totalDiscountWithDino = discountTotal + dinoCartDiscount;
+
     const couponDiscountTotal = 0;
     const appliedCouponCode = '';
     const couponTitle = '';
@@ -1344,8 +1373,10 @@ export function registerApiRoutes(app: Express): void {
     res.json({
       items: itemBreakdowns,
       subtotal,
-      discountTotal,
-      cartUnlockDiscountTotal,
+      discountTotal: totalDiscountWithDino,
+      cartUnlockDiscountTotal: totalUnlockDiscount,
+      dinoCartDiscount,
+      dinoRewardSummary: adjustedDinoSummary,
       couponDiscountTotal,
       couponCode: appliedCouponCode,
       couponTitle,
@@ -1355,9 +1386,9 @@ export function registerApiRoutes(app: Express): void {
       urgentStitchingTotal,
       deliveryTotal,
       taxTotal,
-      grandTotal,
+      grandTotal: adjustedGrandTotal,
       dueNow: 0,
-      remainingBalance: grandTotal,
+      remainingBalance: adjustedGrandTotal,
       paymentMethod: 'COD',
       fourDayGuaranteeEligible: allItemsGuaranteeEligible,
       estimatedDeliveryDeadline: allItemsGuaranteeEligible ? calculatePromisedDeliveryDeadline() : null,
@@ -1527,6 +1558,7 @@ export function registerApiRoutes(app: Express): void {
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
       bindGuestMysterySessionToUser(incomingTaskKey, userId);
+      bindGuestCartUnlockRecordsToUser(incomingTaskKey, userId);
     }
 
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
@@ -1603,6 +1635,7 @@ export function registerApiRoutes(app: Express): void {
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
       bindGuestMysterySessionToUser(incomingTaskKey, userId);
+      bindGuestCartUnlockRecordsToUser(incomingTaskKey, userId);
     }
     const token = signAuthToken({ id: userId, email: cleanEmail, role: 'customer' });
     setCustomerSessionCookie(req, res, token);
@@ -3872,8 +3905,36 @@ export function registerApiRoutes(app: Express): void {
         taskKey: string;
         redeemUnlockUnits?: number;
       }>;
-      const anyTaskCompleted = extendedPrepared.some((pi) => pi.pricingMode === 'task_completion');
+      const anyTaskCompletedInitial = extendedPrepared.some((pi) => pi.pricingMode === 'task_completion');
       const firstTaskKey = extendedPrepared.find((pi) => pi.taskKey)?.taskKey || '';
+      const checkoutSessionKey =
+        String(req.headers['x-zenze-task-session'] || '').trim() || firstTaskKey;
+
+      // Live authoritative cart-level Dino Runner discount (verified DB score + live DB settings + live cart quantities)
+      const dinoCheckoutCalc = calculateDinoCartDiscountForCaller({
+        userId: req.user!.id,
+        sessionKey: checkoutSessionKey,
+        items: extendedPrepared.map((pi) => ({
+          productId: Number(pi.product.id),
+          quantity: Math.max(1, Number(pi.input.quantity) || 1),
+          unitNormalPrice: Number(pi.normalUnitPrice || 0),
+        })),
+      });
+      const dinoCartDiscount = Math.min(totalAmount, Math.max(0, Math.round(dinoCheckoutCalc.discountAmount)));
+      if (dinoCartDiscount > 0) {
+        discountTotal += dinoCartDiscount;
+        totalAmount = Math.max(0, totalAmount - dinoCartDiscount);
+        remainingBalance = Math.max(0, remainingBalance - dinoCartDiscount);
+      }
+      const checkoutDinoSummary =
+        dinoCheckoutCalc.summary && dinoCheckoutCalc.summary.eligibleDressCount > 0
+          ? {
+              ...dinoCheckoutCalc.summary,
+              discountAmount: dinoCartDiscount,
+              finalPayableAmount: Math.max(0, dinoCheckoutCalc.summary.eligiblePayableTotal - dinoCartDiscount),
+            }
+          : dinoCheckoutCalc.summary;
+      const anyTaskCompleted = anyTaskCompletedInitial || dinoCartDiscount > 0;
 
       const initialOrderStatus = 'Order Received';
       const overallAdvPct = 0;
@@ -4120,6 +4181,22 @@ export function registerApiRoutes(app: Express): void {
           }
         }
 
+        // Atomically redeem the selected cart-level Dino Runner reward inside the order transaction
+        if (dinoCheckoutCalc.runId && dinoCartDiscount > 0) {
+          const redeemDino = redeemDinoCartRewardForOrderAtomic({
+            runId: dinoCheckoutCalc.runId,
+            orderId: createdOrderId,
+            userId: req.user!.id,
+            sessionKey: checkoutSessionKey || null,
+          });
+          if (!redeemDino.ok) {
+            throw new CheckoutValidationError(
+              'This Dino Runner reward has already been redeemed or expired. Please review your cart total and try again.',
+              409
+            );
+          }
+        }
+
         orderId = createdOrderId;
         confirmedItems = persistedItems;
         db.exec('COMMIT;');
@@ -4192,6 +4269,8 @@ export function registerApiRoutes(app: Express): void {
         paymentId: Number(payRes.lastInsertRowid),
         whatsapp: whatsappResult,
         items: confirmedItems,
+        dinoCartDiscount,
+        dinoRewardSummary: checkoutDinoSummary,
         emailNotificationStatus: emailNotification?.deliveryStatus ?? 'failed',
       });
     } catch (err) {
@@ -5829,8 +5908,53 @@ export function registerApiRoutes(app: Express): void {
           ? Number(pricing.sellingPrice)
           : DEFAULT_PRICING_STRUCTURE.normalPrice;
 
-      // Never silently enable Tasks & Games for new products unless Admin explicitly enables it
-      const requestedTasksEnabled = canDirectPublish ? Boolean(b.tasksEnabled) : false;
+      // Never silently enable Dino Runner rewards for new products unless Admin explicitly enables it
+      let parsedCreateDinoRewards: {
+        enabled: boolean;
+        discountAt700: number;
+        discountAt1500: number;
+        discountAt2500: number;
+        maxDiscount: number | null;
+      } | null = null;
+      if (b.dinoRewards && typeof b.dinoRewards === 'object') {
+        const dr = b.dinoRewards as Record<string, unknown>;
+        const cleanAmt = (val: unknown, label: string, fallback: number): number => {
+          if (val === undefined || val === null || val === '') return fallback;
+          const n = Number(val);
+          if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be ₹0 or greater.`);
+          const r = Math.round(n);
+          if (plannedSellingPrice > 0 && r > plannedSellingPrice) {
+            throw new Error(`${label} (₹${r}) cannot exceed selling price (₹${Math.round(plannedSellingPrice)}).`);
+          }
+          return r;
+        };
+        try {
+          const d700 = cleanAmt(dr.discountAt700, 'Score 700 discount', 70);
+          const d1500 = cleanAmt(dr.discountAt1500, 'Score 1500 discount', 150);
+          const d2500 = cleanAmt(dr.discountAt2500, 'Score 2500 discount', 250);
+          let maxCap: number | null = null;
+          if (dr.maxDiscount !== undefined && dr.maxDiscount !== null && dr.maxDiscount !== '') {
+            const cap = cleanAmt(dr.maxDiscount, 'Max discount limit', 250);
+            maxCap = cap > 0 ? cap : null;
+          }
+          parsedCreateDinoRewards = {
+            enabled: canDirectPublish ? Boolean(dr.enabled) : false,
+            discountAt700: d700,
+            discountAt1500: d1500,
+            discountAt2500: d2500,
+            maxDiscount: maxCap,
+          };
+        } catch (err) {
+          res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Dino reward settings.' });
+          return;
+        }
+      }
+
+      const requestedTasksEnabled = canDirectPublish
+        ? parsedCreateDinoRewards !== null
+          ? parsedCreateDinoRewards.enabled
+          : Boolean(b.tasksEnabled)
+        : false;
       const rawCreateTaskPrice = !requestedTasksEnabled
         ? null
         : b.taskCompletionPrice !== undefined &&
@@ -5890,9 +6014,14 @@ export function registerApiRoutes(app: Express): void {
         const hasValidLegacySpecial =
           rawCreateTaskPrice !== null && rawCreateTaskPrice > 0 && rawCreateTaskPrice < plannedSellingPrice;
         const hasValidBands = Boolean(parsedCreateUnlockDiscounts?.hasAnyPositive);
-        if (!hasValidLegacySpecial && !hasValidBands) {
+        const hasValidDino =
+          parsedCreateDinoRewards !== null &&
+          (parsedCreateDinoRewards.discountAt700 > 0 ||
+            parsedCreateDinoRewards.discountAt1500 > 0 ||
+            parsedCreateDinoRewards.discountAt2500 > 0);
+        if (!hasValidLegacySpecial && !hasValidBands && !hasValidDino) {
           res.status(400).json({
-            error: 'When ZENZE UNLOCK is enabled, set at least one discount tier amount (0–2 min, 2–4 min, or 4–5 min) lower than the selling price.',
+            error: 'When Dino Runner rewards are enabled, set at least one milestone discount (700, 1500, or 2500) lower than the selling price.',
           });
           return;
         }
@@ -6011,6 +6140,35 @@ export function registerApiRoutes(app: Express): void {
           parsedCreateUnlockDiscounts.after7m,
           productId
         );
+      }
+      if (parsedCreateDinoRewards) {
+        const dinoGameRow = db
+          .prepare(`SELECT id FROM zenze_game_library WHERE engine_key = 'dino_runner' AND COALESCE(is_archived, 0) = 0 ORDER BY id ASC LIMIT 1`)
+          .get() as { id: number } | undefined;
+        db.prepare(
+          `UPDATE products
+           SET dino_reward_enabled = ?,
+               dino_discount_700 = ?,
+               dino_discount_1500 = ?,
+               dino_discount_2500 = ?,
+               dino_max_discount = ?,
+               assigned_game_id = CASE WHEN ? = 1 THEN COALESCE(assigned_game_id, ?) ELSE assigned_game_id END,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          parsedCreateDinoRewards.enabled ? 1 : 0,
+          parsedCreateDinoRewards.discountAt700,
+          parsedCreateDinoRewards.discountAt1500,
+          parsedCreateDinoRewards.discountAt2500,
+          parsedCreateDinoRewards.maxDiscount,
+          parsedCreateDinoRewards.enabled ? 1 : 0,
+          dinoGameRow?.id ?? null,
+          productId
+        );
+      } else {
+        db.prepare(
+          `UPDATE products SET dino_reward_enabled = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(requestedTasksEnabled ? 1 : 0, productId);
       }
       const taxCfg = getTaxRegistrationConfig();
       const defaultGstRate =
@@ -6321,12 +6479,17 @@ export function registerApiRoutes(app: Express): void {
         ? Math.max(1, Math.min(60, Math.round(Number(b.estimatedStitchingDays) || 7)))
         : Number(existing.estimated_stitching_days || 7);
 
+    const incomingDinoRaw = b.dinoRewards && typeof b.dinoRewards === 'object' ? (b.dinoRewards as Record<string, unknown>) : null;
     const nextTasksEnabled = canDirectPublish
-      ? b.tasksEnabled !== undefined
-        ? b.tasksEnabled
+      ? incomingDinoRaw && incomingDinoRaw.enabled !== undefined
+        ? incomingDinoRaw.enabled
           ? 1
           : 0
-        : Number(existing.tasks_enabled || 0)
+        : b.tasksEnabled !== undefined
+          ? b.tasksEnabled
+            ? 1
+            : 0
+          : Number(existing.tasks_enabled || 0)
       : Number(existing.tasks_enabled || 0);
 
     const nextTaskCompletionPrice =
@@ -6405,6 +6568,53 @@ export function registerApiRoutes(app: Express): void {
         }
       }
 
+      let parsedUpdateDinoRewards: {
+        enabled: boolean;
+        discountAt700: number;
+        discountAt1500: number;
+        discountAt2500: number;
+        maxDiscount: number | null;
+      } | null = null;
+      if (incomingDinoRaw) {
+        const cleanAmt = (val: unknown, label: string, fallback: number): number => {
+          if (val === undefined || val === null || val === '') return fallback;
+          const n = Number(val);
+          if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be ₹0 or greater.`);
+          const r = Math.round(n);
+          if (effectiveSelling > 0 && r > effectiveSelling) {
+            throw new Error(`${label} (₹${r}) cannot exceed selling price (₹${Math.round(effectiveSelling)}).`);
+          }
+          return r;
+        };
+        try {
+          const d700 = cleanAmt(incomingDinoRaw.discountAt700, 'Score 700 discount', Number(existing.dino_discount_700 ?? 70));
+          const d1500 = cleanAmt(incomingDinoRaw.discountAt1500, 'Score 1500 discount', Number(existing.dino_discount_1500 ?? 150));
+          const d2500 = cleanAmt(incomingDinoRaw.discountAt2500, 'Score 2500 discount', Number(existing.dino_discount_2500 ?? 250));
+          let maxCap: number | null =
+            existing.dino_max_discount !== null && existing.dino_max_discount !== undefined && Number(existing.dino_max_discount) > 0
+              ? Math.round(Number(existing.dino_max_discount))
+              : null;
+          if (incomingDinoRaw.maxDiscount !== undefined) {
+            if (incomingDinoRaw.maxDiscount === null || incomingDinoRaw.maxDiscount === '') {
+              maxCap = null;
+            } else {
+              const cap = cleanAmt(incomingDinoRaw.maxDiscount, 'Max discount limit', 250);
+              maxCap = cap > 0 ? cap : null;
+            }
+          }
+          parsedUpdateDinoRewards = {
+            enabled: nextTasksEnabled === 1,
+            discountAt700: d700,
+            discountAt1500: d1500,
+            discountAt2500: d2500,
+            maxDiscount: maxCap,
+          };
+        } catch (err) {
+          res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Dino reward settings.' });
+          return;
+        }
+      }
+
       if (nextTasksEnabled === 1) {
         const hasValidLegacySpecial =
           nextTaskCompletionPrice !== null && nextTaskCompletionPrice > 0 && nextTaskCompletionPrice < effectiveSelling;
@@ -6417,12 +6627,48 @@ export function registerApiRoutes(app: Express): void {
         const hasValidBands = parsedUpdateUnlockDiscounts
           ? parsedUpdateUnlockDiscounts.hasAnyPositive
           : existingHasBands;
-        if (!hasValidLegacySpecial && !hasValidBands) {
+        const hasValidDino = parsedUpdateDinoRewards
+          ? parsedUpdateDinoRewards.discountAt700 > 0 ||
+            parsedUpdateDinoRewards.discountAt1500 > 0 ||
+            parsedUpdateDinoRewards.discountAt2500 > 0
+          : Number(existing.dino_discount_700 ?? 70) > 0 ||
+            Number(existing.dino_discount_1500 ?? 150) > 0 ||
+            Number(existing.dino_discount_2500 ?? 250) > 0;
+        if (!hasValidLegacySpecial && !hasValidBands && !hasValidDino) {
           res.status(400).json({
-            error: 'When ZENZE UNLOCK is enabled, set at least one discount tier amount (0–2 min, 2–4 min, or 4–5 min) lower than the selling price.',
+            error: 'When Dino Runner rewards are enabled, set at least one milestone discount (700, 1500, or 2500) lower than the selling price.',
           });
           return;
         }
+      }
+      if (parsedUpdateDinoRewards) {
+        const dinoGameRow = db
+          .prepare(`SELECT id FROM zenze_game_library WHERE engine_key = 'dino_runner' AND COALESCE(is_archived, 0) = 0 ORDER BY id ASC LIMIT 1`)
+          .get() as { id: number } | undefined;
+        db.prepare(
+          `UPDATE products
+           SET dino_reward_enabled = ?,
+               dino_discount_700 = ?,
+               dino_discount_1500 = ?,
+               dino_discount_2500 = ?,
+               dino_max_discount = ?,
+               assigned_game_id = CASE WHEN ? = 1 THEN COALESCE(assigned_game_id, ?) ELSE assigned_game_id END,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          parsedUpdateDinoRewards.enabled ? 1 : 0,
+          parsedUpdateDinoRewards.discountAt700,
+          parsedUpdateDinoRewards.discountAt1500,
+          parsedUpdateDinoRewards.discountAt2500,
+          parsedUpdateDinoRewards.maxDiscount,
+          parsedUpdateDinoRewards.enabled ? 1 : 0,
+          dinoGameRow?.id ?? null,
+          productId
+        );
+      } else if (b.tasksEnabled !== undefined) {
+        db.prepare(
+          `UPDATE products SET dino_reward_enabled = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(nextTasksEnabled, productId);
       }
     }
 

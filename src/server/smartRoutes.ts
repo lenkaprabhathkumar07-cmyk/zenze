@@ -96,6 +96,7 @@ import {
   getCartUnlockRunByToken,
   getCartUnlockSettings,
   getCartUnlockStatus,
+  grantCartGameChance,
   reviveCartUnlockRun,
   finalizeTimedOutCartUnlockRun,
   saveCartUnlockSettings,
@@ -1496,6 +1497,45 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     res.json({ sessionKey, ...status });
   });
 
+  app.post('/api/cart-unlock/grant-chance', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const sessionKey = readCartUnlockSessionKey(req);
+    const body = (req.body || {}) as {
+      eventId?: unknown;
+      productId?: unknown;
+      reason?: unknown;
+      deltaQty?: unknown;
+    };
+    const reasonRaw = String(body.reason || '').trim();
+    const reason =
+      reasonRaw === 'qty_increase'
+        ? 'qty_increase'
+        : reasonRaw === 'cart_add'
+          ? 'cart_add'
+          : ('' as 'cart_add');
+    const result = grantCartGameChance({
+      eventId: String(body.eventId || ''),
+      userId: req.user?.id ?? null,
+      sessionKey,
+      productId: Number(body.productId),
+      reason,
+      deltaQty: body.deltaQty === undefined ? 1 : Number(body.deltaQty),
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        error: result.error || 'Unable to grant game chance.',
+        ...result.balances,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      sessionKey,
+      granted: result.granted,
+      duplicate: result.duplicate,
+      ...result.balances,
+    });
+  });
+
   app.post('/api/cart-unlock/start', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const sessionKey = readCartUnlockSessionKey(req);
     const body = (req.body || {}) as {
@@ -1651,6 +1691,9 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       applyDiscountToDelivery?: boolean;
       minGuaranteedRewardAfter7m?: number;
       maxRewardCap?: number | null;
+      dinoCart3Plus700?: number;
+      dinoCart3Plus1500?: number;
+      dinoCart3Plus2500?: number;
     };
     if (body.offerValidityHours !== undefined) {
       const h = Number(body.offerValidityHours);
@@ -1673,12 +1716,25 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         return;
       }
     }
+    for (const [field, label] of [
+      ['dinoCart3Plus700', '3+ Dress Cart Reward (700 score)'],
+      ['dinoCart3Plus1500', '3+ Dress Cart Reward (1500 score)'],
+      ['dinoCart3Plus2500', '3+ Dress Cart Reward (2500 score)'],
+    ] as const) {
+      if (body[field] !== undefined) {
+        const v = Number(body[field]);
+        if (!Number.isFinite(v) || v < 0 || v > 50000) {
+          res.status(400).json({ error: `${label} must be between ₹0 and ₹50,000.` });
+          return;
+        }
+      }
+    }
     const settings = saveCartUnlockSettings(body);
     logBusinessAudit({
       entityType: 'cart_unlock_settings',
       entityId: 'zenze_cart_unlock_settings',
       action: 'update',
-      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Guaranteed 5:00: ₹${settings.minGuaranteedRewardAfter7m}, Cap: ${settings.maxRewardCap ?? 'none'}, Apply to Delivery: ${settings.applyDiscountToDelivery})`,
+      summary: `Updated ZENZE UNLOCK settings (Validity: ${settings.offerValidityHours}h, Guaranteed 5:00: ₹${settings.minGuaranteedRewardAfter7m}, Cap: ${settings.maxRewardCap ?? 'none'}, Apply to Delivery: ${settings.applyDiscountToDelivery}, 3+ Cart Rewards: 700=₹${settings.dinoCart3Plus700} / 1500=₹${settings.dinoCart3Plus1500} / 2500=₹${settings.dinoCart3Plus2500})`,
       after: settings,
       actorEmail: req.user!.email,
     });
@@ -1705,8 +1761,22 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
       between5And6m?: number | string;
       between6And7m?: number | string;
       after7m?: number | string;
+      dinoRewardEnabled?: boolean;
+      discountAt700?: number | string;
+      discountAt1500?: number | string;
+      discountAt2500?: number | string;
+      maxDiscount?: number | string | null;
     };
-    const nextEnabled = b.tasksEnabled !== undefined ? (b.tasksEnabled ? 1 : 0) : Number(prod.tasks_enabled || 0);
+    const nextEnabled =
+      b.dinoRewardEnabled !== undefined
+        ? b.dinoRewardEnabled
+          ? 1
+          : 0
+        : b.tasksEnabled !== undefined
+          ? b.tasksEnabled
+            ? 1
+            : 0
+          : Number(prod.tasks_enabled || 0);
     const sanitizeBand = (raw: unknown, label: string, fallback: number): { val: number; err?: string } => {
       if (raw === undefined || raw === null || raw === '') return { val: fallback };
       const num = Math.round(Number(raw));
@@ -1738,9 +1808,34 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
     const a7 = sanitizeBand(b.after7m, 'After 5 min / incomplete discount', Number(prod.unlock_discount_after_7m || 0));
     if (a7.err) { res.status(400).json({ error: a7.err }); return; }
 
+    const d700 = sanitizeBand(b.discountAt700, 'Score 700 discount', Number(prod.dino_discount_700 ?? 70));
+    if (d700.err) { res.status(400).json({ error: d700.err }); return; }
+    const d1500 = sanitizeBand(b.discountAt1500, 'Score 1500 discount', Number(prod.dino_discount_1500 ?? 150));
+    if (d1500.err) { res.status(400).json({ error: d1500.err }); return; }
+    const d2500 = sanitizeBand(b.discountAt2500, 'Score 2500 discount', Number(prod.dino_discount_2500 ?? 250));
+    if (d2500.err) { res.status(400).json({ error: d2500.err }); return; }
+    let nextMaxCap: number | null =
+      prod.dino_max_discount !== null && prod.dino_max_discount !== undefined && Number(prod.dino_max_discount) > 0
+        ? Math.round(Number(prod.dino_max_discount))
+        : null;
+    if (b.maxDiscount !== undefined) {
+      if (b.maxDiscount === null || b.maxDiscount === '') {
+        nextMaxCap = null;
+      } else {
+        const capCheck = sanitizeBand(b.maxDiscount, 'Max discount limit', 250);
+        if (capCheck.err) { res.status(400).json({ error: capCheck.err }); return; }
+        nextMaxCap = capCheck.val > 0 ? capCheck.val : null;
+      }
+    }
+
     db.prepare(
       `UPDATE products
        SET tasks_enabled = ?,
+           dino_reward_enabled = ?,
+           dino_discount_700 = ?,
+           dino_discount_1500 = ?,
+           dino_discount_2500 = ?,
+           dino_max_discount = ?,
            unlock_discount_under_2m = ?,
            unlock_discount_2_to_5m = ?,
            unlock_discount_5_to_6m = ?,
@@ -1748,7 +1843,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
            unlock_discount_after_7m = ?,
            updated_at = datetime('now')
        WHERE id = ?`
-    ).run(nextEnabled, u2.val, b25.val, b56.val, b67.val, a7.val, productId);
+    ).run(nextEnabled, nextEnabled, d700.val, d1500.val, d2500.val, nextMaxCap, u2.val, b25.val, b56.val, b67.val, a7.val, productId);
 
     const updated = db.prepare(`SELECT * FROM products WHERE id = ?`).get(productId) as Record<string, unknown>;
     res.json({ product: hydrateProduct(updated, true) });
@@ -1820,7 +1915,7 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
 
   app.post('/api/cart-unlock/resume', optionalAuth, (_req: AuthenticatedRequest, res: Response) => {
     res.status(410).json({
-      error: 'Resume is disabled across all ZENZE games. Start a new game session if daily attempts remain.',
+      error: 'Resume is disabled across all ZENZE games. Start a new game session if you have available game chances.',
     });
   });
 
@@ -1888,12 +1983,20 @@ export function registerSmartAdminAndTaskRoutes(app: Express): void {
         heroHp?: number;
         ammoCollected?: number;
       } | null;
+      dinoResult?: {
+        score?: number;
+        obstaclesCleared?: number;
+        gemsCollected?: number;
+        runElapsedMs?: number;
+        endedReason?: 'collision' | 'completed' | 'exit';
+      } | null;
     };
     const result = completeCartUnlockRun({
       runToken: String(body.runToken || ''),
       userId: req.user?.id ?? null,
       sessionKey,
       grandMeridianResult: body.grandMeridianResult ?? null,
+      dinoResult: body.dinoResult ?? null,
     });
     if (!result.ok) {
       res.status(result.statusCode || 400).json({ error: result.error || 'Unable to complete game session.' });

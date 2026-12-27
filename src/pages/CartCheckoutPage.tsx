@@ -23,6 +23,7 @@ import {
   type DeliveryGuaranteeSummary,
 } from '../shared/deliveryGuarantee';
 import { formatValidityRemaining } from '../shared/cartUnlock';
+import type { DinoRewardSummary } from '../shared/dinoRunner';
 import { CUSTOMER_RETURN_POLICY_PARAGRAPHS } from '../shared/types';
 
 interface PricingPreviewResponse {
@@ -50,6 +51,8 @@ interface PricingPreviewResponse {
   subtotal: number;
   discountTotal: number;
   cartUnlockDiscountTotal?: number;
+  dinoCartDiscount?: number;
+  dinoRewardSummary?: DinoRewardSummary | null;
   couponDiscountTotal?: number;
   couponCode?: string;
   couponTitle?: string;
@@ -655,7 +658,7 @@ export function CartCheckoutPage() {
                       {lineUnlockDiscount > 0 && (
                         <span className="text-[10px] font-medium text-[#15803D] dark:text-[#86EFAC]">
                           Saved {formatINR(lineUnlockDiscount)}
-                          {lineUnlockUnits > 0 ? ` on ${lineUnlockUnits} ${lineUnlockUnits === 1 ? 'unit' : 'units'}` : ''}
+                          {lineUnlockUnits > 1 ? ` on ${lineUnlockUnits} units` : ''}
                           {lineUnlockExpiresAt ? ` · ${formatValidityRemaining(lineUnlockExpiresAt)}` : ''}
                         </span>
                       )}
@@ -917,7 +920,11 @@ export function CartCheckoutPage() {
                 </div>
                 {(preview.cartUnlockDiscountTotal || 0) > 0 ? (
                   <div className="flex justify-between gap-2 text-[#15803D] dark:text-[#86EFAC] font-medium">
-                    <span className="min-w-0">ZENZE UNLOCK Discount</span>
+                    <span className="min-w-0">
+                      {preview.dinoRewardSummary && (preview.dinoCartDiscount || 0) > 0
+                        ? `Dino Reward (${preview.dinoRewardSummary.calculationLabel})`
+                        : 'ZENZE UNLOCK Discount'}
+                    </span>
                     <span className="font-mono-tabular shrink-0">-{formatINR(preview.cartUnlockDiscountTotal || 0)}</span>
                   </div>
                 ) : preview.discountTotal > 0 ? (
@@ -926,6 +933,32 @@ export function CartCheckoutPage() {
                     <span className="font-mono-tabular shrink-0">-{formatINR(preview.discountTotal)}</span>
                   </div>
                 ) : null}
+                {preview.dinoRewardSummary &&
+                  preview.dinoRewardSummary.eligibleDressCount > 0 &&
+                  (preview.dinoCartDiscount || 0) > 0 && (
+                    <div className="mt-2 p-3 rounded-lg bg-[#ECFDF5] dark:bg-[#064E3B]/25 border border-[#0F6B4E]/30 space-y-1 text-[11px] text-[#064E3B] dark:text-[#A7F3D0]">
+                      <div className="flex justify-between gap-2">
+                        <span>Calculation Type</span>
+                        <span className="font-semibold">{preview.dinoRewardSummary.calculationLabel}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Eligible Dresses</span>
+                        <span className="font-mono-tabular font-semibold">{preview.dinoRewardSummary.eligibleDressCount}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Verified Dino Score</span>
+                        <span className="font-mono-tabular font-semibold">{preview.dinoRewardSummary.verifiedScore}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Achieved Milestone</span>
+                        <span className="font-mono-tabular font-semibold">{preview.dinoRewardSummary.milestoneLabel}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Applied Discount</span>
+                        <span className="font-mono-tabular font-bold">-{formatINR(preview.dinoCartDiscount || 0)}</span>
+                      </div>
+                    </div>
+                  )}
                 <div className="flex justify-between gap-2 text-[#57544F] dark:text-[#B5B0A8]">
                   <span className="min-w-0">Delivery Charges</span>
                   <span className="font-mono-tabular shrink-0">{formatINR(preview.deliveryTotal)}</span>

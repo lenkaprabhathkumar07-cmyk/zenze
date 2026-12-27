@@ -255,6 +255,13 @@ export interface Product {
     between6And7m: number;
     after7m: number;
   };
+  dinoRewards?: {
+    enabled: boolean;
+    discountAt700: number;
+    discountAt1500: number;
+    discountAt2500: number;
+    maxDiscount: number | null;
+  };
   specialPriceUnlocked?: boolean;
   isPublished: boolean;
   isTrending: boolean;
