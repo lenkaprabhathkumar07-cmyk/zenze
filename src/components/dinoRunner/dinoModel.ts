@@ -22,12 +22,12 @@ export interface DinoRig {
 export interface DinoAnimState {
   phase: number;
   isGrounded: boolean;
-  isDucking: boolean;
   isDead: boolean;
   verticalVel: number;
   speedRatio: number; // 0..1
   time: number;
   heightOffset: number;
+  landingImpact: number; // 0..1 smooth knee/body cushion after touchdown (no bounce)
   started: boolean;
 }
 
@@ -372,63 +372,59 @@ export function updateDinoAnimation(rig: DinoRig, state: DinoAnimState, dt: numb
   const p = state.phase;
   const runAmp = 0.8 + state.speedRatio * 0.18;
 
-  if (state.isDucking) {
-    // Classic unmistakable horizontal duck posture (passes safely underneath flying birds!)
-    rig.bodyPivot.position.y = damp(rig.bodyPivot.position.y, 0.88, 22);
-    rig.bodyPivot.rotation.x = damp(rig.bodyPivot.rotation.x, 0.54, 22);
-    rig.bodyPivot.rotation.z = damp(rig.bodyPivot.rotation.z, 0, 18);
-    rig.neckPivot.rotation.x = damp(rig.neckPivot.rotation.x, 0.72, 22);
-    rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, -1.08, 22);
-    rig.jawPivot.rotation.x = damp(rig.jawPivot.rotation.x, 0.04, 16);
-    // Keep pumping legs rapidly while duck-running!
-    rig.leftHip.rotation.x = Math.sin(p) * 0.65 + 0.35;
-    rig.rightHip.rotation.x = Math.sin(p + Math.PI) * 0.65 + 0.35;
-    rig.leftKnee.rotation.x = -0.95;
-    rig.rightKnee.rotation.x = -0.95;
-    rig.tail1.rotation.x = damp(rig.tail1.rotation.x, -0.45, 18);
-    rig.tail1.rotation.y = Math.sin(p) * 0.12;
-    rig.tail2.rotation.y = Math.sin(p - 0.6) * 0.16;
-    rig.tail3.rotation.y = Math.sin(p - 1.2) * 0.2;
-    return;
-  }
-
   if (!state.isGrounded) {
-    // Crisp athletic jump arc pose
+    // Crisp, fluid athletic jump arc pose
     const riseRatio = THREE.MathUtils.clamp(state.verticalVel / 18, -1, 1);
-    rig.bodyPivot.position.y = damp(rig.bodyPivot.position.y, 1.5, 14);
-    rig.bodyPivot.rotation.x = damp(rig.bodyPivot.rotation.x, -riseRatio * 0.22, 12);
-    rig.bodyPivot.rotation.z = damp(rig.bodyPivot.rotation.z, 0, 12);
-    rig.neckPivot.rotation.x = damp(rig.neckPivot.rotation.x, riseRatio * 0.14, 12);
-    rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, riseRatio * 0.08, 12);
+    rig.bodyPivot.position.y = damp(rig.bodyPivot.position.y, 1.5, 16);
+    rig.bodyPivot.rotation.x = damp(rig.bodyPivot.rotation.x, -riseRatio * 0.22, 14);
+    rig.bodyPivot.rotation.z = damp(rig.bodyPivot.rotation.z, 0, 14);
+    rig.neckPivot.rotation.x = damp(rig.neckPivot.rotation.x, riseRatio * 0.14, 14);
+    rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, riseRatio * 0.08, 14);
     rig.jawPivot.rotation.x = damp(rig.jawPivot.rotation.x, riseRatio > 0 ? 0.2 : 0.06, 12);
-    rig.leftHip.rotation.x = damp(rig.leftHip.rotation.x, 0.48, 12);
-    rig.rightHip.rotation.x = damp(rig.rightHip.rotation.x, -0.32, 12);
-    rig.leftKnee.rotation.x = damp(rig.leftKnee.rotation.x, -0.55, 12);
-    rig.rightKnee.rotation.x = damp(rig.rightKnee.rotation.x, -0.42, 12);
-    rig.tail1.rotation.x = damp(rig.tail1.rotation.x, riseRatio * -0.15, 10);
-    rig.tail1.rotation.y = Math.sin(state.time * 4) * 0.05;
+    rig.leftHip.rotation.x = damp(rig.leftHip.rotation.x, 0.48, 14);
+    rig.rightHip.rotation.x = damp(rig.rightHip.rotation.x, -0.32, 14);
+    rig.leftKnee.rotation.x = damp(rig.leftKnee.rotation.x, -0.55, 14);
+    rig.rightKnee.rotation.x = damp(rig.rightKnee.rotation.x, -0.42, 14);
+    rig.leftArm.rotation.x = damp(rig.leftArm.rotation.x, -0.25, 12);
+    rig.rightArm.rotation.x = damp(rig.rightArm.rotation.x, -0.15, 12);
+    rig.tail1.rotation.x = damp(rig.tail1.rotation.x, riseRatio * -0.15, 12);
+    rig.tail1.rotation.y = Math.sin(state.time * 4.2) * 0.06;
+    rig.tail2.rotation.y = Math.sin(state.time * 4.2 - 0.6) * 0.09;
+    rig.tail3.rotation.y = Math.sin(state.time * 4.2 - 1.2) * 0.12;
     return;
   }
 
-  // Energetic side-profile Chrome Dino sprint cycle
-  const bob = Math.abs(Math.sin(p)) * 0.14;
-  rig.bodyPivot.position.y = damp(rig.bodyPivot.position.y, 1.46 + bob, 20);
-  rig.bodyPivot.rotation.x = damp(rig.bodyPivot.rotation.x, 0.16 + state.speedRatio * 0.06 + Math.sin(p * 2) * 0.025, 16);
-  rig.bodyPivot.rotation.z = damp(rig.bodyPivot.rotation.z, 0, 16);
+  // Energetic side-profile sprint cycle with natural non-bouncing landing cushion
+  const squash = state.landingImpact * 0.18;
+  const bob = Math.abs(Math.sin(p)) * 0.13 * (1 - state.landingImpact * 0.65);
+  rig.bodyPivot.position.y = damp(rig.bodyPivot.position.y, 1.46 + bob - squash, 22);
+  rig.bodyPivot.rotation.x = damp(
+    rig.bodyPivot.rotation.x,
+    0.16 + state.speedRatio * 0.06 + state.landingImpact * 0.1 + Math.sin(p * 2) * 0.024,
+    18
+  );
+  rig.bodyPivot.rotation.z = damp(rig.bodyPivot.rotation.z, 0, 18);
 
-  rig.neckPivot.rotation.x = damp(rig.neckPivot.rotation.x, 0.12 + Math.sin(p * 2 + 0.4) * 0.05, 16);
-  rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, -0.16 - Math.sin(p * 2 + 0.4) * 0.04, 16);
+  rig.neckPivot.rotation.x = damp(rig.neckPivot.rotation.x, 0.12 + Math.sin(p * 2 + 0.4) * 0.05, 18);
+  rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, -0.16 - Math.sin(p * 2 + 0.4) * 0.04, 18);
   rig.jawPivot.rotation.x = damp(rig.jawPivot.rotation.x, 0.08 + Math.max(0, Math.sin(p * 2)) * 0.08, 14);
 
-  rig.leftHip.rotation.x = Math.sin(p) * runAmp;
-  rig.leftKnee.rotation.x = Math.min(0, -Math.max(0, Math.cos(p)) * 0.85);
-  rig.rightHip.rotation.x = Math.sin(p + Math.PI) * runAmp;
-  rig.rightKnee.rotation.x = Math.min(0, -Math.max(0, Math.cos(p + Math.PI)) * 0.85);
+  // Damped leg targets blend smoothly right out of landing without snapping
+  const kneeBendExtra = state.landingImpact * 0.35;
+  const leftHipTarget = Math.sin(p) * runAmp;
+  const rightHipTarget = Math.sin(p + Math.PI) * runAmp;
+  const leftKneeTarget = Math.min(0, -Math.max(0, Math.cos(p)) * 0.85) - kneeBendExtra;
+  const rightKneeTarget = Math.min(0, -Math.max(0, Math.cos(p + Math.PI)) * 0.85) - kneeBendExtra;
 
-  rig.leftArm.rotation.x = Math.sin(p + Math.PI) * 0.25 + 0.1;
-  rig.rightArm.rotation.x = Math.sin(p) * 0.25 + 0.1;
+  rig.leftHip.rotation.x = damp(rig.leftHip.rotation.x, leftHipTarget, 26);
+  rig.leftKnee.rotation.x = damp(rig.leftKnee.rotation.x, leftKneeTarget, 26);
+  rig.rightHip.rotation.x = damp(rig.rightHip.rotation.x, rightHipTarget, 26);
+  rig.rightKnee.rotation.x = damp(rig.rightKnee.rotation.x, rightKneeTarget, 26);
 
-  rig.tail1.rotation.x = damp(rig.tail1.rotation.x, 0.06, 12);
+  rig.leftArm.rotation.x = damp(rig.leftArm.rotation.x, Math.sin(p + Math.PI) * 0.25 + 0.1, 20);
+  rig.rightArm.rotation.x = damp(rig.rightArm.rotation.x, Math.sin(p) * 0.25 + 0.1, 20);
+
+  rig.tail1.rotation.x = damp(rig.tail1.rotation.x, 0.06, 14);
   rig.tail1.rotation.y = Math.sin(p) * 0.12;
   rig.tail2.rotation.y = Math.sin(p - 0.8) * 0.18;
   rig.tail3.rotation.y = Math.sin(p - 1.5) * 0.24;

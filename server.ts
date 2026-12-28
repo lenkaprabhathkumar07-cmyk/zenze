@@ -19,6 +19,7 @@ import {
   suspiciousRequestMonitorMiddleware,
 } from './src/server/security.ts';
 import { recordSecurityEvent } from './src/server/securityEvents.ts';
+import { MAX_UPLOAD_SIZE_ERROR } from './src/shared/mediaUpload.ts';
 
 dotenv.config({ quiet: true });
 
@@ -110,7 +111,7 @@ async function startServer(): Promise<void> {
         path: req.path,
         status: 413,
       });
-      res.status(413).json({ error: 'Maximum file size allowed is 500 MB.' });
+      res.status(413).json({ error: MAX_UPLOAD_SIZE_ERROR });
       return;
     }
     if (err?.type === 'entity.parse.failed') {
@@ -130,9 +131,9 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  // Allow large 500 MB media uploads on slower connections without timing out mid-stream
-  server.requestTimeout = 30 * 60 * 1000;
-  server.headersTimeout = 60 * 1000;
+  // Allow large 1 GB media uploads on slower connections without timing out mid-stream
+  server.requestTimeout = 60 * 60 * 1000;
+  server.headersTimeout = 120 * 1000;
   server.keepAliveTimeout = 65 * 1000;
   let viteInstance: { close: () => Promise<void> } | null = null;
 

@@ -339,19 +339,22 @@ export function buildDinoEnvironment(
   return {
     group,
     update: (dt: number, speed: number, diff: DinoDifficultyConfig, time: number) => {
-      // Scroll path & meadow horizontally right -> left (-X)
-      textures.trackAlbedo.offset.x += speed * dt * 0.086;
+      // Scroll path & meadow horizontally right -> left (-X), wrapped to avoid float drift
+      textures.trackAlbedo.offset.x = (textures.trackAlbedo.offset.x + speed * dt * 0.086) % 1;
       textures.trackBump.offset.x = textures.trackAlbedo.offset.x;
-      textures.groundAlbedo.offset.x += speed * dt * 0.056;
+      textures.groundAlbedo.offset.x = (textures.groundAlbedo.offset.x + speed * dt * 0.056) % 1;
 
       // Parallax scroll clouds, mountains, hills & 3D trees leftward
-      for (const p of props) {
-        p.x -= speed * p.parallax * dt;
-        const minX = -p.span * 0.5;
-        if (p.x < minX) {
-          p.x += p.span;
+      if (speed > 0) {
+        for (let i = 0; i < props.length; i++) {
+          const p = props[i];
+          p.x -= speed * p.parallax * dt;
+          const minX = -p.span * 0.5;
+          if (p.x < minX) {
+            p.x += p.span;
+          }
+          p.mesh.position.x = p.x;
         }
-        p.mesh.position.x = p.x;
       }
 
       // Scroll grass tufts & flowers cleanly with track
@@ -367,9 +370,9 @@ export function buildDinoEnvironment(
       }
       tufts.instanceMatrix.needsUpdate = true;
 
-      // Smoothly transition sky theme across Easy -> Very Extreme Hard
+      // Smooth, refresh-rate-independent sky transitions across difficulty bands
       const theme = COLOURFUL_SKY_THEMES[diff.key] || COLOURFUL_SKY_THEMES.easy;
-      const lerpAmt = Math.min(1, dt * 1.4);
+      const lerpAmt = 1 - Math.exp(-1.4 * dt);
       targetTop.setHex(theme.top);
       targetBot.setHex(theme.bottom);
       targetFog.setHex(theme.fog);

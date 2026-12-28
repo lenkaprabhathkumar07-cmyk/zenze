@@ -1,14 +1,29 @@
-import React, { useMemo, useState } from 'react';
-import { RefreshCw, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Film, GripVertical, RefreshCw, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { apiRequest } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
-import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
+import {
+  ALLOWED_IMAGE_ACCEPT,
+  ALLOWED_VIDEO_ACCEPT,
+  isVideoMediaUrl,
+} from '../../shared/mediaUpload';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
 import { READY_MADE_SIZES, sortInventoryBySize } from '../../shared/types';
 import type { Category, PriceDisplayMode, Product, VariantInventory } from '../../shared/types';
+
+interface UploadQueueItem {
+  id: string;
+  fingerprint: string;
+  section: 'photo' | 'video' | 'extra';
+  file: File;
+  state: UploadProgressState;
+  uploadId?: string;
+  abortController?: AbortController;
+  onSuccess: (url: string, file: File) => void;
+}
 
 export type ReadyMadeDepartment = 'boys' | 'girls';
 
@@ -146,13 +161,40 @@ export function AdminProductEditor({
 
   const primaryVariant = initialProduct?.variants?.[0] || null;
 
-  // 1. Upload Pictures (main dress/product images)
-  const [mainImages, setMainImages] = useState<string[]>(() => {
+  // 1. Dress Photos (unlimited photos, max 1 GB each) & Dress Videos (separate section, max 1 GB each)
+  const initialPrimaryMedia = useMemo(() => {
     if (primaryVariant?.images && primaryVariant.images.length > 0) {
       return primaryVariant.images;
     }
     return initialProduct?.primaryImages || [];
-  });
+  }, [primaryVariant, initialProduct]);
+
+  const [mainImages, setMainImages] = useState<string[]>(() =>
+    initialPrimaryMedia.filter((u) => !isVideoMediaUrl(u))
+  );
+  const [dressVideos, setDressVideos] = useState<string[]>(() =>
+    initialPrimaryMedia.filter((u) => isVideoMediaUrl(u))
+  );
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const previewUrlsRef = useRef<Record<string, string>>({});
+  const [dragPhotoIdx, setDragPhotoIdx] = useState<number | null>(null);
+  const [dragOverPhotoIdx, setDragOverPhotoIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    previewUrlsRef.current = previewUrls;
+  }, [previewUrls]);
+
+  useEffect(() => {
+    return () => {
+      for (const objUrl of Object.values(previewUrlsRef.current)) {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   // 2. Dress Name
   const [name, setName] = useState(initialProduct?.name || '');
@@ -268,36 +310,185 @@ export function AdminProductEditor({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
-  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const activeFingerprintsRef = useRef<Set<string>>(new Set());
+
+  const hasActiveUploads = uploadQueue.some(
+    (item) => item.state.phase === 'uploading' || item.state.phase === 'processing'
+  );
+  const hasActivePhotoUploads = uploadQueue.some(
+    (item) =>
+      item.section === 'photo' &&
+      (item.state.phase === 'uploading' || item.state.phase === 'processing')
+  );
+  const hasActiveVideoUploads = uploadQueue.some(
+    (item) =>
+      item.section === 'video' &&
+      (item.state.phase === 'uploading' || item.state.phase === 'processing')
+  );
+  const hasActiveExtraUploads = uploadQueue.some(
+    (item) =>
+      item.section === 'extra' &&
+      (item.state.phase === 'uploading' || item.state.phase === 'processing')
+  );
 
   const numericSellingPrice = Math.max(0, Number(sellingPriceInput) || 0);
   const numericDressPrice = Math.max(0, Number(dressPriceInput) || 0);
   const numericDeliveryCharge = Math.max(0, Number(deliveryChargeInput) || 0);
   const breakdownTotal = Math.round((numericDressPrice + numericDeliveryCharge) * 100) / 100;
 
-  const handleFileUpload = async (
-    file: File,
-    onUrl: (url: string) => void,
-    targetKey: string
-  ) => {
-    setUploadingTarget(targetKey);
-    setError(null);
+  const rememberLocalPreview = (serverUrl: string, file: File) => {
+    try {
+      const localUrl = URL.createObjectURL(file);
+      setPreviewUrls((prev) => ({ ...prev, [serverUrl]: localUrl }));
+    } catch {
+      // Fallback to serverUrl if object URL creation fails
+    }
+  };
+
+  const getDisplayMediaUrl = (serverUrl: string): string => previewUrls[serverUrl] || serverUrl;
+
+  const moveItem = (list: string[], fromIdx: number, toIdx: number): string[] => {
+    if (toIdx < 0 || toIdx >= list.length || fromIdx === toIdx) return list;
+    const copy = [...list];
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+    return copy;
+  };
+
+  const runQueueItemUpload = async (item: UploadQueueItem, resumeUploadId?: string) => {
+    const controller = new AbortController();
+    activeFingerprintsRef.current.add(item.fingerprint);
+
+    setUploadQueue((prev) =>
+      prev.map((q) =>
+        q.id === item.id
+          ? {
+              ...q,
+              abortController: controller,
+              state: {
+                ...q.state,
+                phase: 'uploading',
+                error: undefined,
+              },
+            }
+          : q
+      )
+    );
+
+    const allowedKind =
+      item.section === 'video' ? 'video' : item.section === 'photo' ? 'image' : 'image';
+
     try {
       const res = await uploadMediaFile({
-        file,
+        file: item.file,
         token: adminToken,
         endpoint: '/api/admin/upload-image',
         purpose: 'admin_media',
-        allowedKind: 'image_or_video',
-        onProgress: (state) => setUploadState(state),
+        allowedKind,
+        extraHeaders: initialProduct?.id ? { 'X-Product-Id': String(initialProduct.id) } : undefined,
+        metadata: initialProduct?.id ? { productId: initialProduct.id } : undefined,
+        existingUploadId: resumeUploadId,
+        signal: controller.signal,
+        onSessionCreated: (uploadId) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, uploadId } : q))
+          );
+        },
+        onProgress: (state) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, state } : q))
+          );
+        },
       });
-      onUrl(res.url);
+      rememberLocalPreview(res.url, item.file);
+      item.onSuccess(res.url, item.file);
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, abortController: undefined, uploadId: undefined }
+            : q
+        )
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Media upload failed');
+      const msg = err instanceof Error ? err.message : 'Media upload failed';
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? {
+                ...q,
+                abortController: undefined,
+                state: {
+                  ...q.state,
+                  phase: 'error',
+                  error: msg,
+                },
+              }
+            : q
+        )
+      );
     } finally {
-      setUploadingTarget(null);
+      activeFingerprintsRef.current.delete(item.fingerprint);
     }
+  };
+
+  const enqueueFiles = async (
+    files: File[],
+    section: 'photo' | 'video' | 'extra',
+    targetKey: string,
+    onSuccess: (url: string, file: File) => void
+  ) => {
+    setError(null);
+    const queued: UploadQueueItem[] = [];
+    for (const file of files) {
+      const fingerprint = `${section}:${targetKey}:${file.name}:${file.size}:${file.lastModified}`;
+      if (activeFingerprintsRef.current.has(fingerprint)) {
+        continue; // Prevent duplicate concurrent upload from repeated clicks
+      }
+      const id = `up-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      const item: UploadQueueItem = {
+        id,
+        fingerprint,
+        section,
+        file,
+        state: {
+          fileName: file.name,
+          fileSize: file.size,
+          loadedBytes: 0,
+          percent: 0,
+          phase: 'selected',
+        },
+        onSuccess,
+      };
+      activeFingerprintsRef.current.add(fingerprint);
+      queued.push(item);
+    }
+    if (queued.length === 0) return;
+
+    setUploadQueue((prev) => [...queued, ...prev]);
+
+    // Upload sequentially so large 1 GB files don't compete for bandwidth or saturate connections.
+    // A failure on one file never discards or stops already-uploaded files.
+    for (const item of queued) {
+      await runQueueItemUpload(item);
+    }
+  };
+
+  const handleRetryUpload = (itemId: string) => {
+    const item = uploadQueue.find((q) => q.id === itemId);
+    if (!item || activeFingerprintsRef.current.has(item.fingerprint)) return;
+    void runQueueItemUpload(item, item.uploadId);
+  };
+
+  const handleCancelUpload = (itemId: string) => {
+    const item = uploadQueue.find((q) => q.id === itemId);
+    if (!item) return;
+    item.abortController?.abort();
+    activeFingerprintsRef.current.delete(item.fingerprint);
+  };
+
+  const handleDismissUpload = (itemId: string) => {
+    setUploadQueue((prev) => prev.filter((q) => q.id !== itemId));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -305,8 +496,13 @@ export function AdminProductEditor({
     setSaving(true);
     setError(null);
     try {
+      if (hasActiveUploads) {
+        setError('Please wait for active file uploads to finish before saving this dress.');
+        setSaving(false);
+        return;
+      }
       if (mainImages.length === 0) {
-        setError('Please upload at least one main dress picture.');
+        setError('Please upload at least one dress photo.');
         setSaving(false);
         return;
       }
@@ -394,6 +590,8 @@ export function AdminProductEditor({
         return;
       }
 
+      const combinedPrimaryMedia = [...mainImages, ...dressVideos];
+
       const mainVariantPayload = {
         id: primaryVariant?.id,
         colorName: color.trim(),
@@ -404,7 +602,7 @@ export function AdminProductEditor({
         priceAdjustment: primaryVariant?.priceAdjustment ?? 0,
         isEnabled: primaryVariant?.isEnabled ?? true,
         isOutOfStock: primaryVariant?.isOutOfStock ?? false,
-        images: mainImages,
+        images: combinedPrimaryMedia,
         inventory: mainInvResult.inventory,
       };
 
@@ -492,7 +690,7 @@ export function AdminProductEditor({
           : true,
         styleTags: isEditing ? initialProduct?.styleTags || [] : [],
         estimatedStitchingDays: isEditing ? initialProduct?.estimatedStitchingDays ?? 5 : 5,
-        primaryImages: mainImages,
+        primaryImages: combinedPrimaryMedia,
         customCharges: isEditing ? undefined : [],
         tasksEnabled: effectiveTasksEnabled,
         taskCompletionPrice: preservedTaskPrice,
@@ -595,114 +793,343 @@ export function AdminProductEditor({
       )}
 
       <div className="p-4 sm:p-6 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] space-y-7">
-        {/* 1. Upload Pictures */}
+        {/* 1. Upload Dress Photos (unlimited photos, max 1 GB each) */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-              1. Upload Pictures *
+              1. Dress Photos *{' '}
+              <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">
+                ({mainImages.length})
+              </span>
             </h3>
             <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
-              Photos &amp; videos (JPG, PNG, WEBP, GIF, MP4, WebM, MOV · Max 500 MB)
+              Unlimited photos · JPG, JPEG, PNG, WEBP, GIF, AVIF, BMP, TIFF · Max 1 GB each
             </span>
           </div>
-          {uploadState && (
-            <UploadStatusIndicator
-              state={uploadState}
-              onDismiss={() => setUploadState(null)}
-            />
+
+          {uploadQueue.filter((q) => q.section === 'photo').length > 0 && (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+              {uploadQueue
+                .filter((q) => q.section === 'photo')
+                .map((q) => (
+                  <UploadStatusIndicator
+                    key={q.id}
+                    state={q.state}
+                    onRetry={q.state.phase === 'error' ? () => handleRetryUpload(q.id) : undefined}
+                    onCancel={
+                      q.state.phase === 'uploading' ? () => handleCancelUpload(q.id) : undefined
+                    }
+                    onDismiss={
+                      q.state.phase === 'completed' || q.state.phase === 'error'
+                        ? () => handleDismissUpload(q.id)
+                        : undefined
+                    }
+                  />
+                ))}
+            </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-start gap-3">
             {mainImages.map((imgUrl, imgIdx) => (
               <div
                 key={`${imgUrl}-${imgIdx}`}
-                className="group relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]"
+                draggable
+                onDragStart={() => setDragPhotoIdx(imgIdx)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragOverPhotoIdx !== imgIdx) setDragOverPhotoIdx(imgIdx);
+                }}
+                onDragLeave={() => {
+                  if (dragOverPhotoIdx === imgIdx) setDragOverPhotoIdx(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragPhotoIdx !== null && dragPhotoIdx !== imgIdx) {
+                    setMainImages((prev) => moveItem(prev, dragPhotoIdx, imgIdx));
+                  }
+                  setDragPhotoIdx(null);
+                  setDragOverPhotoIdx(null);
+                }}
+                onDragEnd={() => {
+                  setDragPhotoIdx(null);
+                  setDragOverPhotoIdx(null);
+                }}
+                className={`space-y-1 transition-opacity ${
+                  dragPhotoIdx === imgIdx ? 'opacity-50' : 'opacity-100'
+                }`}
               >
-                <SmartImage
-                  src={imgUrl}
-                  alt={`Dress picture ${imgIdx + 1}`}
-                  className="w-full h-full object-cover"
-                />
-                {imgIdx === 0 ? (
-                  <span className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[9px] text-center py-0.5 font-medium">
-                    Main
+                <div
+                  className={`group relative w-24 h-28 rounded-lg overflow-hidden border bg-[#EFECE6] dark:bg-[#1E1E24] ${
+                    dragOverPhotoIdx === imgIdx
+                      ? 'border-[#8C1D2F] ring-2 ring-[#8C1D2F]/30'
+                      : 'border-[#E8E4DC] dark:border-[#27272C]'
+                  }`}
+                >
+                  <SmartImage
+                    src={getDisplayMediaUrl(imgUrl)}
+                    alt={`Dress photo ${imgIdx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                  {imgIdx === 0 ? (
+                    <span className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[9px] text-center py-0.5 font-medium">
+                      Main
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMainImages((prev) => [imgUrl, ...prev.filter((_, i) => i !== imgIdx)])
+                      }
+                      className="absolute bottom-0 inset-x-0 bg-black/60 hover:bg-black/85 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                    >
+                      Set Main
+                    </button>
+                  )}
+
+                  <span
+                    title="Drag to reorder"
+                    className="absolute top-1 left-7 bg-black/65 text-white rounded p-0.5 cursor-grab inline-flex items-center justify-center"
+                  >
+                    <GripVertical className="w-2.5 h-2.5" />
                   </span>
-                ) : (
+
+                  <label
+                    title="Replace photo"
+                    className="absolute top-1 left-1 bg-black/70 hover:bg-black text-white rounded p-1 cursor-pointer inline-flex items-center justify-center"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    <input
+                      type="file"
+                      accept={ALLOWED_IMAGE_ACCEPT}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        await enqueueFiles([file], 'photo', `main-replace-${imgIdx}`, (newUrl) => {
+                          setMainImages((prev) => {
+                            const matchIdx = prev.indexOf(imgUrl);
+                            const replaceAt = matchIdx >= 0 ? matchIdx : imgIdx;
+                            return prev.map((u, idx) => (idx === replaceAt ? newUrl : u));
+                          });
+                        });
+                      }}
+                    />
+                  </label>
+
                   <button
                     type="button"
-                    onClick={() =>
-                      setMainImages((prev) => [imgUrl, ...prev.filter((_, i) => i !== imgIdx)])
-                    }
-                    className="absolute bottom-0 inset-x-0 bg-black/60 hover:bg-black/85 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                    title="Remove photo"
+                    aria-label="Remove photo"
+                    onClick={() => setMainImages((prev) => prev.filter((_, i) => i !== imgIdx))}
+                    className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
                   >
-                    Set Main
+                    ✕
                   </button>
+                </div>
+
+                {mainImages.length > 1 && (
+                  <div className="flex items-center justify-between gap-1 w-24">
+                    <button
+                      type="button"
+                      disabled={imgIdx === 0}
+                      title="Move photo left"
+                      aria-label="Move photo left"
+                      onClick={() => setMainImages((prev) => moveItem(prev, imgIdx, imgIdx - 1))}
+                      className="flex-1 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#57544F] dark:text-[#B5B0A8] inline-flex items-center justify-center disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-2.5 h-2.5" />
+                    </button>
+                    <span className="text-[9px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97]">
+                      {imgIdx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={imgIdx === mainImages.length - 1}
+                      title="Move photo right"
+                      aria-label="Move photo right"
+                      onClick={() => setMainImages((prev) => moveItem(prev, imgIdx, imgIdx + 1))}
+                      className="flex-1 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#57544F] dark:text-[#B5B0A8] inline-flex items-center justify-center disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowRight className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
                 )}
-
-                <label
-                  title="Replace picture"
-                  className="absolute top-1 left-1 bg-black/70 hover:bg-black text-white rounded p-1 cursor-pointer inline-flex items-center justify-center"
-                >
-                  <RefreshCw className="w-2.5 h-2.5" />
-                  <input
-                    type="file"
-                    accept={ALLOWED_MEDIA_ACCEPT}
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      await handleFileUpload(
-                        file,
-                        (newUrl) => {
-                          setMainImages((prev) =>
-                            prev.map((u, idx) => (idx === imgIdx ? newUrl : u))
-                          );
-                        },
-                        `main-replace-${imgIdx}`
-                      );
-                    }}
-                  />
-                </label>
-
-                <button
-                  type="button"
-                  title="Remove picture"
-                  aria-label="Remove picture"
-                  onClick={() => setMainImages((prev) => prev.filter((_, i) => i !== imgIdx))}
-                  className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
-                >
-                  ✕
-                </button>
               </div>
             ))}
 
             <label className="inline-flex flex-col items-center justify-center gap-1.5 w-24 h-28 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-2 transition-colors">
               <Upload className="w-4 h-4" />
               <span className="text-[11px] font-medium leading-tight">
-                {uploadingTarget?.startsWith('main')
+                {hasActivePhotoUploads
                   ? 'Uploading...'
                   : mainImages.length > 0
-                    ? 'Add More'
-                    : 'Upload Pictures'}
+                    ? 'Add Photos'
+                    : 'Upload Photos'}
               </span>
               <input
                 type="file"
                 multiple
-                accept={ALLOWED_MEDIA_ACCEPT}
+                accept={ALLOWED_IMAGE_ACCEPT}
                 className="hidden"
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);
                   e.target.value = '';
-                  for (const file of files) {
-                    await handleFileUpload(
-                      file,
-                      (url) => {
-                        setMainImages((prev) => [...prev, url]);
-                      },
-                      'main-upload'
-                    );
-                  }
+                  if (files.length === 0) return;
+                  await enqueueFiles(files, 'photo', 'main-photos', (url) => {
+                    setMainImages((prev) => (prev.includes(url) ? prev : [...prev, url]));
+                  });
+                }}
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* Separate Dress Video Upload Section (multiple videos, max 1 GB each) */}
+        <section className="space-y-3 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+              Dress Videos{' '}
+              <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">
+                (Optional · {dressVideos.length})
+              </span>
+            </h3>
+            <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+              Multiple videos · MP4, MOV, WEBM · Max 1 GB per video
+            </span>
+          </div>
+
+          {uploadQueue.filter((q) => q.section === 'video').length > 0 && (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+              {uploadQueue
+                .filter((q) => q.section === 'video')
+                .map((q) => (
+                  <UploadStatusIndicator
+                    key={q.id}
+                    state={q.state}
+                    onRetry={q.state.phase === 'error' ? () => handleRetryUpload(q.id) : undefined}
+                    onCancel={
+                      q.state.phase === 'uploading' ? () => handleCancelUpload(q.id) : undefined
+                    }
+                    onDismiss={
+                      q.state.phase === 'completed' || q.state.phase === 'error'
+                        ? () => handleDismissUpload(q.id)
+                        : undefined
+                    }
+                  />
+                ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {dressVideos.map((videoUrl, vidIdx) => (
+              <div
+                key={`${videoUrl}-${vidIdx}`}
+                className="rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] overflow-hidden"
+              >
+                <div className="relative aspect-video bg-black">
+                  <video
+                    src={getDisplayMediaUrl(videoUrl)}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-contain bg-black"
+                  />
+                </div>
+                <div className="p-2 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-medium text-[#141413] dark:text-[#F5F3EE] truncate">
+                    <Film className="w-3.5 h-3.5 text-[#8C1D2F] shrink-0" />
+                    Video {vidIdx + 1}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {dressVideos.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={vidIdx === 0}
+                          title="Move video left"
+                          onClick={() => setDressVideos((prev) => moveItem(prev, vidIdx, vidIdx - 1))}
+                          className="p-1 rounded border border-[#E8E4DC] dark:border-[#27272C] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vidIdx === dressVideos.length - 1}
+                          title="Move video right"
+                          onClick={() => setDressVideos((prev) => moveItem(prev, vidIdx, vidIdx + 1))}
+                          className="p-1 rounded border border-[#E8E4DC] dark:border-[#27272C] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </>
+                    )}
+                    <label
+                      title="Replace video"
+                      className="px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] text-[10px] font-medium cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      Replace
+                      <input
+                        type="file"
+                        accept={ALLOWED_VIDEO_ACCEPT}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          await enqueueFiles(
+                            [file],
+                            'video',
+                            `video-replace-${vidIdx}`,
+                            (newUrl) => {
+                              setDressVideos((prev) => {
+                                const matchIdx = prev.indexOf(videoUrl);
+                                const replaceAt = matchIdx >= 0 ? matchIdx : vidIdx;
+                                return prev.map((u, idx) => (idx === replaceAt ? newUrl : u));
+                              });
+                            }
+                          );
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      title="Remove video"
+                      onClick={() => setDressVideos((prev) => prev.filter((_, i) => i !== vidIdx))}
+                      className="px-2 py-1 rounded bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5] text-[10px] font-medium cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <label className="inline-flex flex-col items-center justify-center gap-1.5 min-h-[120px] rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-3 py-4 transition-colors">
+              <Film className="w-4 h-4" />
+              <span className="text-[11px] font-medium leading-tight">
+                {hasActiveVideoUploads
+                  ? 'Uploading Video...'
+                  : dressVideos.length > 0
+                    ? 'Add More Videos'
+                    : 'Upload Videos'}
+              </span>
+              <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97]">
+                MP4, MOV, WEBM · Up to 1 GB
+              </span>
+              <input
+                type="file"
+                multiple
+                accept={ALLOWED_VIDEO_ACCEPT}
+                className="hidden"
+                onChange={async (e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  if (files.length === 0) return;
+                  await enqueueFiles(files, 'video', 'main-videos', (url) => {
+                    setDressVideos((prev) => (prev.includes(url) ? prev : [...prev, url]));
+                  });
                 }}
               />
             </label>
@@ -1220,6 +1647,28 @@ export function AdminProductEditor({
             5. Extra Colours <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
           </h3>
 
+          {uploadQueue.filter((q) => q.section === 'extra').length > 0 && (
+            <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+              {uploadQueue
+                .filter((q) => q.section === 'extra')
+                .map((q) => (
+                  <UploadStatusIndicator
+                    key={q.id}
+                    state={q.state}
+                    onRetry={q.state.phase === 'error' ? () => handleRetryUpload(q.id) : undefined}
+                    onCancel={
+                      q.state.phase === 'uploading' ? () => handleCancelUpload(q.id) : undefined
+                    }
+                    onDismiss={
+                      q.state.phase === 'completed' || q.state.phase === 'error'
+                        ? () => handleDismissUpload(q.id)
+                        : undefined
+                    }
+                  />
+                ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-start gap-3">
             {extraColors.map((item, idx) => {
               const isExpanded = editingExtraKey === item.key;
@@ -1227,7 +1676,7 @@ export function AdminProductEditor({
                 <div key={item.key} className="space-y-1.5">
                   <div className="relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]">
                     <SmartImage
-                      src={item.imageUrl}
+                      src={getDisplayMediaUrl(item.imageUrl)}
                       alt={`Extra colour ${idx + 1}`}
                       className="w-full h-full object-cover"
                     />
@@ -1258,32 +1707,27 @@ export function AdminProductEditor({
             <label className="inline-flex flex-col items-center justify-center gap-1.5 w-24 h-28 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-2 transition-colors">
               <Upload className="w-4 h-4" />
               <span className="text-[11px] font-medium leading-tight">
-                {uploadingTarget === 'extra-colors' ? 'Uploading...' : 'Upload Pictures'}
+                {hasActiveExtraUploads ? 'Uploading...' : 'Upload Pictures'}
               </span>
               <input
                 type="file"
                 multiple
-                accept={ALLOWED_MEDIA_ACCEPT}
+                accept={ALLOWED_IMAGE_ACCEPT}
                 className="hidden"
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);
                   e.target.value = '';
-                  for (const file of files) {
-                    await handleFileUpload(
-                      file,
-                      (url) => {
-                        setExtraColors((prev) => [
-                          ...prev,
-                          {
-                            key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                            imageUrl: url,
-                            sizeRows: buildSizeStockRows(undefined, true),
-                          },
-                        ]);
+                  if (files.length === 0) return;
+                  await enqueueFiles(files, 'extra', 'extra-colors', (url) => {
+                    setExtraColors((prev) => [
+                      ...prev,
+                      {
+                        key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                        imageUrl: url,
+                        sizeRows: buildSizeStockRows(undefined, true),
                       },
-                      'extra-colors'
-                    );
-                  }
+                    ]);
+                  });
                 }}
               />
             </label>
@@ -1366,7 +1810,7 @@ export function AdminProductEditor({
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="submit"
-          disabled={saving || Boolean(uploadingTarget)}
+          disabled={saving || hasActiveUploads}
           className="px-6 py-3 text-sm font-medium bg-[#141413] text-white dark:bg-[#F5F3EE] dark:text-[#141413] hover:opacity-90 rounded-lg cursor-pointer disabled:opacity-50"
         >
           {saving

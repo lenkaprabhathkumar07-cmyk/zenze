@@ -172,11 +172,23 @@ function RouterView() {
     path.startsWith('/admin/') ||
     path.startsWith('/measurements/');
 
+  const hasCustomerResetToken = (() => {
+    try {
+      return Boolean(new URLSearchParams(searchQuery).get('customerResetToken'));
+    } catch {
+      return false;
+    }
+  })();
+
   const isCustomerAuthenticated = Boolean(customerUser && customerToken);
   const needsLoginRedirect =
     !isPortalOrUtility && authSessionChecked && !isCustomerAuthenticated && isProtectedCustomerRoute(path);
   const needsPostAuthRedirect =
-    !isPortalOrUtility && authSessionChecked && isCustomerAuthenticated && (path === '/login' || path === '/register');
+    !isPortalOrUtility &&
+    authSessionChecked &&
+    isCustomerAuthenticated &&
+    !hasCustomerResetToken &&
+    (path === '/login' || path === '/register');
 
   useEffect(() => {
     if (needsLoginRedirect) {

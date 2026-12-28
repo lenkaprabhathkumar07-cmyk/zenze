@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ArrowDown, ArrowUp, LogOut, RotateCw, Sparkles, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowUp, LogOut, RotateCw, Sparkles, Trophy, Volume2, VolumeX } from 'lucide-react';
 import {
   DINO_GEM_BONUS_SCORE,
   DINO_MILESTONES,
@@ -17,7 +17,6 @@ import type { DinoRunnerGameProps, DinoRunResult } from './types';
 
 const GRAVITY = 48;
 const JUMP_VELOCITY = 19.6;
-const FAST_DROP_VELOCITY = -24;
 const DINO_WORLD_X = -7.0;
 const SPAWN_X = 24.5;
 const DESPAWN_X = -18.0;
@@ -64,6 +63,8 @@ interface BurstParticle {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+  active: boolean;
+  baseScale: number;
 }
 
 export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
@@ -94,7 +95,6 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
   const [phase, setPhase] = useState<'ready' | 'playing' | 'gameover'>('ready');
   const [muted, setMuted] = useState(false);
   const [isPortraitMobile, setIsPortraitMobile] = useState(false);
-  const [duckPressed, setDuckPressed] = useState(false);
   const [milestoneToast, setMilestoneToast] = useState<{
     milestone: 700 | 1500 | 2500;
     amount: number;
@@ -109,7 +109,6 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
   const controlsRef = useRef<{
     start: () => void;
     jump: () => void;
-    setDuckHeld: (held: boolean) => void;
     setMuted: (m: boolean) => void;
     getSnapshot: () => DinoRunResult;
     triggerExit: () => void;
@@ -120,10 +119,6 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
     const check = () => {
       const portrait = window.innerHeight > window.innerWidth && window.innerWidth < 900;
       setIsPortraitMobile(portrait);
-      if (portrait) {
-        controlsRef.current?.setDuckHeld(false);
-        setDuckPressed(false);
-      }
     };
     check();
     window.addEventListener('resize', check);
@@ -169,6 +164,10 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.shadowMap.enabled = !isSw;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.domElement.style.touchAction = 'none';
+      renderer.domElement.style.userSelect = 'none';
+      renderer.domElement.style.webkitUserSelect = 'none';
+      renderer.domElement.style.display = 'block';
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
 
@@ -245,7 +244,8 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
       const obstacles: ActiveObstacle[] = [];
       const gems: ActiveGem[] = [];
 
-      // Particle burst pool (dust puffs on jump/land + colourful/gold reward sparkles)
+      // Fixed pre-allocated particle pool (zero runtime allocations / scene graph churn)
+      const PARTICLE_POOL_SIZE = 64;
       const dustGeo = new THREE.DodecahedronGeometry(0.16, 0);
       const dustMat = new THREE.MeshBasicMaterial({
         color: 0xfde6ba,
@@ -264,25 +264,41 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
         sparkleMat,
       ];
       const particles: BurstParticle[] = [];
+      for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+        const mesh = new THREE.Mesh(dustGeo, dustMat);
+        mesh.visible = false;
+        mesh.frustumCulled = false;
+        scene.add(mesh);
+        particles.push({
+          mesh,
+          vel: new THREE.Vector3(),
+          life: 0,
+          maxLife: 0.4,
+          active: false,
+          baseScale: 1,
+        });
+      }
 
       const spawnBurst = (pos: THREE.Vector3, count: number, isCelebration: boolean, spread: number) => {
-        if (particles.length > 64) return;
-        for (let i = 0; i < count; i++) {
-          const mat = isCelebration ? confettiMats[i % confettiMats.length] : dustMat;
-          const m = new THREE.Mesh(dustGeo, mat);
-          m.position.copy(pos);
-          m.scale.setScalar(isCelebration ? 0.6 + Math.random() * 0.75 : 0.7 + Math.random() * 0.85);
-          scene.add(m);
-          particles.push({
-            mesh: m,
-            vel: new THREE.Vector3(
-              (Math.random() - 0.55) * spread,
-              (isCelebration ? 3.8 : 1.3) + Math.random() * (isCelebration ? 4.4 : 2.1),
-              (Math.random() - 0.5) * (spread * 0.35)
-            ),
-            life: 0,
-            maxLife: isCelebration ? 0.58 + Math.random() * 0.28 : 0.32 + Math.random() * 0.2,
-          });
+        let spawned = 0;
+        for (let i = 0; i < particles.length && spawned < count; i++) {
+          const p = particles[i];
+          if (p.active) continue;
+          const mat = isCelebration ? confettiMats[spawned % confettiMats.length] : dustMat;
+          p.mesh.material = mat;
+          p.mesh.position.copy(pos);
+          p.baseScale = isCelebration ? 0.6 + Math.random() * 0.75 : 0.7 + Math.random() * 0.85;
+          p.mesh.scale.setScalar(p.baseScale);
+          p.mesh.visible = true;
+          p.vel.set(
+            (Math.random() - 0.55) * spread,
+            (isCelebration ? 3.8 : 1.3) + Math.random() * (isCelebration ? 4.4 : 2.1),
+            (Math.random() - 0.5) * (spread * 0.35)
+          );
+          p.life = 0;
+          p.maxLife = isCelebration ? 0.58 + Math.random() * 0.28 : 0.32 + Math.random() * 0.2;
+          p.active = true;
+          spawned++;
         }
       };
 
@@ -310,12 +326,14 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
       let dinoY = 0;
       let dinoVelY = 0;
       let isGrounded = true;
-      let duckHeld = false;
-      let jumpBufferTimer = 0;
+      let landingImpact = 0;
+      let smoothScrollSpeed = getDinoDifficulty(0).speed * 0.64;
       let stepSoundTimer = 0;
       let animPhase = 0;
       let shakeIntensity = 0;
+      let wasShaking = false;
       let spawnTimer = 1.5;
+      let lastFrameTs = performance.now();
 
       const getCurrentScore = (): number => Math.floor(distanceScore + bonusScore);
 
@@ -336,89 +354,91 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
         audio.unlock();
         started = true;
         isDead = false;
-        runStartMs = performance.now();
+        const now = performance.now();
+        runStartMs = now;
+        lastFrameTs = now;
         runElapsedMs = 0;
+        smoothScrollSpeed = getDinoDifficulty(0).speed * 0.64;
         setPhase('playing');
       };
 
       const triggerJump = () => {
+        if (isDead || !started || !isGrounded) return;
         audio.unlock();
-        if (!started && !isDead) {
-          startGame();
-        }
-        if (isDead || !started) return;
-        if (isGrounded) {
-          dinoVelY = JUMP_VELOCITY;
-          isGrounded = false;
-          audio.playJump();
-          _burstOrigin.set(DINO_WORLD_X, 0.14, 0);
-          spawnBurst(_burstOrigin, 7, false, 3.8);
-        } else {
-          jumpBufferTimer = 0.14;
-        }
-      };
-
-      const setDuckHeld = (held: boolean) => {
-        if (held) audio.unlock();
-        const wasHeld = duckHeld;
-        duckHeld = held;
-        if (held && !wasHeld && started && !isDead) {
-          audio.playSlide();
-          if (!isGrounded && dinoVelY > FAST_DROP_VELOCITY) {
-            // Snappy downward slam when pressing DOWN mid-air
-            dinoVelY = FAST_DROP_VELOCITY;
-          }
-          _burstOrigin.set(DINO_WORLD_X - 0.3, 0.22, 0);
-          spawnBurst(_burstOrigin, 5, false, 3.0);
-        }
+        dinoVelY = JUMP_VELOCITY;
+        isGrounded = false;
+        landingImpact = 0;
+        audio.playJump();
+        _burstOrigin.set(DINO_WORLD_X, 0.14, 0);
+        spawnBurst(_burstOrigin, 7, false, 3.8);
       };
 
       controlsRef.current = {
         start: startGame,
         jump: triggerJump,
-        setDuckHeld,
         setMuted: (m: boolean) => audio.setMuted(m),
         getSnapshot: () => buildRunResult('exit'),
         triggerExit: () => {
           if (exited) return;
           exited = true;
-          duckHeld = false;
           onExitGameRef.current(buildRunResult('exit'));
         },
       };
 
       const handleKeyDown = (e: KeyboardEvent) => {
+        if (
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          (e.target instanceof HTMLElement && e.target.isContentEditable)
+        ) {
+          return;
+        }
         const code = e.code;
         if (code === 'Space' || code === 'ArrowUp') {
           e.preventDefault();
           if (e.repeat) return;
           if (!started && !isDead) startGame();
           else triggerJump();
-        } else if (code === 'ArrowDown') {
-          e.preventDefault();
-          if (!started && !isDead) return;
-          setDuckHeld(true);
-          setDuckPressed(true);
         }
       };
-      const handleKeyUp = (e: KeyboardEvent) => {
-        if (e.code === 'ArrowDown') {
-          setDuckHeld(false);
-          setDuckPressed(false);
-        }
-      };
-      const handleBlur = () => {
-        setDuckHeld(false);
-        setDuckPressed(false);
-      };
-      window.addEventListener('keydown', handleKeyDown, { passive: false });
-      window.addEventListener('keyup', handleKeyUp);
-      window.addEventListener('blur', handleBlur);
 
+      const handleContainerPointerDown = (e: PointerEvent) => {
+        if (!started || isDead) return;
+        if (!e.isPrimary) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        triggerJump();
+      };
+
+      const handleContainerTouchStart = (e: TouchEvent) => {
+        if (started && !isDead) {
+          e.preventDefault();
+        }
+      };
+
+      const handleContainerContextMenu = (e: Event) => {
+        e.preventDefault();
+      };
+
+      const handleVisibilityChange = () => {
+        lastFrameTs = performance.now();
+      };
+
+      window.addEventListener('keydown', handleKeyDown, { passive: false });
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      container.addEventListener('pointerdown', handleContainerPointerDown, { passive: false });
+      container.addEventListener('touchstart', handleContainerTouchStart, { passive: false });
+      container.addEventListener('contextmenu', handleContainerContextMenu);
+
+      let lastW = 0;
+      let lastH = 0;
       const handleResize = () => {
         if (disposed || !container) return;
-        const cw = Math.max(1, container.clientWidth || window.innerWidth);
-        const ch = Math.max(1, container.clientHeight || window.innerHeight);
+        const cw = Math.max(1, Math.round(container.clientWidth || window.innerWidth));
+        const ch = Math.max(1, Math.round(container.clientHeight || window.innerHeight));
+        if (cw === lastW && ch === lastH) return;
+        lastW = cw;
+        lastH = ch;
         camera.aspect = cw / ch;
         fixedCamZ.value = computeSideCamZ(camera.aspect);
         camera.position.set(SIDE_CAMERA_LOOK_X, SIDE_CAMERA_Y, fixedCamZ.value);
@@ -509,10 +529,9 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
       // Scheduling helper honoring Three.js software WebGL guard
       let rafId = 0;
       let pendingTimerId: number | null = null;
-      let lastFrameTs = performance.now();
       let readyFired = false;
 
-      const afterDraw = (cb: () => void) => {
+      const afterDraw = (cb: (frameTs?: number) => void) => {
         if (disposed) return;
         if (isSoftwareGl && typeof (gl as WebGL2RenderingContext).fenceSync === 'function') {
           const gl2 = gl as WebGL2RenderingContext;
@@ -528,7 +547,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
               return;
             }
             if (sync) gl2.deleteSync(sync);
-            pendingTimerId = window.setTimeout(cb, 80);
+            pendingTimerId = window.setTimeout(() => cb(), 80);
           };
           pendingTimerId = window.setTimeout(poll, 12);
           return;
@@ -536,62 +555,53 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
         rafId = window.requestAnimationFrame(cb);
       };
 
-      const tick = () => {
+      const tick = (frameTs?: number) => {
         if (disposed) return;
-        const now = performance.now();
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTs) / 1000));
+        const now = typeof frameTs === 'number' ? frameTs : performance.now();
+        const rawDelta = (now - lastFrameTs) / 1000;
         lastFrameTs = now;
+        // Guard against background tab stalls while keeping normal frames refresh-rate independent
+        const dt = rawDelta > 0.25 ? 0.016 : Math.min(0.05, Math.max(0.001, rawDelta));
         simTime += dt;
 
         const score = getCurrentScore();
         const diff = getDinoDifficulty(score);
-        // Scale physical side-scroll speed to side-view screen span for crisp, fair reaction times
-        // while keeping diff.speed score pacing unchanged for backend anti-cheat validation.
-        const scrollSpeed = diff.speed * 0.64;
+        // Smooth visual scroll speed transitions while keeping diff.speed score pacing exact
+        const targetScrollSpeed = diff.speed * 0.64;
+        smoothScrollSpeed = THREE.MathUtils.damp(smoothScrollSpeed, targetScrollSpeed, 3.2, dt);
 
         if (started && !isDead) {
-          runElapsedMs = now - runStartMs;
+          runElapsedMs = Math.max(0, performance.now() - runStartMs);
           distanceScore += dt * (diff.speed * 0.72);
           const nextScore = getCurrentScore();
           checkMilestones(nextScore);
 
-          // Vertical jump physics
-          if (jumpBufferTimer > 0) jumpBufferTimer -= dt;
+          // Velocity Verlet (midpoint) vertical jump physics for consistent height across refresh rates
           if (!isGrounded) {
+            const prevVelY = dinoVelY;
             dinoVelY -= GRAVITY * dt;
-            dinoY += dinoVelY * dt;
+            dinoY += (prevVelY + dinoVelY) * 0.5 * dt;
             if (dinoY <= 0) {
               dinoY = 0;
               dinoVelY = 0;
               isGrounded = true;
+              landingImpact = 1.0;
               audio.playLand();
               _burstOrigin.set(DINO_WORLD_X, 0.14, 0);
               spawnBurst(_burstOrigin, 8, false, 4.2);
-              if (jumpBufferTimer > 0) {
-                jumpBufferTimer = 0;
-                dinoVelY = JUMP_VELOCITY;
-                isGrounded = false;
-                audio.playJump();
-              }
             }
+          } else if (landingImpact > 0) {
+            landingImpact = Math.max(0, landingImpact - dt * 5.2);
           }
 
           // Footstep audio & dust cadence when grounded
-          const isDucking = duckHeld && isGrounded;
-          animPhase += dt * (scrollSpeed * 0.78);
-          if (isGrounded && !isDucking) {
+          animPhase += dt * (smoothScrollSpeed * 0.78);
+          if (isGrounded) {
             stepSoundTimer -= dt;
             if (stepSoundTimer <= 0) {
-              stepSoundTimer = Math.max(0.16, 0.32 - (scrollSpeed - 12) * 0.01);
+              stepSoundTimer = Math.max(0.16, 0.32 - (smoothScrollSpeed - 12) * 0.01);
               audio.playStep();
               _burstOrigin.set(DINO_WORLD_X - 0.35, 0.08, (Math.random() - 0.5) * 0.3);
-              spawnBurst(_burstOrigin, 2, false, 1.8);
-            }
-          } else if (isDucking) {
-            stepSoundTimer -= dt;
-            if (stepSoundTimer <= 0) {
-              stepSoundTimer = 0.22;
-              _burstOrigin.set(DINO_WORLD_X - 0.55, 0.1, 0);
               spawnBurst(_burstOrigin, 2, false, 1.8);
             }
           }
@@ -600,7 +610,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
           spawnTimer -= dt;
           if (spawnTimer <= 0) {
             const combinedBirdChance = Math.min(0.46, diff.flyingChance + diff.overheadChance * 0.38);
-            spawnWave(scrollSpeed, diff.doubleObstacleChance, combinedBirdChance, diff.gemChance);
+            spawnWave(smoothScrollSpeed, diff.doubleObstacleChance, combinedBirdChance, diff.gemChance);
             spawnTimer =
               diff.spawnIntervalMin +
               Math.random() * (diff.spawnIntervalMax - diff.spawnIntervalMin);
@@ -608,12 +618,12 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
 
           // Advance & collide obstacles (right -> left along X axis)
           const dinoMinY = dinoY + 0.12;
-          const dinoMaxY = dinoY + (isDucking ? 1.18 : 2.38);
-          const dinoHalfX = isDucking ? 0.92 : 0.68;
+          const dinoMaxY = dinoY + 2.38;
+          const dinoHalfX = 0.68;
 
           for (let i = obstacles.length - 1; i >= 0; i--) {
             const obs = obstacles[i];
-            obs.x -= scrollSpeed * dt;
+            obs.x -= smoothScrollSpeed * dt;
             obs.mesh.position.x = obs.x;
 
             // Animate vivid bird wing flapping (UP/DOWN along X-axis profile)
@@ -634,8 +644,6 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
               const overlapY = dinoMaxY > obs.hitMinY + 0.12 && dinoMinY < obs.hitMaxY - 0.12;
               if (overlapY) {
                 isDead = true;
-                duckHeld = false;
-                setDuckPressed(false);
                 shakeIntensity = 0.45;
                 audio.playHit();
                 _burstOrigin.set(DINO_WORLD_X, dinoY + 1.35, 0);
@@ -659,6 +667,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
 
             if (obs.x < DESPAWN_X) {
               scene.remove(obs.mesh);
+              obstacleFactory.releaseObjectGeometries(obs.mesh);
               obstacles.splice(i, 1);
             }
           }
@@ -666,7 +675,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
           // Advance & collect golden bonus gems
           for (let i = gems.length - 1; i >= 0; i--) {
             const gem = gems[i];
-            gem.x -= scrollSpeed * dt;
+            gem.x -= smoothScrollSpeed * dt;
             gem.spinPhase += dt * 4.0;
             gem.mesh.position.x = gem.x;
             gem.mesh.position.y = gem.y + Math.sin(gem.spinPhase) * 0.18;
@@ -681,6 +690,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
                 _burstOrigin.set(gem.x, gem.y, 0);
                 spawnBurst(_burstOrigin, 12, true, 6.2);
                 scene.remove(gem.mesh);
+                obstacleFactory.releaseObjectGeometries(gem.mesh);
                 gems.splice(i, 1);
                 continue;
               }
@@ -688,54 +698,60 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
 
             if (gem.x < DESPAWN_X) {
               scene.remove(gem.mesh);
+              obstacleFactory.releaseObjectGeometries(gem.mesh);
               gems.splice(i, 1);
             }
           }
         }
 
-        // Update particles
-        for (let i = particles.length - 1; i >= 0; i--) {
+        // Update pre-allocated particle pool (no scene graph churn)
+        for (let i = 0; i < particles.length; i++) {
           const p = particles[i];
+          if (!p.active) continue;
           p.life += dt;
           if (p.life >= p.maxLife) {
-            scene.remove(p.mesh);
-            particles.splice(i, 1);
+            p.active = false;
+            p.mesh.visible = false;
             continue;
           }
           p.vel.y -= 9.8 * dt;
           p.mesh.position.addScaledVector(p.vel, dt);
-          const s = Math.max(0.01, 1 - p.life / p.maxLife);
+          const s = p.baseScale * Math.max(0.01, 1 - p.life / p.maxLife);
           p.mesh.scale.setScalar(s);
         }
 
         // Update parallax environment & dinosaur rig
-        const envSpeed = started && !isDead ? scrollSpeed : isDead ? 0 : 6.2;
+        const envSpeed = started && !isDead ? smoothScrollSpeed : isDead ? 0 : 6.2;
         env.update(dt, envSpeed, diff, simTime);
 
         dinoRig.root.position.y = dinoY;
         const animState: DinoAnimState = {
           phase: animPhase,
           isGrounded,
-          isDucking: duckHeld && isGrounded,
           isDead,
           verticalVel: dinoVelY,
-          speedRatio: THREE.MathUtils.clamp((scrollSpeed - 12) / 14, 0, 1),
+          speedRatio: THREE.MathUtils.clamp((smoothScrollSpeed - 12) / 14, 0, 1),
           time: simTime,
           heightOffset: dinoY,
+          landingImpact,
           started,
         };
         updateDinoAnimation(dinoRig, animState, dt);
 
         // Strictly FIXED Side Camera (only subtle shake on impact/milestone — zero rotation!)
-        let sy = 0;
-        let sx = 0;
         if (shakeIntensity > 0.004) {
-          sx = (Math.random() - 0.5) * shakeIntensity;
-          sy = (Math.random() - 0.5) * shakeIntensity;
+          const sx = (Math.random() - 0.5) * shakeIntensity;
+          const sy = (Math.random() - 0.5) * shakeIntensity;
           shakeIntensity = Math.max(0, shakeIntensity - dt * 1.9);
+          camera.position.set(SIDE_CAMERA_LOOK_X + sx, SIDE_CAMERA_Y + sy, fixedCamZ.value);
+          camera.lookAt(SIDE_CAMERA_LOOK_X, SIDE_CAMERA_LOOK_Y, 0);
+          wasShaking = true;
+        } else if (wasShaking) {
+          wasShaking = false;
+          shakeIntensity = 0;
+          camera.position.set(SIDE_CAMERA_LOOK_X, SIDE_CAMERA_Y, fixedCamZ.value);
+          camera.lookAt(SIDE_CAMERA_LOOK_X, SIDE_CAMERA_LOOK_Y, 0);
         }
-        camera.position.set(SIDE_CAMERA_LOOK_X + sx, SIDE_CAMERA_Y + sy, fixedCamZ.value);
-        camera.lookAt(SIDE_CAMERA_LOOK_X, SIDE_CAMERA_LOOK_Y, 0);
 
         renderer.render(scene, camera);
         updateHud(getCurrentScore(), diff.label, diff.accentHex);
@@ -754,14 +770,22 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
         if (rafId) window.cancelAnimationFrame(rafId);
         if (pendingTimerId !== null) window.clearTimeout(pendingTimerId);
         window.removeEventListener('keydown', handleKeyDown);
-        window.removeEventListener('keyup', handleKeyUp);
-        window.removeEventListener('blur', handleBlur);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        container.removeEventListener('pointerdown', handleContainerPointerDown);
+        container.removeEventListener('touchstart', handleContainerTouchStart);
+        container.removeEventListener('contextmenu', handleContainerContextMenu);
         window.removeEventListener('resize', handleResize);
         controlsRef.current = null;
 
         for (const p of particles) scene.remove(p.mesh);
-        for (const o of obstacles) scene.remove(o.mesh);
-        for (const g of gems) scene.remove(g.mesh);
+        for (const o of obstacles) {
+          scene.remove(o.mesh);
+          obstacleFactory.releaseObjectGeometries(o.mesh);
+        }
+        for (const g of gems) {
+          scene.remove(g.mesh);
+          obstacleFactory.releaseObjectGeometries(g.mesh);
+        }
         dustGeo.dispose();
         dustMat.dispose();
         confettiMats.forEach((m) => m.dispose());
@@ -797,12 +821,12 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] overflow-hidden bg-[#bae6fd] select-none touch-none"
+      className="fixed inset-0 z-[120] overflow-hidden bg-[#bae6fd] select-none touch-none overscroll-none"
       role="application"
       aria-label="ZENZE DINO RUNNER 3D Game"
     >
-      {/* Isolated empty WebGL mount container */}
-      <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+      {/* Isolated empty WebGL mount container (tap anywhere inside to jump) */}
+      <div ref={mountRef} className="absolute inset-0 h-full w-full touch-none select-none overscroll-none" />
 
       {/* Top Bar: Minimal Brand (Left) + Classic Scoreboard, Mute & Direct Exit (Right) */}
       <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between px-4 py-3 sm:px-6 sm:py-4">
@@ -891,51 +915,19 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
         </div>
       )}
 
-      {/* STRICTLY ONLY TWO CONTROLS: DOWN (Hold to Duck) & UP (Jump) */}
+      {/* Single Right-Aligned UP Control (tap anywhere inside game area also jumps) */}
       {phase === 'playing' && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex items-end justify-between px-4 pb-4 sm:px-8 sm:pb-6">
-          <button
-            type="button"
-            data-testid="dino-down-btn"
-            aria-label="DOWN - Duck"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-              setDuckPressed(true);
-              controlsRef.current?.setDuckHeld(true);
-            }}
-            onPointerUp={(e) => {
-              e.preventDefault();
-              setDuckPressed(false);
-              controlsRef.current?.setDuckHeld(false);
-            }}
-            onPointerCancel={() => {
-              setDuckPressed(false);
-              controlsRef.current?.setDuckHeld(false);
-            }}
-            onLostPointerCapture={() => {
-              setDuckPressed(false);
-              controlsRef.current?.setDuckHeld(false);
-            }}
-            className={`pointer-events-auto flex h-20 w-32 sm:h-20 sm:w-36 items-center justify-center gap-2 rounded-2xl text-white border-2 shadow-xl transition-transform cursor-pointer select-none ${
-              duckPressed
-                ? 'bg-sky-600 border-sky-200 scale-95'
-                : 'bg-slate-900/82 border-white/40 active:scale-95'
-            }`}
-          >
-            <ArrowDown className="h-7 w-7 text-sky-300" />
-            <span className="text-sm font-extrabold uppercase tracking-[0.16em]">Down</span>
-          </button>
-
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex items-end justify-end px-4 pb-4 sm:px-8 sm:pb-6">
           <button
             type="button"
             data-testid="dino-up-btn"
             aria-label="UP - Jump"
             onPointerDown={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               controlsRef.current?.jump();
             }}
-            className="pointer-events-auto flex h-20 w-32 sm:h-20 sm:w-36 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-white border-2 border-emerald-200/85 shadow-xl active:scale-95 active:bg-emerald-500 transition-transform cursor-pointer select-none"
+            className="pointer-events-auto flex h-20 w-32 sm:h-20 sm:w-36 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-white border-2 border-emerald-200/85 shadow-xl active:scale-95 active:bg-emerald-500 transition-transform cursor-pointer select-none touch-none"
           >
             <ArrowUp className="h-7 w-7" />
             <span className="text-sm font-extrabold uppercase tracking-[0.16em]">Up</span>
@@ -951,8 +943,7 @@ export const DinoRunnerGame: React.FC<DinoRunnerGameProps> = ({
               ZENZE DINO RUNNER
             </h2>
             <p className="text-xs text-slate-200">
-              <strong className="text-emerald-300">UP / Space</strong> to Jump · Hold{' '}
-              <strong className="text-sky-300">DOWN</strong> to Duck under birds
+              <strong className="text-emerald-300">Tap anywhere, UP or Space</strong> to Jump
             </p>
             {milestonePreview && (
               <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold">

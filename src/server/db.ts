@@ -3372,6 +3372,46 @@ function runSchemaMigrations(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_cust_pw_resets_user ON customer_password_resets(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS customer_login_attempt_state (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      last_failed_at TEXT,
+      first_failed_in_streak_at TEXT,
+      active_alert_id INTEGER,
+      attempts_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_security_alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_email TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      consecutive_failures INTEGER NOT NULL DEFAULT 3,
+      first_attempt_at TEXT NOT NULL,
+      last_attempt_at TEXT NOT NULL,
+      ip_address TEXT NOT NULL DEFAULT '',
+      ip_hash TEXT NOT NULL DEFAULT '',
+      device_summary TEXT NOT NULL DEFAULT '',
+      browser_name TEXT NOT NULL DEFAULT '',
+      os_name TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      attempts_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL CHECK (status IN ('new', 'reviewed', 'resolved')) DEFAULT 'new',
+      admin_note TEXT NOT NULL DEFAULT '',
+      reviewed_by_admin_id INTEGER,
+      reviewed_at TEXT,
+      resolved_by_admin_id INTEGER,
+      resolved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_cust_sec_alerts_status ON customer_security_alerts(status, last_attempt_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_cust_sec_alerts_user ON customer_security_alerts(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_cust_sec_alerts_created ON customer_security_alerts(created_at DESC);
   `);
 
   // Exact GPS delivery coordinates (nullable; strictly separate from IP addresses)

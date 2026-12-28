@@ -22,7 +22,7 @@ import {
 import { recordSecurityEvent } from './securityEvents.ts';
 
 const UPLOAD_TMP_ROOT = path.resolve(process.cwd(), 'data', 'upload-tmp');
-const MULTIPART_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MULTIPART_SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for slow 1 GB uploads
 const MAX_SINGLE_CHUNK_BYTES = UPLOAD_CHUNK_SIZE_BYTES + 1024; // 1 KB guard margin
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -125,6 +125,102 @@ interface MultipartSession {
 }
 
 const multipartSessions = new Map<string, MultipartSession>();
+
+function persistMultipartSession(session: MultipartSession): void {
+  try {
+    const metaPath = path.resolve(session.sessionDir, 'session.json');
+    if (!metaPath.startsWith(session.sessionDir + path.sep)) return;
+    const payload = {
+      uploadId: session.uploadId,
+      userId: session.userId,
+      userEmail: session.userEmail,
+      purpose: session.purpose,
+      mediaKind: session.mediaKind,
+      originalName: session.originalName,
+      ext: session.ext,
+      mimeType: session.mimeType,
+      mediaType: session.mediaType,
+      fileSize: session.fileSize,
+      chunkSize: session.chunkSize,
+      totalChunks: session.totalChunks,
+      metadata: session.metadata,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    };
+    fs.writeFileSync(metaPath, JSON.stringify(payload), { mode: 0o600 });
+  } catch {
+    // Non-fatal: in-memory map still tracks active session
+  }
+}
+
+function getMultipartSession(uploadId: string): MultipartSession | undefined {
+  const cached = multipartSessions.get(uploadId);
+  if (cached) return cached;
+  if (!UUID_RE.test(uploadId)) return undefined;
+  const sessionDir = path.resolve(UPLOAD_TMP_ROOT, uploadId);
+  if (!sessionDir.startsWith(UPLOAD_TMP_ROOT + path.sep) || !fs.existsSync(sessionDir)) {
+    return undefined;
+  }
+  const metaPath = path.resolve(sessionDir, 'session.json');
+  if (!metaPath.startsWith(sessionDir + path.sep) || !fs.existsSync(metaPath)) {
+    return undefined;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<MultipartSession>;
+    if (
+      !raw.uploadId ||
+      raw.uploadId !== uploadId ||
+      !isValidPurpose(raw.purpose) ||
+      !Number.isFinite(Number(raw.fileSize)) ||
+      !Number.isFinite(Number(raw.totalChunks))
+    ) {
+      return undefined;
+    }
+    if (Date.now() - Number(raw.updatedAt || 0) > MULTIPART_SESSION_TTL_MS) {
+      safeRmDir(sessionDir);
+      return undefined;
+    }
+    const uploadedChunks = new Map<number, number>();
+    for (const entry of fs.readdirSync(sessionDir)) {
+      const m = /^part-(\d+)$/.exec(entry);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= Number(raw.totalChunks)) continue;
+      try {
+        const st = fs.statSync(path.resolve(sessionDir, entry));
+        if (st.isFile() && st.size > 0) {
+          uploadedChunks.set(idx, st.size);
+        }
+      } catch {
+        // ignore unreadable chunk
+      }
+    }
+    const restored: MultipartSession = {
+      uploadId,
+      userId: Number(raw.userId),
+      userEmail: String(raw.userEmail || ''),
+      purpose: raw.purpose,
+      mediaKind: raw.mediaKind === 'image' || raw.mediaKind === 'video' ? raw.mediaKind : 'image_or_video',
+      originalName: String(raw.originalName || 'media'),
+      ext: String(raw.ext || 'bin'),
+      mimeType: String(raw.mimeType || 'application/octet-stream'),
+      mediaType: raw.mediaType === 'video' ? 'video' : 'image',
+      fileSize: Number(raw.fileSize),
+      chunkSize: Number(raw.chunkSize) || UPLOAD_CHUNK_SIZE_BYTES,
+      totalChunks: Number(raw.totalChunks),
+      metadata: raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {},
+      sessionDir,
+      uploadedChunks,
+      createdAt: Number(raw.createdAt) || Date.now(),
+      updatedAt: Number(raw.updatedAt) || Date.now(),
+      finalizing: false,
+    };
+    multipartSessions.set(uploadId, restored);
+    return restored;
+  } catch {
+    return undefined;
+  }
+}
 
 function safeUnlink(filePath: string): void {
   try {
@@ -369,7 +465,7 @@ export function streamRequestToTempFile(
 }
 
 /**
- * Handles a direct streaming binary upload (image or video up to 500 MB).
+ * Handles a direct streaming binary upload (image or video up to 1 GB).
  * Validates format, actual byte count, and file magic bytes before atomically
  * moving the file into UPLOAD_ROOT.
  */
@@ -426,7 +522,7 @@ export async function handleDirectBinaryUpload(
         error:
           format.mediaType === 'video'
             ? 'Uploaded video file does not have a valid MP4, WebM, or MOV header.'
-            : 'Uploaded file content does not match a valid JPEG, PNG, WebP, or GIF image.',
+            : 'Uploaded file content does not match a valid image format (JPG, PNG, WebP, GIF, AVIF, BMP, or TIFF).',
       });
       return null;
     }
@@ -482,21 +578,21 @@ export function handleLegacyBase64ImageUpload(
   const allowedKind = options.allowedKind || 'image';
   const match =
     allowedKind === 'image'
-      ? /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
-      : /^data:((?:image\/(?:jpeg|jpg|png|webp|gif))|(?:video\/(?:mp4|webm|quicktime)));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      ? /^data:(image\/(?:jpeg|jpg|png|webp|gif|avif|bmp|x-ms-bmp|tiff));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+      : /^data:((?:image\/(?:jpeg|jpg|png|webp|gif|avif|bmp|x-ms-bmp|tiff))|(?:video\/(?:mp4|webm|quicktime)));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!match) {
     res.status(400).json({
       error:
         allowedKind === 'image'
-          ? 'Only JPEG, PNG, WebP, and GIF images are permitted.'
-          : 'Only JPEG, PNG, WebP, GIF images or MP4, WebM, MOV videos are permitted.',
+          ? 'Only JPG, PNG, WebP, GIF, AVIF, BMP, and TIFF images are permitted.'
+          : 'Only JPG, PNG, WebP, GIF, AVIF, BMP, TIFF images or MP4, MOV, WebM videos are permitted.',
     });
     return null;
   }
 
   const mime = match[1].toLowerCase();
   const base64Payload = match[2];
-  // Quick pre-decode size estimate to reject >500 MB before allocating buffer
+  // Quick pre-decode size estimate to reject >1 GB before allocating buffer
   const estimatedBytes = Math.floor((base64Payload.length * 3) / 4);
   if (estimatedBytes > MAX_UPLOAD_FILE_BYTES + 1024) {
     res.status(413).json({ error: MAX_UPLOAD_SIZE_ERROR });
@@ -775,6 +871,7 @@ export function registerMultipartUploadRoutes(
           finalizing: false,
         };
         multipartSessions.set(uploadId, session);
+        persistMultipartSession(session);
 
         res.status(201).json({
           uploadId,
@@ -796,7 +893,7 @@ export function registerMultipartUploadRoutes(
       res.status(400).json({ error: 'Invalid upload session ID.' });
       return;
     }
-    const session = multipartSessions.get(uploadId);
+    const session = getMultipartSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired or not found.' });
       return;
@@ -822,7 +919,7 @@ export function registerMultipartUploadRoutes(
       res.status(400).json({ error: 'Invalid upload session ID.' });
       return;
     }
-    const session = multipartSessions.get(uploadId);
+    const session = getMultipartSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired or not found.' });
       return;
@@ -888,7 +985,7 @@ export function registerMultipartUploadRoutes(
             error:
               session.mediaType === 'video'
                 ? 'Uploaded video file does not have a valid MP4, WebM, or MOV header.'
-                : 'Uploaded file content does not match a valid JPEG, PNG, WebP, or GIF image.',
+                : 'Uploaded file content does not match a valid image format (JPG, PNG, WebP, GIF, AVIF, BMP, or TIFF).',
           });
           return;
         }
@@ -905,6 +1002,7 @@ export function registerMultipartUploadRoutes(
       tempPath = '';
       session.uploadedChunks.set(index, streamed.size);
       session.updatedAt = Date.now();
+      persistMultipartSession(session);
 
       res.json({
         uploadId: session.uploadId,
@@ -932,7 +1030,7 @@ export function registerMultipartUploadRoutes(
       res.status(400).json({ error: 'Invalid upload session ID.' });
       return;
     }
-    const session = multipartSessions.get(uploadId);
+    const session = getMultipartSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired or not found.' });
       return;
@@ -996,10 +1094,13 @@ export function registerMultipartUploadRoutes(
           metadata: session.metadata,
           user: req.user!,
         });
+        const rawEntityId = session.metadata?.productId ?? session.metadata?.entityId ?? null;
         recordMediaAttachmentSafe({
           userId: req.user!.id,
           uploaderRole: req.user!.role,
-          category: session.purpose,
+          category: session.purpose === 'admin_media' ? 'product_media' : session.purpose,
+          entityType: session.purpose === 'admin_media' ? 'product' : undefined,
+          entityId: rawEntityId != null ? String(rawEntityId) : null,
           storageBucket: bucketForMultipartPurpose(session.purpose),
           storagePath: saved.storedFilename,
           url: saved.url,
@@ -1015,10 +1116,13 @@ export function registerMultipartUploadRoutes(
         return;
       }
 
+      const rawEntityId = session.metadata?.productId ?? session.metadata?.entityId ?? null;
       recordMediaAttachmentSafe({
         userId: req.user!.id,
         uploaderRole: req.user!.role,
-        category: session.purpose,
+        category: session.purpose === 'admin_media' ? 'product_media' : session.purpose,
+        entityType: session.purpose === 'admin_media' ? 'product' : undefined,
+        entityId: rawEntityId != null ? String(rawEntityId) : null,
         storageBucket: bucketForMultipartPurpose(session.purpose),
         storagePath: saved.storedFilename,
         url: saved.url,
@@ -1059,7 +1163,7 @@ export function registerMultipartUploadRoutes(
       res.status(400).json({ error: 'Invalid upload session ID.' });
       return;
     }
-    const session = multipartSessions.get(uploadId);
+    const session = getMultipartSession(uploadId);
     if (!session) {
       res.json({ cancelled: true });
       return;

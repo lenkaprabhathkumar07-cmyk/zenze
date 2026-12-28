@@ -6,6 +6,7 @@ import {
   Edit3,
   Heart,
   Lock,
+  Play,
   RotateCw,
   Ruler,
   ShoppingBag,
@@ -25,6 +26,7 @@ import {
   DELIVERY_GUARANTEE_SUBTEXT,
   DELIVERY_PROMISE_SHORT,
 } from '../shared/deliveryGuarantee';
+import { isVideoMediaUrl } from '../shared/mediaUpload';
 import type {
   CustomerPriceBreakdown,
   Product,
@@ -486,6 +488,9 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     activeStudioSlot === 'turntable'
       ? frontBackTurntableUrl
       : activeStudioView?.imageUrl || galleryImages[selectedImageIdx] || galleryImages[0] || '';
+  const isMainMediaVideo = isVideoMediaUrl(mainImage);
+  const photoCount = galleryImages.filter((u) => !isVideoMediaUrl(u)).length;
+  const videoCount = galleryImages.filter((u) => isVideoMediaUrl(u)).length;
 
   const breakdown = liveBreakdown || product.priceBreakdown;
   const isCustom = product.productType === 'custom_stitching';
@@ -578,14 +583,24 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
         {/* Left: Colour-Specific Gallery & 6-View Studio */}
         <div className="lg:col-span-7 lg:sticky lg:top-24 space-y-4 min-w-0">
-          <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-[#EFECE6] dark:bg-[#18181D] border border-[#E8E4DC] dark:border-[#27272C]">
-            <div className="w-full h-full transition-transform duration-300" style={studioStageStyle}>
+          <div
+            className={`relative aspect-[3/4] w-full rounded-xl overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] ${
+              isMainMediaVideo ? 'bg-black' : 'bg-[#EFECE6] dark:bg-[#18181D]'
+            }`}
+          >
+            <div className="w-full h-full transition-transform duration-300" style={isMainMediaVideo ? undefined : studioStageStyle}>
               <SmartImage
                 src={mainImage}
                 alt={activeColorDisplayName ? `${product.name} in ${activeColorDisplayName}` : product.name}
-                className="w-full h-full object-cover"
+                className={isMainMediaVideo ? 'w-full h-full object-contain bg-black' : 'w-full h-full object-cover'}
               />
             </div>
+            {isMainMediaVideo && (
+              <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-medium">
+                <Play className="w-2.5 h-2.5 fill-current" />
+                Product Video
+              </div>
+            )}
             {activeStudioView && (
               <div className="absolute bottom-3 left-3 max-w-[calc(100%-1.5rem)] truncate px-2.5 py-1 rounded bg-black/75 text-white text-[10px]">
                 {activeStudioView.label} · {activeStudioView.caption || 'Derived from uploaded garment photography'}
@@ -633,24 +648,45 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           )}
 
           {galleryImages.length > 1 && (
-            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
-              {galleryImages.map((img, i) => (
-                <button
-                  key={`${img}-${i}`}
-                  type="button"
-                  onClick={() => {
-                    setActiveStudioSlot(null);
-                    setSelectedImageIdx(i);
-                  }}
-                  className={`w-20 h-24 rounded-lg overflow-hidden border transition-all shrink-0 cursor-pointer ${
-                    !activeStudioSlot && i === selectedImageIdx
-                      ? 'border-[#8C1D2F] ring-2 ring-[#8C1D2F]/30'
-                      : 'border-[#E8E4DC] dark:border-[#27272C] opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <SmartImage src={img} alt={`View ${i + 1}`} className="w-full h-full object-cover" />
-                </button>
-              ))}
+            <div className="space-y-1.5">
+              {videoCount > 0 && (
+                <div className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                  {photoCount} photo{photoCount === 1 ? '' : 's'} · {videoCount} video{videoCount === 1 ? '' : 's'}
+                </div>
+              )}
+              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
+                {galleryImages.map((img, i) => {
+                  const isVid = isVideoMediaUrl(img);
+                  const isSelected = !activeStudioSlot && i === selectedImageIdx;
+                  return (
+                    <button
+                      key={`${img}-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveStudioSlot(null);
+                        setSelectedImageIdx(i);
+                      }}
+                      aria-label={isVid ? `Play product video ${i + 1}` : `View photo ${i + 1}`}
+                      className={`relative w-20 h-24 rounded-lg overflow-hidden border transition-all shrink-0 cursor-pointer ${
+                        isSelected
+                          ? 'border-[#8C1D2F] ring-2 ring-[#8C1D2F]/30'
+                          : 'border-[#E8E4DC] dark:border-[#27272C] opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      {isVid ? (
+                        <div className="w-full h-full bg-[#141413] text-white flex flex-col items-center justify-center gap-1">
+                          <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center">
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          </span>
+                          <span className="text-[9px] font-medium uppercase tracking-wider">Video</span>
+                        </div>
+                      ) : (
+                        <SmartImage src={img} alt={`View ${i + 1}`} className="w-full h-full object-cover" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

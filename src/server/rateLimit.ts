@@ -44,7 +44,8 @@ function getRules(): RateRule[] {
       max: readLimitEnv('RATE_LIMIT_PASSWORD_RESET_MAX', 6, 2, 60),
       windowMs: readLimitEnv('RATE_LIMIT_PASSWORD_RESET_WINDOW_MS', 15 * 60 * 1000, 10_000, 3_600_000),
       match: (req) =>
-        req.method === 'POST' && /password/i.test(req.path),
+        (req.method === 'POST' && /password/i.test(req.path)) ||
+        (req.method === 'GET' && req.path === '/api/auth/customer/reset-password/verify'),
     },
     {
       name: 'orders',
@@ -55,8 +56,16 @@ function getRules(): RateRule[] {
         (req.path === '/api/orders/checkout' || req.path === '/api/orders/ready-made-direct'),
     },
     {
+      name: 'multipart_chunks',
+      max: readLimitEnv('RATE_LIMIT_UPLOAD_CHUNKS_MAX', 1200, 100, 10000),
+      windowMs: readLimitEnv('RATE_LIMIT_UPLOAD_CHUNKS_WINDOW_MS', 60 * 1000, 10_000, 600_000),
+      match: (req) =>
+        (req.method === 'PUT' && /^\/api\/uploads\/multipart\/[^/]+\/chunk$/.test(req.path)) ||
+        (req.method === 'GET' && /^\/api\/uploads\/multipart\/[^/]+\/status$/.test(req.path)),
+    },
+    {
       name: 'uploads',
-      max: readLimitEnv('RATE_LIMIT_UPLOADS_MAX', 30, 5, 300),
+      max: readLimitEnv('RATE_LIMIT_UPLOADS_MAX', 120, 5, 1000),
       windowMs: readLimitEnv('RATE_LIMIT_UPLOADS_WINDOW_MS', 10 * 60 * 1000, 10_000, 3_600_000),
       match: (req) =>
         req.method === 'POST' && /upload/i.test(req.path),

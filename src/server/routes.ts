@@ -137,7 +137,16 @@ import {
   listCustomerLoginHistory,
   markCustomerSessionEnded,
   recordCustomerLoginEvent,
+  requestCustomerSelfPasswordReset,
 } from './customerAnalytics.ts';
+import {
+  getCustomerSecurityAlertById,
+  listCustomerSecurityAlerts,
+  recordCustomerAccountPasswordFailure,
+  resetCustomerAccountFailureCounter,
+  updateCustomerSecurityAlertStatus,
+  type SecurityAlertStatus,
+} from './loginSecurityAlerts.ts';
 import {
   addSalaryAdjustment,
   ALLOWED_JOB_ROLES,
@@ -674,9 +683,70 @@ export function registerApiRoutes(app: Express): void {
       defaultJsonParser(req, res, next);
     }
   });
+  app.use('/uploads', (req: Request, res: Response, next) => {
+    try {
+      const requestedName = path.basename(decodeURIComponent(req.path || ''));
+      if (!requestedName || requestedName.includes('\0') || requestedName.startsWith('.')) {
+        res.status(404).end();
+        return;
+      }
+      const mediaUrl = `/uploads/${requestedName}`;
+      const publishedRef = db
+        .prepare(
+          `SELECT 1 AS ok
+             FROM product_images pi
+             JOIN products p ON p.id = pi.product_id
+            WHERE pi.image_url = ? AND p.is_published = 1
+           UNION
+           SELECT 1 AS ok
+             FROM variant_images vi
+             JOIN product_variants pv ON pv.id = vi.variant_id
+             JOIN products p ON p.id = pv.product_id
+            WHERE vi.image_url = ? AND p.is_published = 1
+           LIMIT 1`
+        )
+        .get(mediaUrl, mediaUrl) as { ok?: number } | undefined;
+      if (!publishedRef?.ok) {
+        const unpublishedRef = db
+          .prepare(
+            `SELECT 1 AS ok
+               FROM product_images pi
+               JOIN products p ON p.id = pi.product_id
+              WHERE pi.image_url = ? AND p.is_published = 0
+             UNION
+             SELECT 1 AS ok
+               FROM variant_images vi
+               JOIN product_variants pv ON pv.id = vi.variant_id
+               JOIN products p ON p.id = pv.product_id
+              WHERE vi.image_url = ? AND p.is_published = 0
+             LIMIT 1`
+          )
+          .get(mediaUrl, mediaUrl) as { ok?: number } | undefined;
+        if (unpublishedRef?.ok) {
+          const authHeader = String(req.headers.authorization || '');
+          const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+          const bearerPayload = bearerToken ? verifyAuthToken(bearerToken) : null;
+          const cookieSession = getAdminUserFromSessionCookie(req);
+          const isAuthorizedAdmin =
+            (bearerPayload && (bearerPayload.role === 'admin' || bearerPayload.role === 'staff')) ||
+            (cookieSession &&
+              cookieSession.user.role === 'admin' &&
+              isAuthorizedAdminEmail(cookieSession.user.email));
+          if (!isAuthorizedAdmin) {
+            res.status(404).end();
+            return;
+          }
+        }
+      }
+    } catch {
+      // Allow static handler to handle unexpected decode errors safely
+    }
+    next();
+  });
   app.use('/uploads', express.static(UPLOAD_ROOT, {
     dotfiles: 'deny',
     maxAge: '7d',
+    acceptRanges: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader(
@@ -1713,6 +1783,20 @@ export function registerApiRoutes(app: Express): void {
 
     if (!userRow || !verifyPassword(rawPass, String(userRow.password_hash))) {
       recordCustomerLoginFailure(rawIdentifier, reqIp, reqUa);
+      if (userRow) {
+        try {
+          recordCustomerAccountPasswordFailure({
+            req,
+            userId: Number(userRow.id),
+            customerName: String(userRow.name || ''),
+            customerEmail: String(userRow.email || ''),
+            customerPhone: String(userRow.phone || ''),
+            loginMethod,
+          });
+        } catch {
+          // Non-blocking: never break login error response
+        }
+      }
       recordCustomerLoginEvent({
         userId: userRow ? Number(userRow.id) : null,
         customerName: userRow ? String(userRow.name || '') : '',
@@ -1745,6 +1829,7 @@ export function registerApiRoutes(app: Express): void {
     const userId = Number(userRow.id);
     const cleanEmail = String(userRow.email || '').trim().toLowerCase();
     db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(userId);
+    resetCustomerAccountFailureCounter(userId);
 
     const incomingTaskKey = String(visitorKey || req.headers['x-zenze-task-session'] || '').trim();
     if (incomingTaskKey) {
@@ -1821,6 +1906,72 @@ export function registerApiRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
+  const customerResetCooldownMap = new Map<string, number>();
+
+  app.post('/api/auth/customer/forgot-password', async (req: Request, res: Response) => {
+    const { email } = (req.body || {}) as { email?: string };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const ua = String(req.headers['user-agent'] || '');
+
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const now = Date.now();
+    const cooldownKey = hashClientIp(ip);
+    const lastSent = customerResetCooldownMap.get(cooldownKey) || 0;
+    if (now - lastSent < 30_000) {
+      res.status(429).json({
+        error: 'Please wait a moment before requesting another password reset link.',
+      });
+      return;
+    }
+    customerResetCooldownMap.set(cooldownKey, now);
+
+    const configuredAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const appBaseUrl = configuredAppUrl || (host ? `${proto}://${host}` : '');
+
+    const result = await requestCustomerSelfPasswordReset({
+      email: cleanEmail,
+      appBaseUrl,
+      ip,
+      userAgent: ua,
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(result);
+  });
+
+  app.get('/api/auth/customer/reset-password/verify', (req: Request, res: Response) => {
+    const rawToken = String(req.query.token || '').trim();
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ valid: false, error: 'This password reset link is invalid or incomplete.' });
+      return;
+    }
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const resetRow = db
+      .prepare(
+        `SELECT id, expires_at, used_at
+         FROM customer_password_resets
+         WHERE token_hash = ? LIMIT 1`
+      )
+      .get(tokenHash) as { id: number; expires_at: string; used_at: string | null } | undefined;
+
+    if (!resetRow || resetRow.used_at || Date.parse(resetRow.expires_at) < Date.now()) {
+      res.status(400).json({
+        valid: false,
+        error: 'This password reset link is invalid, has already been used, or has expired.',
+      });
+      return;
+    }
+
+    res.json({ valid: true });
+  });
+
   app.post('/api/auth/customer/reset-password', (req: Request, res: Response) => {
     const { token, password, confirmPassword } = (req.body || {}) as {
       token?: string;
@@ -1861,19 +2012,29 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const newHash = hashPassword(rawPass);
+    let consumed = false;
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND role = 'customer'`).run(
-        newHash,
-        resetRow.user_id
-      );
-      db.prepare(`UPDATE customer_password_resets SET used_at = datetime('now') WHERE id = ?`).run(resetRow.id);
-      db.prepare(
-        `UPDATE user_sessions
-         SET revoked_at = datetime('now'), revoked_reason = 'customer_password_reset'
-         WHERE user_id = ? AND role = 'customer' AND revoked_at IS NULL`
-      ).run(resetRow.user_id);
-      db.exec('COMMIT');
+      const consumeRes = db
+        .prepare(
+          `UPDATE customer_password_resets SET used_at = datetime('now') WHERE id = ? AND used_at IS NULL`
+        )
+        .run(resetRow.id);
+      if (Number(consumeRes.changes || 0) !== 1) {
+        db.exec('ROLLBACK');
+      } else {
+        db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND role = 'customer'`).run(
+          newHash,
+          resetRow.user_id
+        );
+        db.prepare(
+          `UPDATE user_sessions
+           SET revoked_at = datetime('now'), revoked_reason = 'customer_password_reset'
+           WHERE user_id = ? AND role = 'customer' AND revoked_at IS NULL`
+        ).run(resetRow.user_id);
+        db.exec('COMMIT');
+        consumed = true;
+      }
     } catch (err) {
       try {
         db.exec('ROLLBACK');
@@ -1881,6 +2042,11 @@ export function registerApiRoutes(app: Express): void {
         // ignore
       }
       throw err;
+    }
+
+    if (!consumed) {
+      res.status(400).json({ error: 'This password reset link has already been used.' });
+      return;
     }
 
     recordSecurityEvent({
@@ -6030,8 +6196,10 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  // Admin Media Upload Endpoint (supports images & videos up to 500 MB via streaming or legacy base64)
+  // Admin Media Upload Endpoint (supports images & videos up to 1 GB via streaming or legacy base64)
   const adminMediaUploadHandler = async (req: AuthenticatedRequest, res: Response) => {
+    const rawProductId = String(req.headers['x-product-id'] || '').trim();
+    const productEntityId = /^\d+$/.test(rawProductId) ? rawProductId : null;
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
     if (contentType.includes('application/json')) {
       const saved = handleLegacyBase64ImageUpload(req, res, {
@@ -6043,6 +6211,8 @@ export function registerApiRoutes(app: Express): void {
           userId: req.user?.id ?? null,
           uploaderRole: req.user?.role ?? 'admin',
           category: 'product_media',
+          entityType: 'product',
+          entityId: productEntityId,
           storageBucket: 'product-media',
           storagePath: saved.storedFilename,
           url: saved.url,
@@ -6070,6 +6240,8 @@ export function registerApiRoutes(app: Express): void {
         userId: req.user?.id ?? null,
         uploaderRole: req.user?.role ?? 'admin',
         category: 'product_media',
+        entityType: 'product',
+        entityId: productEntityId,
         storageBucket: 'product-media',
         storagePath: saved.storedFilename,
         url: saved.url,
@@ -8228,6 +8400,66 @@ export function registerApiRoutes(app: Express): void {
     });
     res.setHeader('Cache-Control', 'private, no-store');
     res.json(result);
+  });
+
+  // Admin-only Login Security Alerts (3+ consecutive failed password attempts)
+  app.get('/api/admin/security-alerts', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const result = listCustomerSecurityAlerts({
+      status: String(req.query.status || 'all').trim(),
+      dateFrom: String(req.query.dateFrom || '').trim() || undefined,
+      dateTo: String(req.query.dateTo || '').trim() || undefined,
+      search: String(req.query.search || '').trim() || undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 100,
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(result);
+  });
+
+  app.get('/api/admin/security-alerts/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const alertId = Number(req.params.id);
+    if (!Number.isInteger(alertId) || alertId <= 0) {
+      res.status(400).json({ error: 'Valid security alert ID is required.' });
+      return;
+    }
+    const alert = getCustomerSecurityAlertById(alertId);
+    if (!alert) {
+      res.status(404).json({ error: 'Security alert not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ alert });
+  });
+
+  app.patch('/api/admin/security-alerts/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const alertId = Number(req.params.id);
+    if (!Number.isInteger(alertId) || alertId <= 0) {
+      res.status(400).json({ error: 'Valid security alert ID is required.' });
+      return;
+    }
+    const { status, adminNote } = (req.body || {}) as {
+      status?: string;
+      adminNote?: string;
+    };
+    const nextStatus = String(status || '').trim().toLowerCase() as SecurityAlertStatus;
+    if (nextStatus !== 'new' && nextStatus !== 'reviewed' && nextStatus !== 'resolved') {
+      res.status(400).json({ error: 'Alert status must be "new", "reviewed", or "resolved".' });
+      return;
+    }
+    const updated = updateCustomerSecurityAlertStatus({
+      id: alertId,
+      status: nextStatus,
+      adminUserId: req.user!.id,
+      adminEmail: req.user!.email,
+      adminNote: typeof adminNote === 'string' ? adminNote : undefined,
+      ip: String(req.ip || req.socket.remoteAddress || 'unknown'),
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Security alert not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ alert: updated });
   });
 
   app.get('/api/admin/customers/export', requireAdmin, (req: AuthenticatedRequest, res: Response) => {

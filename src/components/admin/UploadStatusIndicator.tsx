@@ -1,17 +1,21 @@
 import React from 'react';
-import { AlertCircle, CheckCircle2, FileImage, FileVideo, Loader2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FileImage, FileVideo, Loader2, RefreshCw, X } from 'lucide-react';
 import { formatUploadFileSize, isVideoMediaUrl } from '../../shared/mediaUpload';
 import type { UploadProgressState } from '../../lib/mediaUploadClient';
 
 interface UploadStatusIndicatorProps {
   state: UploadProgressState | null;
   onDismiss?: () => void;
+  onRetry?: () => void;
+  onCancel?: () => void;
   className?: string;
 }
 
 export function UploadStatusIndicator({
   state,
   onDismiss,
+  onRetry,
+  onCancel,
   className = '',
 }: UploadStatusIndicatorProps) {
   if (!state) return null;
@@ -29,20 +33,34 @@ export function UploadStatusIndicator({
         <div className="min-w-0 flex-1">
           <div className="font-semibold truncate">{state.fileName}</div>
           <div className="text-[11px] font-mono-tabular opacity-85">
-            {formatUploadFileSize(state.fileSize)}
+            {state.loadedBytes > 0
+              ? `${formatUploadFileSize(state.loadedBytes)} / ${formatUploadFileSize(state.fileSize)} saved`
+              : formatUploadFileSize(state.fileSize)}
           </div>
           <div className="mt-0.5">{state.error || 'Upload failed.'}</div>
         </div>
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Dismiss upload message"
-            className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-[10px] font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Retry
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss upload message"
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -97,6 +115,16 @@ export function UploadStatusIndicator({
         <span className="text-[11px] font-mono-tabular text-[#6B6862] dark:text-[#A39F97] shrink-0">
           {formatUploadFileSize(state.fileSize)}
         </span>
+        {onCancel && !isProcessing && (
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Cancel upload"
+            className="px-1.5 py-0.5 rounded border border-[#E8E4DC] dark:border-[#27272C] text-[10px] font-medium text-[#6B6862] hover:text-[#DC2626] hover:border-[#DC2626]/40 cursor-pointer shrink-0"
+          >
+            Cancel
+          </button>
+        )}
       </div>
       {(state.phase === 'uploading' || isProcessing) && (
         <>

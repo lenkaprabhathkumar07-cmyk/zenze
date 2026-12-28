@@ -1,11 +1,21 @@
-export const MAX_UPLOAD_FILE_MB = 500;
-export const MAX_UPLOAD_FILE_BYTES = MAX_UPLOAD_FILE_MB * 1024 * 1024; // 524,288,000 bytes
-export const MAX_UPLOAD_SIZE_ERROR = 'Maximum file size allowed is 500 MB.';
+export const MAX_UPLOAD_FILE_MB = 1024;
+export const MAX_UPLOAD_FILE_BYTES = MAX_UPLOAD_FILE_MB * 1024 * 1024; // 1,073,741,824 bytes (1 GB)
+export const MAX_UPLOAD_SIZE_ERROR = 'Maximum file size allowed is 1 GB.';
 
 export const UPLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB per chunk
 export const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024; // Use resumable multipart above 8 MB
 
-export const SUPPORTED_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif'] as const;
+export const SUPPORTED_IMAGE_EXTENSIONS = [
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+  'avif',
+  'bmp',
+  'tif',
+  'tiff',
+] as const;
 export const SUPPORTED_VIDEO_EXTENSIONS = ['mp4', 'webm', 'mov'] as const;
 
 export const SUPPORTED_IMAGE_MIME_TYPES = [
@@ -14,6 +24,10 @@ export const SUPPORTED_IMAGE_MIME_TYPES = [
   'image/png',
   'image/webp',
   'image/gif',
+  'image/avif',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'image/tiff',
 ] as const;
 
 export const SUPPORTED_VIDEO_MIME_TYPES = [
@@ -22,8 +36,9 @@ export const SUPPORTED_VIDEO_MIME_TYPES = [
   'video/quicktime',
 ] as const;
 
-export const ALLOWED_IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp,image/gif';
-export const ALLOWED_VIDEO_ACCEPT = 'video/mp4,video/webm,video/quicktime';
+export const ALLOWED_IMAGE_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp,image/tiff,.jpg,.jpeg,.png,.webp,.gif,.avif,.bmp,.tif,.tiff';
+export const ALLOWED_VIDEO_ACCEPT = 'video/mp4,video/webm,video/quicktime,.mp4,.mov,.webm';
 export const ALLOWED_MEDIA_ACCEPT = `${ALLOWED_IMAGE_ACCEPT},${ALLOWED_VIDEO_ACCEPT}`;
 
 export type UploadMediaKind = 'image' | 'video' | 'image_or_video';
@@ -94,6 +109,15 @@ export function detectUploadFormat(
     } else if (ext === 'gif' || mime === 'image/gif') {
       resolvedExt = 'gif';
       resolvedMime = 'image/gif';
+    } else if (ext === 'avif' || mime === 'image/avif') {
+      resolvedExt = 'avif';
+      resolvedMime = 'image/avif';
+    } else if (ext === 'bmp' || mime === 'image/bmp' || mime === 'image/x-ms-bmp') {
+      resolvedExt = 'bmp';
+      resolvedMime = 'image/bmp';
+    } else if (ext === 'tif' || ext === 'tiff' || mime === 'image/tiff') {
+      resolvedExt = 'tiff';
+      resolvedMime = 'image/tiff';
     } else {
       resolvedExt = 'jpg';
       resolvedMime = 'image/jpeg';
@@ -114,31 +138,41 @@ export function detectUploadFormat(
 
   if (!mediaType) {
     if (allowedKind === 'video') {
-      return { ok: false, error: 'Unsupported video format. Please upload an MP4, WebM, or MOV video file.' };
+      return { ok: false, error: 'Unsupported video format. Please upload an MP4, MOV, or WebM video file.' };
     }
     if (allowedKind === 'image') {
-      return { ok: false, error: 'Unsupported image format. Please upload a JPEG, PNG, WebP, or GIF image.' };
+      return {
+        ok: false,
+        error: 'Unsupported image format. Please upload a JPG, JPEG, PNG, WebP, GIF, AVIF, BMP, or TIFF image.',
+      };
     }
     return {
       ok: false,
-      error: 'Unsupported file format. Please upload a JPEG, PNG, WebP, GIF image or MP4, WebM, MOV video.',
+      error:
+        'Unsupported file format. Please upload a JPG, PNG, WebP, GIF, AVIF, BMP, TIFF image or MP4, MOV, WebM video.',
     };
   }
 
   if (mime && mime !== 'application/octet-stream') {
     if (mediaType === 'image' && !mimeIsImage) {
-      return { ok: false, error: 'Invalid image content type. Upload a JPEG, PNG, WebP, or GIF image.' };
+      return {
+        ok: false,
+        error: 'Invalid image content type. Upload a JPG, JPEG, PNG, WebP, GIF, AVIF, BMP, or TIFF image.',
+      };
     }
     if (mediaType === 'video' && !mimeIsVideo) {
-      return { ok: false, error: 'Invalid video content type. Upload an MP4, WebM, or MOV video.' };
+      return { ok: false, error: 'Invalid video content type. Upload an MP4, MOV, or WebM video.' };
     }
   }
 
   if (allowedKind === 'image' && mediaType !== 'image') {
-    return { ok: false, error: 'Unsupported image format. Please upload a JPEG, PNG, WebP, or GIF image.' };
+    return {
+      ok: false,
+      error: 'Unsupported image format. Please upload a JPG, JPEG, PNG, WebP, GIF, AVIF, BMP, or TIFF image.',
+    };
   }
   if (allowedKind === 'video' && mediaType !== 'video') {
-    return { ok: false, error: 'Unsupported video format. Please upload an MP4, WebM, or MOV video.' };
+    return { ok: false, error: 'Unsupported video format. Please upload an MP4, MOV, or WebM video.' };
   }
 
   return { ok: true, ext: resolvedExt, mimeType: resolvedMime, mediaType };

@@ -899,6 +899,123 @@ export async function initiateCustomerPasswordReset(params: {
   };
 }
 
+/**
+ * Self-service customer password recovery flow (Forgot Password?).
+ * Always returns a neutral message regardless of whether the email exists.
+ * Never logs, stores, or returns plaintext passwords or recovery tokens.
+ */
+export async function requestCustomerSelfPasswordReset(params: {
+  email: string;
+  appBaseUrl: string;
+  ip: string;
+  userAgent: string;
+}): Promise<{
+  ok: true;
+  emailConfigured: boolean;
+  message: string;
+}> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const neutralMessage =
+    'If an account exists with that email address, a secure time-limited password reset link has been sent. Please check your inbox and spam folder.';
+
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = (process.env.RESEND_FROM_EMAIL || '').trim();
+  const resendConfigured = apiKey.length > 0 && fromEmail.length > 0;
+  const { client } = getServiceRoleClient();
+  const emailConfigured = Boolean(client) || resendConfigured;
+
+  // Lookup registered active customer (never reveal result to caller)
+  const user = db
+    .prepare(
+      `SELECT id, email, name, is_active FROM users WHERE LOWER(email) = ? AND role = 'customer' LIMIT 1`
+    )
+    .get(cleanEmail) as { id: number; email: string; name: string; is_active: number } | undefined;
+
+  if (!user || !user.is_active) {
+    recordSecurityEvent({
+      eventType: 'customer_password_reset_requested',
+      severity: 'info',
+      actorEmail: cleanEmail.slice(0, 120),
+      ip: params.ip,
+      userAgent: params.userAgent,
+      path: '/api/auth/customer/forgot-password',
+      detail: 'Self-service password reset requested (no active matching account; neutral response returned).',
+    });
+    return { ok: true, emailConfigured, message: neutralMessage };
+  }
+
+  // Prefer Supabase Auth recovery email when service role client is configured
+  if (client) {
+    try {
+      const { error: resetErr } = await client.auth.resetPasswordForEmail(user.email, {
+        redirectTo: `${params.appBaseUrl.replace(/\/+$/, '')}/login?reset=1`,
+      });
+      if (!resetErr) {
+        recordSecurityEvent({
+          eventType: 'customer_password_reset_requested',
+          severity: 'info',
+          actorUserId: user.id,
+          actorEmail: user.email,
+          ip: params.ip,
+          userAgent: params.userAgent,
+          path: '/api/auth/customer/forgot-password',
+          detail: `Customer #${user.id} requested self-service password reset via Supabase Auth.`,
+        });
+        return { ok: true, emailConfigured: true, message: neutralMessage };
+      }
+    } catch {
+      // Fall through to local single-use hashed token flow
+    }
+  }
+
+  // Always issue a hashed, time-limited (30 min), single-use reset token only if email can be sent
+  if (!resendConfigured) {
+    recordSecurityEvent({
+      eventType: 'customer_password_reset_requested',
+      severity: 'warn',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      ip: params.ip,
+      userAgent: params.userAgent,
+      path: '/api/auth/customer/forgot-password',
+      detail: `Customer #${user.id} requested password reset, but outbound email delivery is not configured on this server.`,
+    });
+    return {
+      ok: true,
+      emailConfigured: false,
+      message: neutralMessage,
+    };
+  }
+
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+  db.prepare(`DELETE FROM customer_password_resets WHERE user_id = ? AND used_at IS NULL`).run(user.id);
+  db.prepare(
+    `INSERT INTO customer_password_resets (user_id, token_hash, requested_by_admin_id, expires_at)
+     VALUES (?, ?, NULL, ?)`
+  ).run(user.id, tokenHash, expiresAt);
+
+  const resetUrl = `${params.appBaseUrl.replace(/\/+$/, '')}/login?customerResetToken=${encodeURIComponent(rawToken)}`;
+  const emailResult = await sendCustomerPasswordResetEmail(user.email, user.name, resetUrl);
+
+  recordSecurityEvent({
+    eventType: 'customer_password_reset_requested',
+    severity: emailResult.sent ? 'info' : 'warn',
+    actorUserId: user.id,
+    actorEmail: user.email,
+    ip: params.ip,
+    userAgent: params.userAgent,
+    path: '/api/auth/customer/forgot-password',
+    detail: emailResult.sent
+      ? `Single-use password reset link emailed to customer #${user.id}.`
+      : `Customer #${user.id} password reset email failed to send.`,
+  });
+
+  return { ok: true, emailConfigured: true, message: neutralMessage };
+}
+
 function formatLoginMethodLabel(method: string): string {
   switch (method) {
     case 'email_password':

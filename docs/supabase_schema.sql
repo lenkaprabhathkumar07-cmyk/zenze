@@ -445,7 +445,7 @@ create table if not exists public.media_attachments (
   original_name text not null default '',
   mime_type text not null default '',
   media_type text not null default 'image' check (media_type in ('image', 'video', 'document', 'other')),
-  file_size bigint not null default 0 check (file_size >= 0 and file_size <= 524288000),
+  file_size bigint not null default 0 check (file_size >= 0 and file_size <= 1073741824),
   created_at timestamptz not null default timezone('utc', now())
 );
 create index if not exists idx_media_attachments_user on public.media_attachments(user_id, created_at desc);
@@ -624,15 +624,18 @@ create policy "attachments_admin_manage" on public.media_attachments
   for all using (public.is_admin()) with check (public.is_admin());
 
 -- =============================================================================
--- 10. Supabase Storage Buckets (up to 500 MB per file with TUS resumable upload)
+-- 10. Supabase Storage Buckets (up to 1 GB per file with TUS resumable upload)
+-- Note: Supabase Free plan enforces a 50 MB global upload limit. Raise the
+-- project's Global File Size Limit to >= 1 GB in Dashboard > Storage > Settings
+-- (Pro plan or higher) for 1 GB uploads to succeed.
 -- =============================================================================
 insert into storage.buckets (id, name, public, file_size_limit)
 values
-  ('product-media', 'product-media', true, 524288000),
-  ('tutorial-videos', 'tutorial-videos', false, 524288000),
-  ('return-evidence', 'return-evidence', false, 524288000),
-  ('review-photos', 'review-photos', true, 524288000),
-  ('customer-attachments', 'customer-attachments', false, 524288000)
+  ('product-media', 'product-media', true, 1073741824),
+  ('tutorial-videos', 'tutorial-videos', false, 1073741824),
+  ('return-evidence', 'return-evidence', false, 1073741824),
+  ('review-photos', 'review-photos', true, 1073741824),
+  ('customer-attachments', 'customer-attachments', false, 1073741824)
 on conflict (id) do update set file_size_limit = excluded.file_size_limit;
 
 -- Storage RLS policies (folder prefix convention: <auth.uid()>/<filename>)

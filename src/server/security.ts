@@ -252,6 +252,20 @@ export function isValidImageMagicBytes(buf: Buffer): boolean {
     const hdr = buf.subarray(0, 6).toString('ascii');
     if (hdr === 'GIF87a' || hdr === 'GIF89a') return true; // GIF
   }
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) return true; // BMP
+  if (
+    buf.length >= 4 &&
+    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+      (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))
+  ) {
+    return true; // TIFF
+  }
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (brand === 'avif' || brand === 'avis' || brand === 'mif1' || brand === 'msf1') {
+      return true; // AVIF
+    }
+  }
   return false;
 }
 
@@ -284,6 +298,21 @@ export function matchesImageMagicBytesForMime(buf: Buffer, rawMime: string): boo
     if (buf.length < 6) return false;
     const hdr = buf.subarray(0, 6).toString('ascii');
     return hdr === 'GIF87a' || hdr === 'GIF89a';
+  }
+  if (mime === 'image/avif') {
+    if (buf.length < 12 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') return false;
+    const brand = buf.subarray(8, 12).toString('ascii');
+    return brand === 'avif' || brand === 'avis' || brand === 'mif1' || brand === 'msf1';
+  }
+  if (mime === 'image/bmp' || mime === 'image/x-ms-bmp') {
+    return buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d;
+  }
+  if (mime === 'image/tiff') {
+    return (
+      buf.length >= 4 &&
+      ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+        (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))
+    );
   }
   return false;
 }

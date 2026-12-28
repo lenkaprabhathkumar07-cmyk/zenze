@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Heart, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../lib/format';
+import { isVideoMediaUrl } from '../shared/mediaUpload';
 import type { Product } from '../shared/types';
 import { SmartImage } from './SmartImage';
 
@@ -32,8 +33,12 @@ export function ProductCard({
   }, [product.id]);
 
   const activeVariant = product.variants[selectedVariantIdx] || product.variants[0];
+  const candidateMedia = [
+    ...(activeVariant?.images || []),
+    ...(product.primaryImages || []),
+  ].filter(Boolean);
   const displayImage =
-    activeVariant?.images?.[0] || product.primaryImages?.[0] || '';
+    candidateMedia.find((u) => !isVideoMediaUrl(u)) || candidateMedia[0] || '';
 
   const baseComparisonVariant =
     (firstAvailableIdx >= 0 ? product.variants[firstAvailableIdx] : product.variants[0]) ||

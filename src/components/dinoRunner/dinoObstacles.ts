@@ -382,6 +382,14 @@ export class DinoObstacleFactory {
     };
   }
 
+  public releaseObjectGeometries(obj: THREE.Object3D): void {
+    obj.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.geometry) {
+        child.geometry.dispose();
+      }
+    });
+  }
+
   public dispose(): void {
     this.cactusMat.dispose();
     this.cactusTealMat.dispose();

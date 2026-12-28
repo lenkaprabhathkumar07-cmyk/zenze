@@ -46,9 +46,13 @@ export interface UploadMediaOptions {
   onProgress?: (state: UploadProgressState) => void;
   /** Optional AbortSignal for cancellation */
   signal?: AbortSignal;
+  /** Resume a previously started multipart upload session after failure */
+  existingUploadId?: string;
+  /** Notified when a multipart upload session is created so UI can resume on retry */
+  onSessionCreated?: (uploadId: string) => void;
 }
 
-const MAX_CHUNK_RETRIES = 3;
+const MAX_CHUNK_RETRIES = 5;
 
 function sendXhrBinary<T>(params: {
   method: 'POST' | 'PUT';
@@ -63,6 +67,7 @@ function sendXhrBinary<T>(params: {
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(params.method, params.url, true);
+    xhr.timeout = 0; // Do not prematurely kill slow 1 GB chunk uploads
     xhr.withCredentials = true;
     xhr.setRequestHeader('X-Requested-With', 'fetch');
     if (params.token) {
@@ -160,11 +165,11 @@ async function jsonPost<T>(url: string, token: string, body: Record<string, unkn
 }
 
 /**
- * Uploads an image or video file up to 500 MB without converting to base64 or
+ * Uploads an image or video file up to 1 GB without converting to base64 or
  * reducing quality:
  * - Files <= 8 MB stream directly as raw binary with XHR progress.
  * - Files > 8 MB automatically use resumable 8 MB chunked multipart uploads with
- *   per-chunk retry, accurate aggregate progress, and safe cancellation cleanup.
+ *   per-chunk retry, accurate aggregate progress, and resumable retry after failure.
  */
 export async function uploadMediaFile<T extends Record<string, unknown> = Record<string, unknown>>(
   options: UploadMediaOptions
@@ -180,6 +185,8 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
     metadata,
     onProgress,
     signal,
+    existingUploadId,
+    onSessionCreated,
   } = options;
 
   const displayName = fileNameOverride || file.name;
@@ -267,31 +274,72 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
     }
   }
 
-  // Large files (> 8 MB up to 500 MB): resumable chunked multipart upload
-  let uploadId = '';
+  // Large files (> 8 MB up to 1 GB): resumable chunked multipart upload
+  let uploadId = existingUploadId || '';
+  let lastLoadedBytes = 0;
   try {
-    const initRes = await jsonPost<{
-      uploadId: string;
-      chunkSize: number;
-      totalChunks: number;
-      uploadedChunks: number[];
-    }>(
-      '/api/uploads/multipart/init',
-      token,
-      {
-        purpose,
-        fileName: displayName,
-        contentType: file.type || validation.mimeType,
-        fileSize: file.size,
-        metadata: metadata || {},
-      },
-      signal
-    );
+    let chunkSize = UPLOAD_CHUNK_SIZE_BYTES;
+    let totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+    let alreadyUploaded = new Set<number>();
 
-    uploadId = initRes.uploadId;
-    const chunkSize = initRes.chunkSize || UPLOAD_CHUNK_SIZE_BYTES;
-    const totalChunks = initRes.totalChunks || Math.ceil(file.size / chunkSize);
-    const alreadyUploaded = new Set<number>(initRes.uploadedChunks || []);
+    // Resume an existing server-side multipart session when retrying
+    if (uploadId) {
+      try {
+        const statusRes = await fetch(
+          `/api/uploads/multipart/${encodeURIComponent(uploadId)}/status`,
+          {
+            method: 'GET',
+            credentials: 'include',
+            signal,
+            headers: {
+              'X-Requested-With': 'fetch',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+          }
+        );
+        if (statusRes.ok) {
+          const statusJson = (await statusRes.json()) as {
+            chunkSize?: number;
+            totalChunks?: number;
+            uploadedChunks?: number[];
+          };
+          chunkSize = statusJson.chunkSize || UPLOAD_CHUNK_SIZE_BYTES;
+          totalChunks = statusJson.totalChunks || Math.max(1, Math.ceil(file.size / chunkSize));
+          alreadyUploaded = new Set<number>(statusJson.uploadedChunks || []);
+        } else {
+          uploadId = '';
+        }
+      } catch {
+        uploadId = '';
+      }
+    }
+
+    if (!uploadId) {
+      const initRes = await jsonPost<{
+        uploadId: string;
+        chunkSize: number;
+        totalChunks: number;
+        uploadedChunks: number[];
+      }>(
+        '/api/uploads/multipart/init',
+        token,
+        {
+          purpose,
+          fileName: displayName,
+          contentType: file.type || validation.mimeType,
+          fileSize: file.size,
+          metadata: metadata || {},
+        },
+        signal
+      );
+
+      uploadId = initRes.uploadId;
+      chunkSize = initRes.chunkSize || UPLOAD_CHUNK_SIZE_BYTES;
+      totalChunks = initRes.totalChunks || Math.max(1, Math.ceil(file.size / chunkSize));
+      alreadyUploaded = new Set<number>(initRes.uploadedChunks || []);
+      onSessionCreated?.(uploadId);
+    }
+
     let completedBytes = 0;
 
     for (let idx = 0; idx < totalChunks; idx++) {
@@ -304,6 +352,17 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
 
       if (alreadyUploaded.has(idx)) {
         completedBytes += blob.size;
+        lastLoadedBytes = completedBytes;
+        const pct = Math.min(99, Math.round((completedBytes / file.size) * 100));
+        onProgress?.({
+          fileName: displayName,
+          fileSize: file.size,
+          loadedBytes: completedBytes,
+          percent: pct,
+          phase: 'uploading',
+          currentChunk: idx + 1,
+          totalChunks,
+        });
         continue;
       }
 
@@ -319,6 +378,7 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
             signal,
             onProgress: (chunkLoaded) => {
               const aggregate = Math.min(file.size, completedBytes + chunkLoaded);
+              lastLoadedBytes = aggregate;
               const pct = Math.min(99, Math.round((aggregate / file.size) * 100));
               onProgress?.({
                 fileName: displayName,
@@ -344,11 +404,13 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
           if (fatal || attempt === MAX_CHUNK_RETRIES) {
             throw lastErr;
           }
-          await new Promise((r) => setTimeout(r, 600 * attempt));
+          const backoffMs = Math.min(10000, 750 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 300);
+          await new Promise((r) => setTimeout(r, backoffMs));
         }
       }
       if (lastErr) throw lastErr;
       completedBytes += blob.size;
+      lastLoadedBytes = completedBytes;
     }
 
     onProgress?.({
@@ -392,7 +454,13 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
       raw: completeRes,
     };
   } catch (err) {
-    if (uploadId) {
+    // Only discard server-side chunks on explicit user cancel or fatal format error.
+    // On network/transient failures, keep the session alive so Retry resumes uploaded parts.
+    const msg = err instanceof Error ? err.message : 'Upload failed.';
+    const shouldDiscard =
+      Boolean(signal?.aborted) ||
+      /cancelled|maximum file size|invalid|not have a valid|unsupported/i.test(msg);
+    if (uploadId && shouldDiscard) {
       fetch(`/api/uploads/multipart/${encodeURIComponent(uploadId)}`, {
         method: 'DELETE',
         credentials: 'include',
@@ -402,12 +470,12 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
         },
       }).catch(() => {});
     }
-    const msg = err instanceof Error ? err.message : 'Upload failed.';
+    const preservedPct = file.size > 0 ? Math.min(99, Math.round((lastLoadedBytes / file.size) * 100)) : 0;
     onProgress?.({
       fileName: displayName,
       fileSize: file.size,
-      loadedBytes: 0,
-      percent: 0,
+      loadedBytes: shouldDiscard ? 0 : lastLoadedBytes,
+      percent: shouldDiscard ? 0 : preservedPct,
       phase: 'error',
       error: msg,
     });

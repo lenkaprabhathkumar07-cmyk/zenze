@@ -19,6 +19,7 @@ import {
   Package,
   Plus,
   Scissors,
+  ShieldAlert,
   ShieldCheck,
   Shirt,
   ShoppingBag,
@@ -49,6 +50,7 @@ import { AdminCustomers } from './AdminCustomers';
 import { AdminGpsTutorialVideo } from './AdminGpsTutorialVideo';
 import { AdminInventoryPanel } from './AdminInventoryPanel';
 import { AdminIpTutorialVideo } from './AdminIpTutorialVideo';
+import { AdminLoginSecurityAlerts } from './AdminLoginSecurityAlerts';
 import { AdminProductEditor } from './AdminProductEditor';
 import { AdminReviewsModeration } from './AdminReviewsModeration';
 import { AdminSimpleOrders } from './AdminSimpleOrders';
@@ -78,6 +80,7 @@ type AdminNavId =
   | 'ip_tutorial_video'
   | 'advertisements'
   | 'support_settings'
+  | 'security_alerts'
   | 'system_health';
 
 const NAV_ITEMS: Array<{
@@ -101,6 +104,7 @@ const NAV_ITEMS: Array<{
   { id: 'gps_tutorial_video', label: 'GPS Location Tutorial Video', section: 'Website Content & Settings', icon: Video },
   { id: 'support_settings', label: 'Customer Care Settings', section: 'Website Content & Settings', icon: Headphones },
   { id: 'games_management', label: 'Game Management', section: 'Team & Operations', icon: Gamepad2 },
+  { id: 'security_alerts', label: 'Login Security Alerts', section: 'Team & Operations', icon: ShieldAlert },
   { id: 'system_health', label: 'System Health', section: 'Team & Operations', icon: Activity },
 ];
 
@@ -134,6 +138,7 @@ const VALID_ADMIN_NAV_IDS: AdminNavId[] = [
   'gps_tutorial_video',
   'ip_tutorial_video',
   'support_settings',
+  'security_alerts',
   'system_health',
 ];
 
@@ -193,6 +198,7 @@ export function AdminPanel() {
   const [productSearch, setProductSearch] = useState(() => getPageState('admin_product_search', ''));
   const adminRouteRef = useRef(route);
   const [approvedStitchingCount, setApprovedStitchingCount] = useState<number>(0);
+  const [newSecurityAlertCount, setNewSecurityAlertCount] = useState<number>(0);
   const [setupState, setSetupState] = useState<{
     requiresSetup: boolean;
     hasEnvAdmin: boolean;
@@ -310,17 +316,21 @@ export function AdminPanel() {
 
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
-    const [ov, pr, ca, td] = await Promise.all([
+    const [ov, pr, ca, td, secAlerts] = await Promise.all([
       apiRequest<AdminOverviewData>('/api/admin/overview', { token: adminToken }),
       apiRequest<{ products: Product[] }>('/api/admin/products', { token: adminToken }),
       apiRequest<{ categories: Array<Record<string, unknown>> }>('/api/admin/categories', { token: adminToken }),
       apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', { token: adminToken }).catch(() => ({
         designs: [] as TailorDesignRecord[],
       })),
+      apiRequest<{ counts?: { newCount?: number } }>('/api/admin/security-alerts?limit=1', {
+        token: adminToken,
+      }).catch(() => ({ counts: { newCount: 0 } })),
     ]);
     setOverview(ov);
     setAdminProducts(filterApprovedReadyMadeProducts(pr.products || []));
     setApprovedStitchingCount(filterApprovedStitchingDesigns(td.designs || []).length);
+    setNewSecurityAlertCount(Number(secAlerts.counts?.newCount || 0));
     setAdminCategories(
       ca.categories.map((c) => ({
         id: Number(c.id),
@@ -952,7 +962,12 @@ export function AdminPanel() {
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate flex-1">{item.label}</span>
+                      {item.id === 'security_alerts' && newSecurityAlertCount > 0 && (
+                        <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono-tabular bg-[#DC2626] text-white leading-none">
+                          {newSecurityAlertCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1541,6 +1556,13 @@ export function AdminPanel() {
 
             {activeNav === 'support_settings' && (
               <AdminSupportSettings token={adminToken} onRefresh={refreshAll} />
+            )}
+
+            {activeNav === 'security_alerts' && (
+              <AdminLoginSecurityAlerts
+                token={adminToken}
+                onNewCountChange={setNewSecurityAlertCount}
+              />
             )}
 
             {activeNav === 'system_health' && (

@@ -157,4 +157,72 @@ revoke all on function public.record_customer_login_event(uuid, text, text, text
 revoke all on function public.record_customer_login_event(uuid, text, text, text, text, text, text, text, text, text) from anon;
 revoke all on function public.record_customer_login_event(uuid, text, text, text, text, text, text, text, text, text) from authenticated;
 
+-- 5. Per-account consecutive failed login tracker & grouped admin security alerts
+--    (never stores plaintext passwords, password hashes, or reset tokens)
+create table if not exists public.customer_login_attempt_state (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  consecutive_failures integer not null default 0,
+  last_failed_at timestamptz,
+  first_failed_in_streak_at timestamptz,
+  active_alert_id bigint,
+  attempts_json jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+alter table public.customer_login_attempt_state enable row level security;
+drop policy if exists "login_attempt_state_admin_only" on public.customer_login_attempt_state;
+create policy "login_attempt_state_admin_only" on public.customer_login_attempt_state
+  for all using (public.is_admin())
+  with check (public.is_admin());
+
+create table if not exists public.customer_security_alerts (
+  id bigserial primary key,
+  user_id uuid references public.profiles(id) on delete set null,
+  customer_name text not null default '',
+  customer_email text not null default '',
+  customer_phone text not null default '',
+  consecutive_failures integer not null default 3,
+  first_attempt_at timestamptz not null,
+  last_attempt_at timestamptz not null,
+  ip_address text not null default '',
+  ip_hash text not null default '',
+  device_summary text not null default '',
+  browser_name text not null default '',
+  os_name text not null default '',
+  device_type text not null default '',
+  user_agent text not null default '',
+  attempts_json jsonb not null default '[]'::jsonb,
+  status text not null default 'new'
+    check (status in ('new', 'reviewed', 'resolved')),
+  admin_note text not null default '',
+  reviewed_by_admin_id uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
+  resolved_by_admin_id uuid references public.profiles(id) on delete set null,
+  resolved_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_cust_sec_alerts_status
+  on public.customer_security_alerts (status, last_attempt_at desc);
+create index if not exists idx_cust_sec_alerts_user
+  on public.customer_security_alerts (user_id, created_at desc);
+create index if not exists idx_cust_sec_alerts_created
+  on public.customer_security_alerts (created_at desc);
+
+alter table public.customer_security_alerts enable row level security;
+
+drop policy if exists "cust_sec_alerts_admin_read" on public.customer_security_alerts;
+create policy "cust_sec_alerts_admin_read" on public.customer_security_alerts
+  for select using (public.is_admin());
+
+drop policy if exists "cust_sec_alerts_admin_update" on public.customer_security_alerts;
+create policy "cust_sec_alerts_admin_update" on public.customer_security_alerts
+  for update using (public.is_admin())
+  with check (public.is_admin());
+
+drop policy if exists "cust_sec_alerts_admin_insert" on public.customer_security_alerts;
+create policy "cust_sec_alerts_admin_insert" on public.customer_security_alerts
+  for insert with check (public.is_admin());
+
 notify pgrst, 'reload schema';
