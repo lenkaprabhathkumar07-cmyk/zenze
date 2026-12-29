@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 import { UPLOAD_ROOT } from './db.ts';
@@ -21,7 +22,11 @@ import {
 } from './auth.ts';
 import { recordSecurityEvent } from './securityEvents.ts';
 
-const UPLOAD_TMP_ROOT = path.resolve(process.cwd(), 'data', 'upload-tmp');
+const UPLOAD_TMP_ROOT = process.env.ZENZE_DATA_DIR
+  ? path.resolve(process.env.ZENZE_DATA_DIR, 'upload-tmp')
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'zenze-data', 'upload-tmp')
+    : path.resolve(process.cwd(), 'data', 'upload-tmp');
 const MULTIPART_SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for slow 1 GB uploads
 const MAX_SINGLE_CHUNK_BYTES = UPLOAD_CHUNK_SIZE_BYTES + 1024; // 1 KB guard margin
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

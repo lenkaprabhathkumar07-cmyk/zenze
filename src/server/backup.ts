@@ -9,7 +9,9 @@ import { incrementCounter, registerBackupStatusHook } from './monitoring.ts';
 
 const DATA_DIR = process.env.ZENZE_DATA_DIR
   ? path.resolve(process.env.ZENZE_DATA_DIR)
-  : path.resolve(process.cwd(), 'data');
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'zenze-data')
+    : path.resolve(process.cwd(), 'data');
 export const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
 const MANIFEST_PATH = path.resolve(BACKUP_DIR, 'manifest.json');
 

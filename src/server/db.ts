@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedDemo6ProductsIfNeeded } from './demoProductsSeed.ts';
@@ -15,10 +16,17 @@ import {
   MYSTERY_MISSION_TITLE,
 } from '../shared/mysteryMission.ts';
 
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const DATA_DIR = process.env.ZENZE_DATA_DIR
   ? path.resolve(process.env.ZENZE_DATA_DIR)
-  : path.resolve(process.cwd(), 'data');
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+  : IS_VERCEL
+    ? path.join(os.tmpdir(), 'zenze-data')
+    : path.resolve(process.cwd(), 'data');
+const UPLOADS_DIR = process.env.ZENZE_UPLOADS_DIR
+  ? path.resolve(process.env.ZENZE_UPLOADS_DIR)
+  : IS_VERCEL
+    ? path.join(os.tmpdir(), 'zenze-uploads')
+    : path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 

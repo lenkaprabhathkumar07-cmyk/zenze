@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -32,7 +33,9 @@ const LEVEL_RANK: Record<LogLevel, number> = {
 
 const DATA_DIR = process.env.ZENZE_DATA_DIR
   ? path.resolve(process.env.ZENZE_DATA_DIR)
-  : path.resolve(process.cwd(), 'data');
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'zenze-data')
+    : path.resolve(process.cwd(), 'data');
 export const LOG_DIR = path.resolve(DATA_DIR, 'logs');
 
 const MAX_RING_BUFFER = 500;
