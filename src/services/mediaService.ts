@@ -1,5 +1,5 @@
 import { getSupabasePublicConfig } from '../config/supabaseConfig';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
 import { uploadMediaFile } from '../lib/mediaUploadClient';
 import type { AdminIpTutorialVideoPayload, IpTutorialVideoStatus } from './types';
 
@@ -19,6 +19,17 @@ export const mediaService = {
   },
 
   async getIpTutorialVideoStatus(): Promise<IpTutorialVideoStatus> {
+    if (!BACKEND_CONNECTED) {
+      return {
+        available: false,
+        title: '',
+        originalName: '',
+        mimeType: '',
+        fileSize: 0,
+        updatedAt: null,
+        videoUrl: null,
+      };
+    }
     const res = await fetch('/api/checkout/ip-tutorial-video/status', {
       cache: 'no-store',
     });

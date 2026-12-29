@@ -19,7 +19,7 @@ import { ProductCard } from '../components/ProductCard';
 import { ProductReturnPolicyCard } from '../components/ProductReturnPolicyCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import {
   CUSTOM_STITCHING_DELIVERY_POLICY_NOTE,
@@ -227,7 +227,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
   // Keep ready-to-ship size stock automatically synced with the latest database quantities
   useEffect(() => {
-    if (!product || product.productType !== 'ready_to_ship') return;
+    if (!BACKEND_CONNECTED || !product || product.productType !== 'ready_to_ship') return;
     let active = true;
 
     const refreshLiveStock = async () => {

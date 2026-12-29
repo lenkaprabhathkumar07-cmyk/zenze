@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
 import type { UserProfile } from '../shared/types';
 import { BrandLogo } from './BrandLogo';
 
@@ -120,6 +120,13 @@ export function CustomerAuthForm({
     if (mode !== 'reset' || !resetToken) {
       return;
     }
+    if (!BACKEND_CONNECTED) {
+      setTokenVerifyState('invalid');
+      setTokenVerifyError(
+        'Customer password reset is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
     let cancelled = false;
     setTokenVerifyState('checking');
     setTokenVerifyError(null);
@@ -196,6 +203,13 @@ export function CustomerAuthForm({
       return;
     }
 
+    if (!BACKEND_CONNECTED) {
+      setError(
+        'Customer authentication is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const visitorKey = getVisitorTaskKey();
@@ -250,6 +264,13 @@ export function CustomerAuthForm({
       return;
     }
 
+    if (!BACKEND_CONNECTED) {
+      setError(
+        'Customer registration is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const visitorKey = getVisitorTaskKey();
@@ -290,6 +311,13 @@ export function CustomerAuthForm({
       return;
     }
 
+    if (!BACKEND_CONNECTED) {
+      setError(
+        'Password reset is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await apiRequest<{ ok: boolean; emailConfigured: boolean; message: string }>(
@@ -320,6 +348,13 @@ export function CustomerAuthForm({
     }
     if (password !== confirmPassword) {
       setError('Password and Confirm Password do not match.');
+      return;
+    }
+
+    if (!BACKEND_CONNECTED) {
+      setError(
+        'Password reset is temporarily unavailable because the backend is disconnected.'
+      );
       return;
     }
 
@@ -395,6 +430,16 @@ export function CustomerAuthForm({
               {headingSubtitle}
             </p>
           </div>
+        </div>
+      )}
+
+      {!BACKEND_CONNECTED && (
+        <div
+          role="status"
+          className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
+        >
+          Customer authentication is temporarily unavailable because the backend is disconnected.
+          Please try again once a new backend is connected.
         </div>
       )}
 

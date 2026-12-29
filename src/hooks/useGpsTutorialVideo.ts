@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
 
 export interface GpsTutorialVideoStatusPayload {
   available: boolean;
@@ -25,12 +25,19 @@ export interface GpsTutorialVideoHookState {
  * Unpublished drafts are never returned by the backend.
  */
 export function useGpsTutorialVideo(): GpsTutorialVideoHookState {
-  const [checked, setChecked] = useState(false);
+  const [checked, setChecked] = useState(!BACKEND_CONNECTED);
   const [available, setAvailable] = useState(false);
   const [title, setTitle] = useState('');
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    if (!BACKEND_CONNECTED) {
+      setAvailable(false);
+      setTitle('');
+      setVideoUrl(null);
+      setChecked(true);
+      return;
+    }
     try {
       const data = await apiRequest<GpsTutorialVideoStatusPayload>(
         '/api/checkout/gps-tutorial-video/status'
@@ -48,6 +55,7 @@ export function useGpsTutorialVideo(): GpsTutorialVideoHookState {
   }, []);
 
   useEffect(() => {
+    if (!BACKEND_CONNECTED) return;
     void refresh();
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {

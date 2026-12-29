@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
-import { apiRequest } from '../../lib/api';
+import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import type { AiAdminSessionState, Product, ProductViewMedia, TaskGameRecord } from '../../shared/types';
 
@@ -135,6 +135,9 @@ export function AdminAiAssistant({ token, onProductPublished }: Props) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
+      if (!BACKEND_CONNECTED) {
+        throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+      }
       const res = await fetch('/api/admin/ai/chat-stream', {
         method: 'POST',
         headers,

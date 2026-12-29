@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { playSuccessSound, playTapSound } from '../lib/challengeAudio';
 import {
@@ -376,6 +376,9 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
       if (customerToken) {
         headers.Authorization = `Bearer ${customerToken}`;
       }
+      if (!BACKEND_CONNECTED) {
+        return { ok: false, error: BACKEND_DISCONNECTED_MESSAGE };
+      }
       const resp = await fetch('/api/cart-unlock/revive', {
         method: 'POST',
         headers,
@@ -426,6 +429,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
 
   const abandonRunImmediately = useCallback(
     async (runToAbandon: CartUnlockRunSummary | null, options?: { useBeacon?: boolean }) => {
+      if (!BACKEND_CONNECTED) return;
       if (!runToAbandon || runToAbandon.status !== 'active') return;
       if (abandonedTokensRef.current.has(runToAbandon.runToken)) return;
       abandonedTokensRef.current.add(runToAbandon.runToken);
@@ -491,7 +495,7 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
         void failLaunch(currentRun, 'Browser closed before game finished loading.', false);
       }
       const currentSs = ssSessionRef.current;
-      if (currentSs && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      if (BACKEND_CONNECTED && currentSs && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
           navigator.sendBeacon(
             '/api/survival-sprint/fail',
@@ -1550,6 +1554,9 @@ export function CartZenzeUnlockSection({ cartId, productIds, cartSnapshot, onRew
             };
             if (customerToken) {
               headers.Authorization = `Bearer ${customerToken}`;
+            }
+            if (!BACKEND_CONNECTED) {
+              return { ok: false, error: BACKEND_DISCONNECTED_MESSAGE };
             }
             try {
               const resp = await fetch('/api/survival-sprint/revive', {

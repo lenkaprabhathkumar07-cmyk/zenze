@@ -1,3 +1,4 @@
+import { BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from './api';
 import {
   MULTIPART_THRESHOLD_BYTES,
   UPLOAD_CHUNK_SIZE_BYTES,
@@ -64,6 +65,9 @@ function sendXhrBinary<T>(params: {
   signal?: AbortSignal;
   onProgress?: (loaded: number, total: number) => void;
 }): Promise<T> {
+  if (!BACKEND_CONNECTED) {
+    return Promise.reject(new Error(BACKEND_DISCONNECTED_MESSAGE));
+  }
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(params.method, params.url, true);
@@ -137,6 +141,9 @@ function sendXhrBinary<T>(params: {
 }
 
 async function jsonPost<T>(url: string, token: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  if (!BACKEND_CONNECTED) {
+    throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+  }
   const res = await fetch(url, {
     method: 'POST',
     credentials: 'include',
@@ -283,7 +290,7 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
     let alreadyUploaded = new Set<number>();
 
     // Resume an existing server-side multipart session when retrying
-    if (uploadId) {
+    if (uploadId && BACKEND_CONNECTED) {
       try {
         const statusRes = await fetch(
           `/api/uploads/multipart/${encodeURIComponent(uploadId)}/status`,
@@ -460,7 +467,7 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
     const shouldDiscard =
       Boolean(signal?.aborted) ||
       /cancelled|maximum file size|invalid|not have a valid|unsupported/i.test(msg);
-    if (uploadId && shouldDiscard) {
+    if (uploadId && shouldDiscard && BACKEND_CONNECTED) {
       fetch(`/api/uploads/multipart/${encodeURIComponent(uploadId)}`, {
         method: 'DELETE',
         credentials: 'include',

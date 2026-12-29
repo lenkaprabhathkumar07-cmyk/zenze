@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
 import { getApiBaseUrl } from '../../config/supabaseConfig';
-import { apiRequest } from '../../lib/api';
+import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../../lib/api';
 import { formatDate, formatINR } from '../../lib/format';
 import { formatUploadFileSize as formatFileSize } from '../../shared/mediaUpload';
 
@@ -447,6 +447,9 @@ export function AdminCustomers({
     setExportingCsv(true);
     setError(null);
     try {
+      if (!BACKEND_CONNECTED) {
+        throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+      }
       const params = buildCustomerQueryParams();
       const baseUrl = getApiBaseUrl();
       const resp = await fetch(

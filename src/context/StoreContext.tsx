@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
 import {
   filterApprovedReadyMadeProducts,
   filterApprovedStitchingDesigns,
@@ -889,6 +889,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [clearNavTimers]);
 
   const refreshStorefront = useCallback(async () => {
+    if (!BACKEND_CONNECTED) {
+      setLoadingStore(false);
+      return;
+    }
     try {
       setLoadingStore(true);
       const data = await apiRequest<{
@@ -965,6 +969,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [refreshStorefront]);
 
   useEffect(() => {
+    if (!BACKEND_CONNECTED) {
+      setAuthSessionChecked(true);
+      return;
+    }
     let active = true;
     apiRequest<{ authenticated: boolean; token: string | null; user: UserProfile | null }>(
       '/api/auth/session'
@@ -1017,7 +1025,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!token) {
       setWishlistIds([]);
       setCart([]);
-      if (hadToken) {
+      if (hadToken && BACKEND_CONNECTED) {
         apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
       }
     }
@@ -1029,7 +1037,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!customerToken) return;
+    if (!BACKEND_CONNECTED || !customerToken) return;
     const taskSessionKey = getOrCreateTaskSessionKey();
     apiRequest<{ products: Product[] }>('/api/wishlist', { token: customerToken })
       .then((res) => setWishlistIds(res.products.map((p) => p.id)))
@@ -1166,6 +1174,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         deltaQty: number,
         tokenOverride?: string | null
       ) => {
+        if (!BACKEND_CONNECTED) return;
         const taskSessionKey = getOrCreateTaskSessionKey();
         const eventId = makeChanceEventId(reason === 'cart_add' ? 'add' : 'qty', productId);
         apiRequest<{ ok: boolean; granted: number; availableChances: number }>('/api/cart-unlock/grant-chance', {
@@ -1377,7 +1386,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const clearCart = useCallback(() => {
     setCart([]);
-    if (customerToken) {
+    if (customerToken && BACKEND_CONNECTED) {
       apiRequest('/api/cart', { method: 'DELETE', token: customerToken }).catch(() => {});
     }
   }, [customerToken]);
@@ -1395,7 +1404,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // ignore storage quota errors
       }
       setCustomerUser((prev) => (prev ? { ...prev, preferredFashionSection: dept } : prev));
-      if (!customerToken) return;
+      if (!customerToken || !BACKEND_CONNECTED) return;
       try {
         await apiRequest('/api/account/fashion-preference', {
           method: 'PUT',

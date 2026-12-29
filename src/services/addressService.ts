@@ -1,4 +1,4 @@
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../lib/api';
 import type {
   CustomerPreferences,
   SavedAddressRecord,
@@ -18,6 +18,9 @@ import type {
 export const addressService = {
   // --- Public Hyderabad-Only Serviceable PIN Codes ---
   async getServiceablePinCodes(): Promise<ServiceAreasResponse> {
+    if (!BACKEND_CONNECTED) {
+      throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+    }
     const res = await fetch('/api/delivery/service-areas', {
       cache: 'no-store',
       headers: { 'X-Requested-With': 'fetch' },

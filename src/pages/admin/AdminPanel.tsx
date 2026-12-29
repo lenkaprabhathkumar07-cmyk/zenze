@@ -33,7 +33,7 @@ import {
 import { BrandLogo } from '../../components/BrandLogo';
 import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
-import { apiRequest, type ApiRequestError } from '../../lib/api';
+import { apiRequest, BACKEND_CONNECTED, type ApiRequestError } from '../../lib/api';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
@@ -204,7 +204,7 @@ export function AdminPanel() {
     hasEnvAdmin: boolean;
     authorizedAdminEmail?: string;
   } | null>(null);
-  const [sessionChecking, setSessionChecking] = useState(!adminToken);
+  const [sessionChecking, setSessionChecking] = useState(BACKEND_CONNECTED && !adminToken);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -277,6 +277,11 @@ export function AdminPanel() {
   }, [isEditorNav, editingProduct]);
 
   useEffect(() => {
+    if (!BACKEND_CONNECTED) {
+      setSetupState({ requiresSetup: false, hasEnvAdmin: false });
+      setSessionChecking(false);
+      return;
+    }
     let active = true;
     Promise.all([
       apiRequest<{ requiresSetup: boolean; hasEnvAdmin: boolean; authorizedAdminEmail?: string }>(
@@ -359,6 +364,12 @@ export function AdminPanel() {
   const handleAdminAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (!BACKEND_CONNECTED) {
+      setAuthError(
+        'Admin authentication is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
     setAuthLoading(true);
     try {
       const endpoint = setupState?.requiresSetup ? '/api/auth/admin/claim' : '/api/auth/admin/login';
@@ -402,6 +413,12 @@ export function AdminPanel() {
     e.preventDefault();
     if (!mfaChallengeToken) return;
     setAuthError(null);
+    if (!BACKEND_CONNECTED) {
+      setAuthError(
+        'Admin authentication is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
     setAuthLoading(true);
     try {
       const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/admin/mfa/verify', {
@@ -482,6 +499,12 @@ export function AdminPanel() {
     e.preventDefault();
     setAuthError(null);
     setForgotMessage(null);
+    if (!BACKEND_CONNECTED) {
+      setAuthError(
+        'Admin password reset is temporarily unavailable because the backend is disconnected.'
+      );
+      return;
+    }
     setAuthLoading(true);
     try {
       const res = await authService.forgotAdminPassword(email.trim());
@@ -509,6 +532,12 @@ export function AdminPanel() {
     }
     if (resetNewPw !== resetConfirmPw) {
       setAuthError('New password and confirmation do not match.');
+      return;
+    }
+    if (!BACKEND_CONNECTED) {
+      setAuthError(
+        'Admin password reset is temporarily unavailable because the backend is disconnected.'
+      );
       return;
     }
     setAuthLoading(true);
@@ -574,6 +603,16 @@ export function AdminPanel() {
               </p>
             </div>
           </div>
+
+          {!BACKEND_CONNECTED && (
+            <div
+              role="status"
+              className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
+            >
+              Admin authentication is temporarily unavailable because the backend is disconnected.
+              Please try again once a new backend is connected.
+            </div>
+          )}
 
           {authError && (
             <div

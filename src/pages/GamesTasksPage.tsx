@@ -14,7 +14,7 @@ import { SurvivalSprintGame } from '../components/survivalSprint/SurvivalSprintG
 import type { SSSessionData } from '../components/survivalSprint/types';
 import { UniqueGameViewport } from '../components/uniqueGames/UniqueGameViewport';
 import { useStore } from '../context/StoreContext';
-import { apiRequest } from '../lib/api';
+import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../shared/gender';
 import {
@@ -523,6 +523,9 @@ export function GamesTasksPage() {
             };
             if (key) headers['X-Zenze-Task-Session'] = key;
             if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+            if (!BACKEND_CONNECTED) {
+              return { ok: false, error: BACKEND_DISCONNECTED_MESSAGE };
+            }
             try {
               const resp = await fetch('/api/survival-sprint/revive', {
                 method: 'POST',
