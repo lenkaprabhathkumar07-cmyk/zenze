@@ -38,7 +38,7 @@ function isProtectedCustomerRoute(path: string): boolean {
   return path === '/account' || path === '/orders' || path === '/wishlist' || path === '/checkout';
 }
 
-function sanitizePostLoginTarget(searchQuery: string): string {
+function sanitizePostLoginTarget(searchQuery: string, currentPath?: string): string {
   try {
     const raw = new URLSearchParams(searchQuery).get('redirect') || '';
     if (
@@ -54,6 +54,9 @@ function sanitizePostLoginTarget(searchQuery: string): string {
     }
   } catch {
     // ignore malformed query
+  }
+  if (currentPath === '/customer/login' || currentPath === '/customer/register') {
+    return '/customer';
   }
   return '/style-select';
 }
@@ -196,9 +199,9 @@ function RouterView() {
     if (needsLoginRedirect) {
       navigate(`/login?redirect=${encodeURIComponent(route)}`, { replace: true });
     } else if (needsPostAuthRedirect) {
-      navigate(sanitizePostLoginTarget(searchQuery), { replace: true });
+      navigate(sanitizePostLoginTarget(searchQuery, path), { replace: true });
     }
-  }, [needsLoginRedirect, needsPostAuthRedirect, navigate, route, searchQuery]);
+  }, [needsLoginRedirect, needsPostAuthRedirect, navigate, path, route, searchQuery]);
 
   // Separate Admin Portal (/admin) — never modified or intercepted by customer flow
   if (path === '/admin' || path.startsWith('/admin/')) {

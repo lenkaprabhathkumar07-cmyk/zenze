@@ -33,7 +33,17 @@ import {
 import { BrandLogo } from '../../components/BrandLogo';
 import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest, BACKEND_CONNECTED, type ApiRequestError } from '../../lib/api';
+import { getSupabaseClient } from '../../lib/supabase';
+import {
+  fetchAdminOverviewCountsFromSupabase,
+  getVerifiedAdminSession,
+  sendPasswordResetWithSupabase,
+  signInAdminWithSupabase,
+  signOutSupabase,
+  updatePasswordWithSupabase,
+} from '../../lib/supabaseAuth';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
@@ -204,7 +214,8 @@ export function AdminPanel() {
     hasEnvAdmin: boolean;
     authorizedAdminEmail?: string;
   } | null>(null);
-  const [sessionChecking, setSessionChecking] = useState(BACKEND_CONNECTED && !adminToken);
+  const supabaseReady = isSupabaseConfigured();
+  const [sessionChecking, setSessionChecking] = useState(supabaseReady && !adminToken);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -277,6 +288,45 @@ export function AdminPanel() {
   }, [isEditorNav, editingProduct]);
 
   useEffect(() => {
+    if (supabaseReady) {
+      let active = true;
+      setSetupState({ requiresSetup: false, hasEnvAdmin: true });
+      const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      if (hash.includes('type=recovery')) {
+        setResetToken('supabase-recovery');
+      }
+      const client = getSupabaseClient();
+      const sub = client?.auth.onAuthStateChange((event) => {
+        if (!active) return;
+        if (event === 'PASSWORD_RECOVERY') {
+          setResetToken('supabase-recovery');
+        } else if (event === 'SIGNED_OUT') {
+          setAdminAuth(null, null);
+        }
+      });
+
+      if (!adminToken) {
+        getVerifiedAdminSession()
+          .then((res) => {
+            if (!active) return;
+            if (res) {
+              setAdminAuth(res.user, res.token);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (active) setSessionChecking(false);
+          });
+      } else {
+        setSessionChecking(false);
+      }
+
+      return () => {
+        active = false;
+        sub?.data.subscription.unsubscribe();
+      };
+    }
+
     if (!BACKEND_CONNECTED) {
       setSetupState({ requiresSetup: false, hasEnvAdmin: false });
       setSessionChecking(false);
@@ -310,7 +360,7 @@ export function AdminPanel() {
     return () => {
       active = false;
     };
-  }, [adminToken, setAdminAuth]);
+  }, [adminToken, setAdminAuth, supabaseReady]);
 
   // Redirect unauthenticated visits to any /admin/* sub-route cleanly back to /admin login
   useEffect(() => {
@@ -321,6 +371,11 @@ export function AdminPanel() {
 
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
+    if (supabaseReady) {
+      const kpis = await fetchAdminOverviewCountsFromSupabase();
+      setOverview({ kpis });
+      return;
+    }
     const [ov, pr, ca, td, secAlerts] = await Promise.all([
       apiRequest<AdminOverviewData>('/api/admin/overview', { token: adminToken }),
       apiRequest<{ products: Product[] }>('/api/admin/products', { token: adminToken }),
@@ -348,7 +403,7 @@ export function AdminPanel() {
         isActive: Boolean(c.is_active),
       }))
     );
-  }, [adminToken]);
+  }, [adminToken, supabaseReady]);
 
   useEffect(() => {
     if (adminToken) {
@@ -364,9 +419,28 @@ export function AdminPanel() {
   const handleAdminAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (supabaseReady) {
+      setAuthLoading(true);
+      try {
+        const res = await signInAdminWithSupabase(email, password);
+        setAdminAuth(res.user, res.token);
+        setPassword('');
+        setShowPassword(false);
+        setMfaChallengeToken(null);
+        setMfaCode('');
+        if (pathPart !== '/admin') {
+          navigate('/admin', { replace: true });
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Invalid admin email or password.');
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
     if (!BACKEND_CONNECTED) {
       setAuthError(
-        'Admin authentication is temporarily unavailable because the backend is disconnected.'
+        'Admin authentication is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
       return;
     }
@@ -438,7 +512,11 @@ export function AdminPanel() {
 
   const handleAdminLogout = async () => {
     try {
-      await apiRequest('/api/auth/admin/logout', { method: 'POST', token: adminToken });
+      if (supabaseReady) {
+        await signOutSupabase();
+      } else {
+        await apiRequest('/api/auth/admin/logout', { method: 'POST', token: adminToken });
+      }
     } catch {
       // clear local state even if request fails
     }
@@ -475,6 +553,14 @@ export function AdminPanel() {
     }
     setPwBusy(true);
     try {
+      if (supabaseReady) {
+        await updatePasswordWithSupabase(newPw);
+        setCurrentPw('');
+        setNewPw('');
+        setConfirmPw('');
+        setPwNotice({ type: 'ok', text: 'Administrator password updated cleanly.' });
+        return;
+      }
       const res = await apiRequest<{ updated: boolean; token: string; user: UserProfile }>(
         '/api/auth/admin/change-password',
         {
@@ -499,9 +585,23 @@ export function AdminPanel() {
     e.preventDefault();
     setAuthError(null);
     setForgotMessage(null);
+    if (supabaseReady) {
+      setAuthLoading(true);
+      try {
+        await sendPasswordResetWithSupabase(email.trim(), '/admin');
+        setForgotMessage(
+          'If an authorized admin account exists for that email, a password reset link has been sent.'
+        );
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to process password reset request.');
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
     if (!BACKEND_CONNECTED) {
       setAuthError(
-        'Admin password reset is temporarily unavailable because the backend is disconnected.'
+        'Admin password reset is not configured yet.'
       );
       return;
     }
@@ -534,9 +634,30 @@ export function AdminPanel() {
       setAuthError('New password and confirmation do not match.');
       return;
     }
+    if (supabaseReady) {
+      setAuthLoading(true);
+      try {
+        await updatePasswordWithSupabase(resetNewPw);
+        setResetSuccess('Your administrator password has been updated. Please sign in.');
+        setResetToken('');
+        setResetNewPw('');
+        setResetConfirmPw('');
+        setForgotMode(false);
+        try {
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {
+          // ignore history error
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Reset link is invalid or expired.');
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
     if (!BACKEND_CONNECTED) {
       setAuthError(
-        'Admin password reset is temporarily unavailable because the backend is disconnected.'
+        'Admin password reset is not configured yet.'
       );
       return;
     }
@@ -604,13 +725,13 @@ export function AdminPanel() {
             </div>
           </div>
 
-          {!BACKEND_CONNECTED && (
+          {!supabaseReady && (
             <div
               role="status"
               className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
             >
-              Admin authentication is temporarily unavailable because the backend is disconnected.
-              Please try again once a new backend is connected.
+              Supabase authentication is not configured yet. Add VITE_SUPABASE_URL and
+              VITE_SUPABASE_ANON_KEY to your environment variables.
             </div>
           )}
 

@@ -43,6 +43,7 @@ export type PermissionKey =
 
 export interface UserProfile {
   id: number;
+  authUid?: string;
   email: string;
   name: string;
   phone: string;

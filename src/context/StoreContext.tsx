@@ -1,5 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
+import { isSupabaseConfigured } from '../config/supabaseConfig';
+import { getSupabaseClient } from '../lib/supabase';
+import {
+  getVerifiedCustomerSession,
+  resolveUserProfileFromSession,
+  signOutSupabase,
+  updateCustomerFashionPreferenceInSupabase,
+} from '../lib/supabaseAuth';
 import {
   filterApprovedReadyMadeProducts,
   filterApprovedStitchingDesigns,
@@ -969,6 +977,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [refreshStorefront]);
 
   useEffect(() => {
+    if (isSupabaseConfigured()) {
+      let active = true;
+      getVerifiedCustomerSession()
+        .then((res) => {
+          if (!active || !res) return;
+          if (!customerTokenRef.current) {
+            setCustomerUser(res.user);
+            setCustomerToken(res.token);
+            completeIntro();
+            if (
+              res.user.preferredFashionSection === 'Mens' ||
+              res.user.preferredFashionSection === 'Womens'
+            ) {
+              setPreferredStyleHint(res.user.preferredFashionSection);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setAuthSessionChecked(true);
+        });
+
+      const client = getSupabaseClient();
+      const sub = client?.auth.onAuthStateChange((event, session) => {
+        if (!active) return;
+        if (event === 'SIGNED_OUT') {
+          setCustomerUser(null);
+          setCustomerToken(null);
+          return;
+        }
+        if (event === 'TOKEN_REFRESHED' && session) {
+          setCustomerToken((prev) => (prev ? session.access_token : prev));
+          return;
+        }
+        if (event === 'SIGNED_IN' && session && !customerTokenRef.current) {
+          void resolveUserProfileFromSession(session).then((resolved) => {
+            if (!active || !resolved) return;
+            setCustomerUser(resolved.user);
+            setCustomerToken(resolved.token);
+            completeIntro();
+          });
+        }
+      });
+
+      return () => {
+        active = false;
+        sub?.data.subscription.unsubscribe();
+      };
+    }
+
     if (!BACKEND_CONNECTED) {
       setAuthSessionChecked(true);
       return;
@@ -1025,8 +1083,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!token) {
       setWishlistIds([]);
       setCart([]);
-      if (hadToken && BACKEND_CONNECTED) {
-        apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      if (hadToken) {
+        if (isSupabaseConfigured()) {
+          void signOutSupabase();
+        } else if (BACKEND_CONNECTED) {
+          apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+        }
       }
     }
   }, []);
@@ -1404,7 +1466,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // ignore storage quota errors
       }
       setCustomerUser((prev) => (prev ? { ...prev, preferredFashionSection: dept } : prev));
-      if (!customerToken || !BACKEND_CONNECTED) return;
+      if (!customerToken) return;
+      if (isSupabaseConfigured() && customerUser?.authUid) {
+        try {
+          await updateCustomerFashionPreferenceInSupabase(customerUser.authUid, dept);
+        } catch {
+          // non-blocking preference sync
+        }
+        return;
+      }
+      if (!BACKEND_CONNECTED) return;
       try {
         await apiRequest('/api/account/fashion-preference', {
           method: 'PUT',
@@ -1415,7 +1486,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // non-blocking preference sync
       }
     },
-    [customerToken]
+    [customerToken, customerUser?.authUid]
   );
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);

@@ -12,7 +12,12 @@ import {
 } from 'lucide-react';
 import { CustomerAuthForm } from '../components/CustomerAuthForm';
 import { useStore } from '../context/StoreContext';
+import { isSupabaseConfigured } from '../config/supabaseConfig';
 import { apiRequest } from '../lib/api';
+import {
+  createCustomerSupportTicketInSupabase,
+  fetchCustomerPortalSummaryFromSupabase,
+} from '../lib/supabaseAuth';
 import { formatDate } from '../lib/format';
 import type {
   SupportTicketCategory,
@@ -23,6 +28,8 @@ import { CustomerAccountOrdersPage } from './CustomerAccountOrdersPage';
 type CustomerPortalTab = 'overview' | 'orders' | 'account' | 'wishlist' | 'support';
 
 function resolveSafeRedirect(routeStr: string): string {
+  const [pathOnly = ''] = (routeStr || '').split('?');
+  const normalizedPath = pathOnly.replace(/\/+$/, '') || '/';
   try {
     const search = routeStr.includes('?') ? routeStr.split('?')[1] : window.location.search;
     const raw = new URLSearchParams(search || '').get('redirect') || '';
@@ -31,12 +38,21 @@ function resolveSafeRedirect(routeStr: string): string {
       !raw.startsWith('//') &&
       !raw.startsWith('/admin') &&
       !raw.startsWith('/login') &&
-      !raw.startsWith('/register')
+      !raw.startsWith('/register') &&
+      !raw.startsWith('/customer/login') &&
+      !raw.startsWith('/customer/register')
     ) {
       return raw;
     }
   } catch {
     // ignore malformed query
+  }
+  if (
+    normalizedPath === '/customer' ||
+    normalizedPath === '/customer/login' ||
+    normalizedPath === '/customer/register'
+  ) {
+    return '/customer';
   }
   return '/style-select';
 }
@@ -72,6 +88,17 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
 
   const loadCustomerSummary = useCallback(async () => {
     if (!customerToken) return;
+    if (isSupabaseConfigured() && customerUser?.authUid) {
+      try {
+        const summary = await fetchCustomerPortalSummaryFromSupabase(customerUser.authUid);
+        setTickets(summary.tickets);
+        setOrdersCount(summary.ordersCount);
+        setActiveOrderNumbers(summary.activeOrderNumbers);
+      } catch {
+        // handled silently
+      }
+      return;
+    }
     try {
       const [ticketsRes, ordersRes] = await Promise.all([
         apiRequest<{ tickets: SupportTicketRecord[] }>('/api/customer/support-tickets', {
@@ -88,7 +115,7 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
     } catch {
       // handled silently
     }
-  }, [customerToken]);
+  }, [customerToken, customerUser?.authUid]);
 
   useEffect(() => {
     if (customerToken) {
@@ -98,19 +125,29 @@ export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthM
 
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerToken) return;
+    if (!customerToken || !customerUser) return;
     setSubmittingTicket(true);
     try {
-      await apiRequest<{ ticket: SupportTicketRecord }>('/api/customer/support-tickets', {
-        method: 'POST',
-        token: customerToken,
-        body: {
+      if (isSupabaseConfigured() && customerUser.authUid) {
+        await createCustomerSupportTicketInSupabase({
+          user: customerUser,
           orderNumber: orderNumber.trim() || undefined,
           category,
           subject: subject.trim(),
           message: message.trim(),
-        },
-      });
+        });
+      } else {
+        await apiRequest<{ ticket: SupportTicketRecord }>('/api/customer/support-tickets', {
+          method: 'POST',
+          token: customerToken,
+          body: {
+            orderNumber: orderNumber.trim() || undefined,
+            category,
+            subject: subject.trim(),
+            message: message.trim(),
+          },
+        });
+      }
       setOrderNumber('');
       setSubject('');
       setMessage('');

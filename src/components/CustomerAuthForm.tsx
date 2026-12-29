@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
+import { isSupabaseConfigured } from '../config/supabaseConfig';
+import {
+  sendPasswordResetWithSupabase,
+  signInCustomerWithSupabase,
+  signUpCustomerWithSupabase,
+  updatePasswordWithSupabase,
+} from '../lib/supabaseAuth';
+import { getSupabaseClient } from '../lib/supabase';
 import type { UserProfile } from '../shared/types';
 import { BrandLogo } from './BrandLogo';
 
@@ -17,18 +24,6 @@ interface CustomerAuthFormProps {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function getVisitorTaskKey(): string {
-  try {
-    return (
-      window.localStorage.getItem('zenze_task_session_id') ||
-      window.sessionStorage.getItem('zenze_task_session_id') ||
-      ''
-    ).trim();
-  } catch {
-    return '';
-  }
-}
 
 function validatePhoneInput(rawPhone: string): string | null {
   const trimmed = rawPhone.trim();
@@ -116,43 +111,46 @@ export function CustomerAuthForm({
     setError(null);
   }, [initialMode, route, variant]);
 
+  const supabaseReady = isSupabaseConfigured();
+
+  useEffect(() => {
+    if (variant !== 'page' || !supabaseReady) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+    const hash = typeof window !== 'undefined' ? window.location.hash : '';
+    if (hash.includes('type=recovery')) {
+      setMode('reset');
+      setTokenVerifyState('valid');
+      setError(null);
+      setResetSuccessMessage(null);
+    }
+    const { data: sub } = client.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setMode('reset');
+        setTokenVerifyState('valid');
+        setError(null);
+        setResetSuccessMessage(null);
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, [supabaseReady, variant]);
+
   useEffect(() => {
     if (mode !== 'reset' || !resetToken) {
       return;
     }
-    if (!BACKEND_CONNECTED) {
-      setTokenVerifyState('invalid');
-      setTokenVerifyError(
-        'Customer password reset is temporarily unavailable because the backend is disconnected.'
-      );
+    if (supabaseReady) {
+      setTokenVerifyState('valid');
+      setTokenVerifyError(null);
       return;
     }
-    let cancelled = false;
-    setTokenVerifyState('checking');
-    setTokenVerifyError(null);
-    apiRequest<{ valid: boolean; error?: string }>(
-      `/api/auth/customer/reset-password/verify?token=${encodeURIComponent(resetToken)}`
-    )
-      .then((res) => {
-        if (cancelled) return;
-        if (res.valid) {
-          setTokenVerifyState('valid');
-        } else {
-          setTokenVerifyState('invalid');
-          setTokenVerifyError(res.error || 'This password reset link is invalid or has expired.');
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setTokenVerifyState('invalid');
-        setTokenVerifyError(
-          err instanceof Error ? err.message : 'This password reset link is invalid or has expired.'
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, resetToken]);
+    setTokenVerifyState('invalid');
+    setTokenVerifyError(
+      'Customer password reset requires Supabase to be configured.'
+    );
+  }, [mode, resetToken, supabaseReady]);
 
   const navigateAuthMode = (nextMode: CustomerAuthMode) => {
     setMode(nextMode);
@@ -179,9 +177,12 @@ export function CustomerAuthForm({
         route.includes('?') && !route.includes('customerResetToken')
           ? `?${route.split('?')[1]}`
           : '';
-      const targetPath = nextMode === 'register' ? '/register' : '/login';
-      const currentPath = route.split('?')[0];
+      const currentPath = route.split('?')[0].replace(/\/+$/, '') || '/';
       if (currentPath === '/login' || currentPath === '/register') {
+        const targetPath = nextMode === 'register' ? '/register' : '/login';
+        navigate(`${targetPath}${searchPart}`);
+      } else if (currentPath === '/customer/login' || currentPath === '/customer/register') {
+        const targetPath = nextMode === 'register' ? '/customer/register' : '/customer/login';
         navigate(`${targetPath}${searchPart}`);
       }
     }
@@ -194,39 +195,31 @@ export function CustomerAuthForm({
 
     const cleanIdentifier = identifier.trim();
     if (!cleanIdentifier || !password) {
-      setError('Enter your phone number or email address and password.');
+      setError('Enter your email address and password.');
       return;
     }
 
-    if (cleanIdentifier.includes('@') && !EMAIL_PATTERN.test(cleanIdentifier)) {
-      setError('Please enter a valid email address or registered phone number.');
+    if (!EMAIL_PATTERN.test(cleanIdentifier)) {
+      setError('Please enter a valid email address to sign in.');
       return;
     }
 
-    if (!BACKEND_CONNECTED) {
+    if (!supabaseReady) {
       setError(
-        'Customer authentication is temporarily unavailable because the backend is disconnected.'
+        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
       return;
     }
 
     setSubmitting(true);
     try {
-      const visitorKey = getVisitorTaskKey();
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: {
-          identifier: cleanIdentifier,
-          password,
-          visitorKey: visitorKey || undefined,
-        },
-      });
+      const res = await signInCustomerWithSupabase(cleanIdentifier, password);
       setCustomerAuth(res.user, res.token);
       setPassword('');
       showToast(`Welcome back, ${res.user.name}.`);
       onSuccess?.(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid phone number/email or password.');
+      setError(err instanceof Error ? err.message : 'Invalid email address or password.');
     } finally {
       setSubmitting(false);
     }
@@ -264,31 +257,35 @@ export function CustomerAuthForm({
       return;
     }
 
-    if (!BACKEND_CONNECTED) {
+    if (!supabaseReady) {
       setError(
-        'Customer registration is temporarily unavailable because the backend is disconnected.'
+        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
       return;
     }
 
     setSubmitting(true);
     try {
-      const visitorKey = getVisitorTaskKey();
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
-        method: 'POST',
-        body: {
-          fullName: cleanName,
-          phone: cleanPhone,
-          email: cleanEmail,
-          password,
-          confirmPassword,
-          visitorKey: visitorKey || undefined,
-        },
+      const res = await signUpCustomerWithSupabase({
+        fullName: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        password,
       });
 
-      setCustomerAuth(res.user, res.token);
       setPassword('');
       setConfirmPassword('');
+      if (res.needsEmailVerification || !res.user || !res.token) {
+        setForgotMessage(
+          'Account created! Please check your email inbox to verify your address before signing in.'
+        );
+        setForgotEmailConfigured(true);
+        setMode('login');
+        showToast('Verification email sent. Please check your inbox.');
+        return;
+      }
+
+      setCustomerAuth(res.user, res.token);
       showToast(`Welcome to ${brandName}, ${res.user.name}.`);
       onSuccess?.(res.user);
     } catch (err) {
@@ -311,24 +308,20 @@ export function CustomerAuthForm({
       return;
     }
 
-    if (!BACKEND_CONNECTED) {
+    if (!supabaseReady) {
       setError(
-        'Password reset is temporarily unavailable because the backend is disconnected.'
+        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ ok: boolean; emailConfigured: boolean; message: string }>(
-        '/api/auth/customer/forgot-password',
-        {
-          method: 'POST',
-          body: { email: cleanEmail },
-        }
+      await sendPasswordResetWithSupabase(cleanEmail, '/login');
+      setForgotMessage(
+        'If an account exists for that email, a password reset link has been sent. Please check your inbox.'
       );
-      setForgotMessage(res.message);
-      setForgotEmailConfigured(res.emailConfigured);
+      setForgotEmailConfigured(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to process your password reset request.');
     } finally {
@@ -351,33 +344,23 @@ export function CustomerAuthForm({
       return;
     }
 
-    if (!BACKEND_CONNECTED) {
+    if (!supabaseReady) {
       setError(
-        'Password reset is temporarily unavailable because the backend is disconnected.'
+        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ ok: boolean; message: string }>(
-        '/api/auth/customer/reset-password',
-        {
-          method: 'POST',
-          body: {
-            token: resetToken,
-            password,
-            confirmPassword,
-          },
-        }
-      );
+      await updatePasswordWithSupabase(password);
       setPassword('');
       setConfirmPassword('');
       setResetToken('');
       setResetSuccessMessage(
-        res.message || 'Your password has been updated. Please sign in with your new password.'
+        'Your password has been updated. Please sign in with your new password.'
       );
-      if (typeof window !== 'undefined' && window.location.search.includes('customerResetToken')) {
+      if (typeof window !== 'undefined' && (window.location.search.includes('customerResetToken') || window.location.hash.includes('type=recovery'))) {
         window.history.replaceState({}, '', window.location.pathname);
       }
       showToast('Password updated successfully.');
@@ -433,13 +416,23 @@ export function CustomerAuthForm({
         </div>
       )}
 
-      {!BACKEND_CONNECTED && (
+      {!supabaseReady && (
         <div
           role="status"
           className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
         >
-          Customer authentication is temporarily unavailable because the backend is disconnected.
-          Please try again once a new backend is connected.
+          Supabase authentication is not configured yet. Add VITE_SUPABASE_URL and
+          VITE_SUPABASE_ANON_KEY to your environment variables.
+        </div>
+      )}
+
+      {mode === 'login' && forgotMessage && (
+        <div
+          role="status"
+          className="p-3.5 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs leading-relaxed flex items-start gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{forgotMessage}</span>
         </div>
       )}
 
