@@ -46,7 +46,9 @@ function sanitizePostLoginTarget(searchQuery: string): string {
       !raw.startsWith('//') &&
       !raw.startsWith('/admin') &&
       !raw.startsWith('/login') &&
-      !raw.startsWith('/register')
+      !raw.startsWith('/register') &&
+      !raw.startsWith('/customer/login') &&
+      !raw.startsWith('/customer/register')
     ) {
       return raw;
     }
@@ -188,7 +190,7 @@ function RouterView() {
     authSessionChecked &&
     isCustomerAuthenticated &&
     !hasCustomerResetToken &&
-    (path === '/login' || path === '/register');
+    (path === '/login' || path === '/register' || path === '/customer/login' || path === '/customer/register');
 
   useEffect(() => {
     if (needsLoginRedirect) {
@@ -249,7 +251,9 @@ function RouterView() {
   if (path === '/login' || path === '/register' || ((path === '/customer' || path.startsWith('/customer/')) && !isCustomerAuthenticated)) {
     return (
       <>
-        <CustomerPortalPage initialAuthMode={path === '/register' ? 'register' : 'login'} />
+        <CustomerPortalPage
+          initialAuthMode={path === '/register' || path === '/customer/register' ? 'register' : 'login'}
+        />
         <ToastBanner toast={toast} />
       </>
     );
