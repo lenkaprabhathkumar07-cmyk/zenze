@@ -47,10 +47,12 @@ export function getApiBaseUrl(): string {
 }
 
 export function getSupabasePublicConfig(): SupabasePublicConfig {
-  const url = readPublicEnv('VITE_SUPABASE_URL');
+  const url = readPublicEnv('VITE_SUPABASE_URL') || readPublicEnv('NEXT_PUBLIC_SUPABASE_URL');
   const rawKey =
     readPublicEnv('VITE_SUPABASE_ANON_KEY') ||
-    readPublicEnv('VITE_SUPABASE_PUBLISHABLE_KEY');
+    readPublicEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
+    readPublicEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
+    readPublicEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
   const safeAnonKey = looksLikeSecretKey(rawKey) ? '' : rawKey;
   const isConfigured =
     isRealHttpsUrl(url) &&

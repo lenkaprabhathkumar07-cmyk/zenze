@@ -3,12 +3,44 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
+function isSafePublicSupabaseKey(value: string): boolean {
+  const lower = value.toLowerCase();
+  return !lower.includes('service_role') && !lower.startsWith('sb_secret_');
+}
+
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, rootDir, ['VITE_', 'NEXT_PUBLIC_SUPABASE_']);
+  const publicSupabaseUrl = (
+    env.VITE_SUPABASE_URL ||
+    env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ''
+  ).trim();
+  const rawPublicSupabaseKey = (
+    env.VITE_SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  const publicSupabaseKey = isSafePublicSupabaseKey(rawPublicSupabaseKey)
+    ? rawPublicSupabaseKey
+    : '';
+
   return {
+    define: {
+      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(publicSupabaseUrl),
+      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(publicSupabaseKey),
+    },
     plugins: [
       react(),
       tailwindcss(),
