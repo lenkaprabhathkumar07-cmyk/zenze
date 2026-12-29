@@ -21,9 +21,7 @@ export interface SupabasePublicConfig {
   };
 }
 
-function readPublicEnv(key: string): string {
-  const env = import.meta.env as Record<string, unknown> | undefined;
-  const value = env?.[key];
+function cleanEnv(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
@@ -43,16 +41,18 @@ function looksLikeSecretKey(value: string): boolean {
 }
 
 export function getApiBaseUrl(): string {
-  return readPublicEnv('VITE_API_BASE_URL').replace(/\/+$/, '');
+  return cleanEnv(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '');
 }
 
 export function getSupabasePublicConfig(): SupabasePublicConfig {
-  const url = readPublicEnv('VITE_SUPABASE_URL') || readPublicEnv('NEXT_PUBLIC_SUPABASE_URL');
+  const url =
+    cleanEnv(import.meta.env.VITE_SUPABASE_URL) ||
+    cleanEnv(import.meta.env.NEXT_PUBLIC_SUPABASE_URL);
   const rawKey =
-    readPublicEnv('VITE_SUPABASE_ANON_KEY') ||
-    readPublicEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
-    readPublicEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
-    readPublicEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
+    cleanEnv(import.meta.env.VITE_SUPABASE_ANON_KEY) ||
+    cleanEnv(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnv(import.meta.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnv(import.meta.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   const safeAnonKey = looksLikeSecretKey(rawKey) ? '' : rawKey;
   const isConfigured =
     isRealHttpsUrl(url) &&
@@ -64,10 +64,10 @@ export function getSupabasePublicConfig(): SupabasePublicConfig {
     anonKey: isConfigured ? safeAnonKey : '',
     isConfigured,
     buckets: {
-      products: readPublicEnv('VITE_SUPABASE_STORAGE_BUCKET_PRODUCTS') || 'product-media',
-      tutorials: readPublicEnv('VITE_SUPABASE_STORAGE_BUCKET_TUTORIALS') || 'tutorial-videos',
-      returns: readPublicEnv('VITE_SUPABASE_STORAGE_BUCKET_RETURNS') || 'return-evidence',
-      reviews: readPublicEnv('VITE_SUPABASE_STORAGE_BUCKET_REVIEWS') || 'review-photos',
+      products: cleanEnv(import.meta.env.VITE_SUPABASE_STORAGE_BUCKET_PRODUCTS) || 'product-media',
+      tutorials: cleanEnv(import.meta.env.VITE_SUPABASE_STORAGE_BUCKET_TUTORIALS) || 'tutorial-videos',
+      returns: cleanEnv(import.meta.env.VITE_SUPABASE_STORAGE_BUCKET_RETURNS) || 'return-evidence',
+      reviews: cleanEnv(import.meta.env.VITE_SUPABASE_STORAGE_BUCKET_REVIEWS) || 'review-photos',
     },
   };
 }
@@ -77,7 +77,7 @@ export function isSupabaseConfigured(): boolean {
 }
 
 export function getActiveDataProvider(): DataProviderMode {
-  const requested = readPublicEnv('VITE_DATA_PROVIDER').toLowerCase();
+  const requested = cleanEnv(import.meta.env.VITE_DATA_PROVIDER).toLowerCase();
   if (requested === 'api') {
     return 'api';
   }
