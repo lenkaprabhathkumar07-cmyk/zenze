@@ -23,7 +23,15 @@ import {
   type DesignDetailsDraft,
 } from './DesignDetailsEditor';
 import { SmartImage } from '../SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  createTailorDesignInSupabase,
+  deleteTailorDesignFromSupabase,
+  fetchTailorDesignsFromSupabase,
+  updateTailorDesignInSupabase,
+  uploadCatalogMediaToSupabase,
+} from '../../lib/supabaseCatalog';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
 import { UploadStatusIndicator } from './UploadStatusIndicator';
 import { ALLOWED_MEDIA_ACCEPT } from '../../shared/mediaUpload';
@@ -96,10 +104,14 @@ export function AdminStitchingDesignsManager({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
-        token,
-      });
-      const loaded = filterApprovedStitchingDesigns(Array.isArray(res.designs) ? res.designs : []);
+      const rawDesigns = isSupabaseConfigured()
+        ? await fetchTailorDesignsFromSupabase({ includeInactive: true })
+        : (
+            await apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
+              token,
+            })
+          ).designs;
+      const loaded = filterApprovedStitchingDesigns(Array.isArray(rawDesigns) ? rawDesigns : []);
       setDesigns(loaded);
       setReviewNotes((prev) => {
         const next: Record<number, string> = {};
@@ -163,15 +175,19 @@ export function AdminStitchingDesignsManager({
     try {
       for (let i = 0; i < Math.min(files.length, 6); i++) {
         const file = files[i];
-        const uploaded = await uploadMediaFile({
-          file,
-          token,
-          endpoint: '/api/tailor/upload-image',
-          purpose: 'tailor_media',
-          allowedKind: 'image_or_video',
-          onProgress: (state) => setUploadState(state),
-        });
-        setNewDesignImages((prev) => [...prev, uploaded.url].slice(0, 6));
+        const uploadedUrl = isSupabaseConfigured()
+          ? (await uploadCatalogMediaToSupabase(file, 'stitching')).url
+          : (
+              await uploadMediaFile({
+                file,
+                token,
+                endpoint: '/api/tailor/upload-image',
+                purpose: 'tailor_media',
+                allowedKind: 'image_or_video',
+                onProgress: (state) => setUploadState(state),
+              })
+            ).url;
+        setNewDesignImages((prev) => [...prev, uploadedUrl].slice(0, 6));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload stitching design media.');
@@ -201,25 +217,31 @@ export function AdminStitchingDesignsManager({
     setError(null);
     try {
       const detailsPayload = serializeDesignDetailsPayload(newDesignDetails);
-      const res = await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
-        method: 'POST',
-        token,
-        body: {
-          title: newDesignTitle.trim(),
-          categoryName: newDesignCategory.trim() || 'Bespoke Dress',
-          dressType: newDesignCategory.trim() || 'Bespoke Dress',
-          department: 'Womens', // Strictly Girls -> Stitching
-          description: newDesignDesc.trim(),
-          fabricPrice: 0,
-          stitchingCharges: totalNum,
-          totalPrice: totalNum,
-          estimatedDeliveryDays: Math.max(1, Number(newDesignDays) || 10),
-          images: newDesignImages,
-          approvalStatus: 'approved',
-          isActive: true,
-          ...detailsPayload,
-        },
-      });
+      const bodyPayload = {
+        title: newDesignTitle.trim(),
+        categoryName: newDesignCategory.trim() || 'Bespoke Dress',
+        dressType: newDesignCategory.trim() || 'Bespoke Dress',
+        department: 'Womens', // Strictly Girls -> Stitching
+        description: newDesignDesc.trim(),
+        fabricPrice: 0,
+        stitchingCharges: totalNum,
+        totalPrice: totalNum,
+        estimatedDeliveryDays: Math.max(1, Number(newDesignDays) || 10),
+        images: newDesignImages,
+        approvalStatus: 'approved',
+        isActive: true,
+        ...detailsPayload,
+      };
+      const createdDesign = isSupabaseConfigured()
+        ? await createTailorDesignInSupabase(bodyPayload)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
+              method: 'POST',
+              token,
+              body: bodyPayload,
+            })
+          ).design;
+      const res = { design: createdDesign };
       setDesigns((prev) => [res.design, ...prev]);
       setNewDesignTitle('');
       setNewDesignCategory('Anarkali Suit / Gown');
@@ -266,16 +288,20 @@ export function AdminStitchingDesignsManager({
     try {
       for (let i = 0; i < Math.min(files.length, 6); i++) {
         const file = files[i];
-        const uploaded = await uploadMediaFile({
-          file,
-          token,
-          endpoint: '/api/tailor/upload-image',
-          purpose: 'tailor_media',
-          allowedKind: 'image_or_video',
-          onProgress: (state) => setUploadState(state),
-        });
+        const uploadedUrl = isSupabaseConfigured()
+          ? (await uploadCatalogMediaToSupabase(file, 'stitching')).url
+          : (
+              await uploadMediaFile({
+                file,
+                token,
+                endpoint: '/api/tailor/upload-image',
+                purpose: 'tailor_media',
+                allowedKind: 'image_or_video',
+                onProgress: (state) => setUploadState(state),
+              })
+            ).url;
         setEditDesignDraft((prev) =>
-          prev ? { ...prev, images: [...prev.images, uploaded.url].slice(0, 6) } : prev
+          prev ? { ...prev, images: [...prev.images, uploadedUrl].slice(0, 6) } : prev
         );
       }
     } catch (err) {
@@ -303,26 +329,32 @@ export function AdminStitchingDesignsManager({
     try {
       const cat = editDesignDraft.categoryName.trim() || 'Bespoke Dress';
       const detailsPayload = serializeDesignDetailsPayload(editDesignDraft.details);
-      const res = await apiRequest<{ design: TailorDesignRecord }>(
-        `/api/admin/tailor-designs/${designId}`,
-        {
-          method: 'PUT',
-          token,
-          body: {
-            title: editDesignDraft.title.trim(),
-            categoryName: cat,
-            dressType: cat,
-            department: 'Womens',
-            fabricPrice: 0,
-            stitchingCharges: totalNum,
-            totalPrice: totalNum,
-            estimatedDeliveryDays: Math.max(1, Number(editDesignDraft.estimatedDeliveryDays) || 10),
-            description: editDesignDraft.description.trim(),
-            images: editDesignDraft.images,
-            ...detailsPayload,
-          },
-        }
-      );
+      const updateBody = {
+        title: editDesignDraft.title.trim(),
+        categoryName: cat,
+        dressType: cat,
+        department: 'Womens',
+        fabricPrice: 0,
+        stitchingCharges: totalNum,
+        totalPrice: totalNum,
+        estimatedDeliveryDays: Math.max(1, Number(editDesignDraft.estimatedDeliveryDays) || 10),
+        description: editDesignDraft.description.trim(),
+        images: editDesignDraft.images,
+        ...detailsPayload,
+      };
+      const updatedDesign = isSupabaseConfigured()
+        ? await updateTailorDesignInSupabase(designId, updateBody)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>(
+              `/api/admin/tailor-designs/${designId}`,
+              {
+                method: 'PUT',
+                token,
+                body: updateBody,
+              }
+            )
+          ).design;
+      const res = { design: updatedDesign };
       setDesigns((prev) => prev.map((d) => (d.id === designId ? res.design : d)));
       setEditingDesignId(null);
       setEditDesignDraft(null);
@@ -368,20 +400,26 @@ export function AdminStitchingDesignsManager({
     setFeedback(null);
     setError(null);
     try {
-      const res = await apiRequest<{ design: TailorDesignRecord }>(
-        `/api/admin/tailor-designs/${design.id}`,
-        {
-          method: 'PUT',
-          token,
-          body: {
-            approvalStatus,
-            isActive,
-            approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
-            tasksEnabled: tasksOn,
-            taskCompletionPrice: tasksOn ? specialNum : null,
-          },
-        }
-      );
+      const reviewBody = {
+        approvalStatus,
+        isActive,
+        approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
+        tasksEnabled: tasksOn,
+        taskCompletionPrice: tasksOn ? specialNum : null,
+      };
+      const updatedReviewDesign = isSupabaseConfigured()
+        ? await updateTailorDesignInSupabase(design.id, reviewBody)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>(
+              `/api/admin/tailor-designs/${design.id}`,
+              {
+                method: 'PUT',
+                token,
+                body: reviewBody,
+              }
+            )
+          ).design;
+      const res = { design: updatedReviewDesign };
       setDesigns((prev) => prev.map((d) => (d.id === design.id ? res.design : d)));
       setDesignTasksEnabled((prev) => ({
         ...prev,
@@ -409,10 +447,14 @@ export function AdminStitchingDesignsManager({
     setFeedback(null);
     setError(null);
     try {
-      await apiRequest(`/api/admin/tailor-designs/${deleteTarget.id}`, {
-        method: 'DELETE',
-        token,
-      });
+      if (isSupabaseConfigured()) {
+        await deleteTailorDesignFromSupabase(deleteTarget.id);
+      } else {
+        await apiRequest(`/api/admin/tailor-designs/${deleteTarget.id}`, {
+          method: 'DELETE',
+          token,
+        });
+      }
       setDesigns((prev) => prev.filter((d) => d.id !== deleteTarget.id));
       await onRefresh();
       setFeedback(`Deleted stitching design "${deleteTarget.title}".`);

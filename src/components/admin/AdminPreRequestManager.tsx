@@ -18,7 +18,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  createPreRequestCatalogItemInSupabase,
+  deletePreRequestRowInSupabase,
+  fetchAdminPreRequestOverviewFromSupabase,
+  fetchCategoriesFromSupabase,
+  updatePreRequestRowInSupabase,
+  uploadCatalogMediaToSupabase,
+} from '../../lib/supabaseCatalog';
 import { formatDate, formatINR } from '../../lib/format';
 import {
   PRE_REQUEST_STATUS_LABELS,
@@ -134,6 +143,30 @@ export function AdminPreRequestManager({
       if (!token) return;
       setLoading(true);
       try {
+        if (isSupabaseConfigured()) {
+          const [overview, readyCats] = await Promise.all([
+            fetchAdminPreRequestOverviewFromSupabase(activeGender),
+            fetchCategoriesFromSupabase({ includeInactive: true }),
+          ]);
+          setData({
+            gender: activeGender,
+            categories: [],
+            catalogItems: overview.catalogItems,
+            requests: overview.requests,
+            providerStatus: {
+              whatsappApiConfigured: false,
+              smsApiConfigured: false,
+              summary: 'Managed directly via Supabase pre_request_dresses table.',
+            },
+            readyMadeCategories: readyCats.map((c) => ({
+              id: c.id,
+              name: c.name,
+              slug: c.slug,
+              parentSection: c.parentSection,
+            })),
+          });
+          return;
+        }
         const res = await apiRequest<AdminPreRequestOverview>(
           `/api/admin/pre-request/overview?gender=${activeGender}`,
           { token }
@@ -164,6 +197,10 @@ export function AdminPreRequestManager({
   const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
 
   const uploadAdminPhoto = async (file: File): Promise<string> => {
+    if (isSupabaseConfigured()) {
+      const uploaded = await uploadCatalogMediaToSupabase(file, 'pre-request');
+      return uploaded.url;
+    }
     const res = await uploadMediaFile({
       file,
       token: token || '',
@@ -191,16 +228,25 @@ export function AdminPreRequestManager({
     setSavingReqId(reqId);
     setNotice(null);
     try {
-      await apiRequest(`/api/admin/pre-request/requests/${reqId}`, {
-        method: 'PUT',
-        token,
-        body: {
+      if (isSupabaseConfigured()) {
+        await updatePreRequestRowInSupabase(reqId, {
           status: draftStatus,
-          adminNotes: draftNotes,
-          sourcedPrice: draftPrice === '' ? null : Number(draftPrice),
-          sourcedDetails: draftDetails,
-        },
-      });
+          admin_notes: draftNotes,
+          sourced_price: draftPrice === '' ? null : Number(draftPrice),
+          sourced_details: draftDetails,
+        });
+      } else {
+        await apiRequest(`/api/admin/pre-request/requests/${reqId}`, {
+          method: 'PUT',
+          token,
+          body: {
+            status: draftStatus,
+            adminNotes: draftNotes,
+            sourcedPrice: draftPrice === '' ? null : Number(draftPrice),
+            sourcedDetails: draftDetails,
+          },
+        });
+      }
       setNotice({ type: 'ok', text: 'Request updated successfully.' });
       await loadOverview(gender);
     } catch (err) {
@@ -311,18 +357,27 @@ export function AdminPreRequestManager({
     setSavingDesign(true);
     setNotice(null);
     try {
-      await apiRequest('/api/admin/pre-request/catalog', {
-        method: 'POST',
-        token,
-        body: {
+      if (isSupabaseConfigured()) {
+        await createPreRequestCatalogItemInSupabase({
           gender,
           name: designName.trim(),
-          categoryId: designCatId ? Number(designCatId) : null,
           description: designDesc.trim(),
           imageUrl: designPhoto,
-          isActive: true,
-        },
-      });
+        });
+      } else {
+        await apiRequest('/api/admin/pre-request/catalog', {
+          method: 'POST',
+          token,
+          body: {
+            gender,
+            name: designName.trim(),
+            categoryId: designCatId ? Number(designCatId) : null,
+            description: designDesc.trim(),
+            imageUrl: designPhoto,
+            isActive: true,
+          },
+        });
+      }
       setDesignName('');
       setDesignCatId('');
       setDesignDesc('');
@@ -352,17 +407,26 @@ export function AdminPreRequestManager({
     setSavingDesign(true);
     setNotice(null);
     try {
-      await apiRequest(`/api/admin/pre-request/catalog/${editingItem.id}`, {
-        method: 'PUT',
-        token,
-        body: {
-          name: editName.trim(),
-          categoryId: editCatId ? Number(editCatId) : null,
+      if (isSupabaseConfigured()) {
+        await updatePreRequestRowInSupabase(editingItem.id, {
+          dress_name: editName.trim(),
           description: editDesc.trim(),
-          imageUrl: editPhoto,
-          displayOrder: Number(editOrder) || 0,
-        },
-      });
+          image_url: editPhoto,
+          display_order: Number(editOrder) || 0,
+        });
+      } else {
+        await apiRequest(`/api/admin/pre-request/catalog/${editingItem.id}`, {
+          method: 'PUT',
+          token,
+          body: {
+            name: editName.trim(),
+            categoryId: editCatId ? Number(editCatId) : null,
+            description: editDesc.trim(),
+            imageUrl: editPhoto,
+            displayOrder: Number(editOrder) || 0,
+          },
+        });
+      }
       setEditingItem(null);
       setNotice({ type: 'ok', text: 'Design updated successfully.' });
       await loadOverview(gender);
@@ -375,11 +439,15 @@ export function AdminPreRequestManager({
 
   const toggleItemActive = async (item: PreRequestCatalogItem) => {
     try {
-      await apiRequest(`/api/admin/pre-request/catalog/${item.id}`, {
-        method: 'PUT',
-        token,
-        body: { isActive: !item.isActive },
-      });
+      if (isSupabaseConfigured()) {
+        await updatePreRequestRowInSupabase(item.id, { is_active: !item.isActive });
+      } else {
+        await apiRequest(`/api/admin/pre-request/catalog/${item.id}`, {
+          method: 'PUT',
+          token,
+          body: { isActive: !item.isActive },
+        });
+      }
       await loadOverview(gender);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update status.' });
@@ -427,10 +495,14 @@ export function AdminPreRequestManager({
     setDeleteBusy(true);
     try {
       if (deleteTarget.kind === 'catalog') {
-        await apiRequest(`/api/admin/pre-request/catalog/${deleteTarget.id}`, {
-          method: 'DELETE',
-          token,
-        });
+        if (isSupabaseConfigured()) {
+          await deletePreRequestRowInSupabase(deleteTarget.id);
+        } else {
+          await apiRequest(`/api/admin/pre-request/catalog/${deleteTarget.id}`, {
+            method: 'DELETE',
+            token,
+          });
+        }
       } else {
         await apiRequest(`/api/admin/pre-request/categories/${deleteTarget.id}`, {
           method: 'DELETE',

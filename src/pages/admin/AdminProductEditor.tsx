@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Film, GripVertical, RefreshCw, Upload } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import { saveProductToSupabase, uploadCatalogMediaToSupabase } from '../../lib/supabaseCatalog';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection } from '../../shared/gender';
 import {
@@ -380,29 +382,43 @@ export function AdminProductEditor({
       item.section === 'video' ? 'video' : item.section === 'photo' ? 'image' : 'image';
 
     try {
-      const res = await uploadMediaFile({
-        file: item.file,
-        token: adminToken,
-        endpoint: '/api/admin/upload-image',
-        purpose: 'admin_media',
-        allowedKind,
-        extraHeaders: initialProduct?.id ? { 'X-Product-Id': String(initialProduct.id) } : undefined,
-        metadata: initialProduct?.id ? { productId: initialProduct.id } : undefined,
-        existingUploadId: resumeUploadId,
-        signal: controller.signal,
-        onSessionCreated: (uploadId) => {
-          setUploadQueue((prev) =>
-            prev.map((q) => (q.id === item.id ? { ...q, uploadId } : q))
-          );
-        },
-        onProgress: (state) => {
-          setUploadQueue((prev) =>
-            prev.map((q) => (q.id === item.id ? { ...q, state } : q))
-          );
-        },
-      });
-      rememberLocalPreview(res.url, item.file);
-      item.onSuccess(res.url, item.file);
+      let uploadedUrl = '';
+      if (isSupabaseConfigured()) {
+        const sbUploaded = await uploadCatalogMediaToSupabase(item.file, 'products');
+        uploadedUrl = sbUploaded.url;
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? { ...q, state: { ...q.state, phase: 'completed', progressPct: 100 } }
+              : q
+          )
+        );
+      } else {
+        const res = await uploadMediaFile({
+          file: item.file,
+          token: adminToken,
+          endpoint: '/api/admin/upload-image',
+          purpose: 'admin_media',
+          allowedKind,
+          extraHeaders: initialProduct?.id ? { 'X-Product-Id': String(initialProduct.id) } : undefined,
+          metadata: initialProduct?.id ? { productId: initialProduct.id } : undefined,
+          existingUploadId: resumeUploadId,
+          signal: controller.signal,
+          onSessionCreated: (uploadId) => {
+            setUploadQueue((prev) =>
+              prev.map((q) => (q.id === item.id ? { ...q, uploadId } : q))
+            );
+          },
+          onProgress: (state) => {
+            setUploadQueue((prev) =>
+              prev.map((q) => (q.id === item.id ? { ...q, state } : q))
+            );
+          },
+        });
+        uploadedUrl = res.url;
+      }
+      rememberLocalPreview(uploadedUrl, item.file);
+      item.onSuccess(uploadedUrl, item.file);
       setUploadQueue((prev) =>
         prev.map((q) =>
           q.id === item.id
@@ -699,6 +715,45 @@ export function AdminProductEditor({
         pricing: pricingPayload,
         variants: activeVariantsToSubmit,
       };
+
+      if (isSupabaseConfigured()) {
+        await saveProductToSupabase({
+          existingProductId: isEditing && initialProduct ? initialProduct.id : undefined,
+          name: name.trim(),
+          department: effectiveDepartment,
+          categoryId: resolvedCategoryId || undefined,
+          priceDisplayMode,
+          dressModel: dressModel.trim(),
+          brand: brand.trim(),
+          fabricName: fabricName.trim(),
+          collectionName: payload.collectionName,
+          description: payload.description,
+          isPublished: payload.isPublished,
+          isTrending: payload.isTrending,
+          isNewArrival: payload.isNewArrival,
+          isBestSeller: payload.isBestSeller,
+          fourDayGuaranteeEnabled: payload.fourDayGuaranteeEnabled,
+          styleTags: payload.styleTags,
+          estimatedStitchingDays: payload.estimatedStitchingDays,
+          primaryImages: combinedPrimaryMedia,
+          basePrice: numericDressPrice,
+          deliveryCharge: numericDeliveryCharge,
+          tasksEnabled: effectiveTasksEnabled,
+          taskCompletionPrice: preservedTaskPrice,
+          variants: activeVariantsToSubmit.map((v) => ({
+            id: v.id,
+            colorName: v.colorName,
+            colorHex: v.colorHex,
+            priceAdjustment: v.priceAdjustment,
+            isEnabled: v.isEnabled,
+            isOutOfStock: v.isOutOfStock,
+            images: v.images || [],
+            inventory: v.inventory || [],
+          })),
+        });
+        await onSaved();
+        return;
+      }
 
       if (isEditing && initialProduct) {
         await apiRequest(`/api/admin/products/${initialProduct.id}`, {

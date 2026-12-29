@@ -27,12 +27,18 @@ function extractProjectRef(url: string): string {
 }
 
 export function getSupabaseServerConfigInfo(): SupabaseServerConfigInfo {
-  const url = readEnv('SUPABASE_URL') || readEnv('VITE_SUPABASE_URL');
+  const url =
+    readEnv('SUPABASE_URL') ||
+    readEnv('VITE_SUPABASE_URL') ||
+    readEnv('NEXT_PUBLIC_SUPABASE_URL');
   const serviceRoleKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
   const publishableKey =
     readEnv('SUPABASE_PUBLISHABLE_KEY') ||
     readEnv('SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_ANON_KEY');
+    readEnv('VITE_SUPABASE_ANON_KEY') ||
+    readEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
+    readEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
+    readEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
 
   const key = serviceRoleKey || publishableKey;
   const keyMode: SupabaseServerKeyMode = serviceRoleKey
@@ -64,7 +70,10 @@ export function getSupabaseServerClient(): SupabaseClient | null {
     readEnv('SUPABASE_SERVICE_ROLE_KEY') ||
     readEnv('SUPABASE_PUBLISHABLE_KEY') ||
     readEnv('SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_ANON_KEY');
+    readEnv('VITE_SUPABASE_ANON_KEY') ||
+    readEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
+    readEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
+    readEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
   const sig = `${info.url}|${info.keyMode}|${key.slice(0, 12)}`;
   if (cachedClient && cachedSig === sig) return cachedClient;
 

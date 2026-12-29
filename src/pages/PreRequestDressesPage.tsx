@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Clock, ImagePlus, Trash2, Upload, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { isSupabaseConfigured } from '../config/supabaseConfig';
 import { apiRequest } from '../lib/api';
+import {
+  fetchPreRequestCatalogFromSupabase,
+  submitPreRequestToSupabase,
+  uploadCatalogMediaToSupabase,
+} from '../lib/supabaseCatalog';
 import { formatDate } from '../lib/format';
 import type {
   CustomerPreRequest,
@@ -106,6 +112,12 @@ export function PreRequestDressesPage() {
     setLoading(true);
     setLoadError(null);
     try {
+      if (isSupabaseConfigured()) {
+        const data = await fetchPreRequestCatalogFromSupabase(activeGender);
+        setCategories(data.categories);
+        setItems(data.items);
+        return;
+      }
       const data = await apiRequest<{
         gender: PreRequestGender;
         categories: PreRequestCategory[];
@@ -163,6 +175,51 @@ export function PreRequestDressesPage() {
     }
     setReqBusy(true);
     try {
+      if (isSupabaseConfigured()) {
+        const saved = await submitPreRequestToSupabase({
+          gender,
+          userId: customerUser?.authUid || null,
+          dressName: requestTarget.name,
+          description: requestTarget.description,
+          categoryId: requestTarget.categoryId,
+          categoryName: requestTarget.categoryName,
+          imageUrl: requestTarget.imageUrl,
+          customerName: reqName.trim(),
+          customerPhone: reqPhone.trim(),
+          customerMessage: reqMessage.trim(),
+        });
+        const nowIso = new Date().toISOString();
+        const deadlineIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+        setRequestTarget(null);
+        setConfirmation({
+          isSignedIn: Boolean(customerUser),
+          request: {
+            id: saved.id,
+            requestCode: saved.requestCode,
+            gender,
+            requestType: 'catalog',
+            catalogItemId: requestTarget.id,
+            dressName: requestTarget.name,
+            message: reqMessage.trim(),
+            referenceImages: requestTarget.imageUrl ? [requestTarget.imageUrl] : [],
+            customerName: reqName.trim(),
+            customerPhone: reqPhone.trim(),
+            status: 'pending',
+            sourcedPrice: null,
+            sourcedDetails: '',
+            linkedProductId: null,
+            linkedProductSlug: '',
+            linkedProductName: '',
+            responseDeadlineAt: deadlineIso,
+            lastNotifiedAt: null,
+            notificationStatus: 'pending',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+        showToast('Pre-request submitted. We will respond within 24 hours.');
+        return;
+      }
       const res = await apiRequest<{ request: CustomerPreRequest; isSignedIn: boolean }>(
         '/api/pre-request/requests',
         {
@@ -207,6 +264,11 @@ export function PreRequestDressesPage() {
         if (file.size > MAX_FILE_BYTES) {
           throw new Error('Each photo must be smaller than 5 MB.');
         }
+        if (isSupabaseConfigured()) {
+          const uploaded = await uploadCatalogMediaToSupabase(file, 'pre-request');
+          uploadedUrls.push(uploaded.url);
+          continue;
+        }
         const dataUrl = await fileToDataUrl(file);
         const res = await apiRequest<{ url: string }>('/api/pre-request/upload-photo', {
           method: 'POST',
@@ -248,6 +310,52 @@ export function PreRequestDressesPage() {
 
     setUpBusy(true);
     try {
+      if (isSupabaseConfigured()) {
+        const saved = await submitPreRequestToSupabase({
+          gender,
+          userId: customerUser?.authUid || null,
+          dressName: upDressName.trim(),
+          description: upDescription.trim(),
+          referenceImages: upPhotos,
+          customerName: upCustomerName.trim(),
+          customerPhone: upPhone.trim(),
+          customerMessage: upDescription.trim(),
+        });
+        const nowIso = new Date().toISOString();
+        const deadlineIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+        setUploadModalOpen(false);
+        setUpDressName('');
+        setUpDescription('');
+        setUpPhotos([]);
+        setConfirmation({
+          isSignedIn: Boolean(customerUser),
+          request: {
+            id: saved.id,
+            requestCode: saved.requestCode,
+            gender,
+            requestType: 'custom_upload',
+            catalogItemId: null,
+            dressName: upDressName.trim(),
+            message: upDescription.trim(),
+            referenceImages: upPhotos,
+            customerName: upCustomerName.trim(),
+            customerPhone: upPhone.trim(),
+            status: 'pending',
+            sourcedPrice: null,
+            sourcedDetails: '',
+            linkedProductId: null,
+            linkedProductSlug: '',
+            linkedProductName: '',
+            responseDeadlineAt: deadlineIso,
+            lastNotifiedAt: null,
+            notificationStatus: 'pending',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+        showToast('Reference dress request submitted.');
+        return;
+      }
       const res = await apiRequest<{ request: CustomerPreRequest; isSignedIn: boolean }>(
         '/api/pre-request/requests',
         {

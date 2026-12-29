@@ -44,6 +44,12 @@ import {
   signOutSupabase,
   updatePasswordWithSupabase,
 } from '../../lib/supabaseAuth';
+import {
+  deleteProductFromSupabase,
+  fetchCategoriesFromSupabase,
+  fetchProductsFromSupabase,
+  fetchTailorDesignsFromSupabase,
+} from '../../lib/supabaseCatalog';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
@@ -372,8 +378,23 @@ export function AdminPanel() {
   const loadAdminData = useCallback(async () => {
     if (!adminToken) return;
     if (supabaseReady) {
-      const kpis = await fetchAdminOverviewCountsFromSupabase();
-      setOverview({ kpis });
+      const [kpis, prods, cats, designs] = await Promise.all([
+        fetchAdminOverviewCountsFromSupabase(),
+        fetchProductsFromSupabase({ includeUnpublished: true }),
+        fetchCategoriesFromSupabase({ includeInactive: true }),
+        fetchTailorDesignsFromSupabase({ includeInactive: true }),
+      ]);
+      const approvedProds = filterApprovedReadyMadeProducts(prods);
+      const approvedDesigns = filterApprovedStitchingDesigns(designs);
+      setAdminProducts(approvedProds);
+      setAdminCategories(cats);
+      setApprovedStitchingCount(approvedDesigns.length);
+      setOverview({
+        kpis: {
+          ...kpis,
+          totalProducts: approvedProds.length,
+        },
+      });
       return;
     }
     const [ov, pr, ca, td, secAlerts] = await Promise.all([
@@ -1008,6 +1029,13 @@ export function AdminPanel() {
     if (!deleteTargetProduct) return;
     setDeleteBusy(true);
     try {
+      if (supabaseReady) {
+        await deleteProductFromSupabase(deleteTargetProduct.id);
+        await refreshAll();
+        setCatalogNotice(`Deleted "${deleteTargetProduct.name}" from Supabase.`);
+        setDeleteTargetProduct(null);
+        return;
+      }
       const res = await apiRequest<{ deleted?: boolean; unpublished?: boolean; message?: string }>(
         `/api/admin/products/${deleteTargetProduct.id}`,
         {

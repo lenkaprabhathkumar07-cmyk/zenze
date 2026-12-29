@@ -18,3 +18,9 @@ export {
   type DataProviderMode,
   type SupabasePublicConfig,
 } from '../config/supabaseConfig';
+export {
+  checkSupabaseLiveConnection,
+  getSupabaseClient,
+  supabase,
+  type SupabaseLiveConnectionStatus,
+} from '../lib/supabase';

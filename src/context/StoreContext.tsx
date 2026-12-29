@@ -9,6 +9,11 @@ import {
   updateCustomerFashionPreferenceInSupabase,
 } from '../lib/supabaseAuth';
 import {
+  fetchCategoriesFromSupabase,
+  fetchProductsFromSupabase,
+  fetchTailorDesignsFromSupabase,
+} from '../lib/supabaseCatalog';
+import {
   filterApprovedReadyMadeProducts,
   filterApprovedStitchingDesigns,
 } from '../shared/approvedCatalogue';
@@ -897,6 +902,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [clearNavTimers]);
 
   const refreshStorefront = useCallback(async () => {
+    if (isSupabaseConfigured()) {
+      try {
+        setLoadingStore(true);
+        const [cats, prods, designs] = await Promise.all([
+          fetchCategoriesFromSupabase({ includeInactive: false }),
+          fetchProductsFromSupabase({ includeUnpublished: false }),
+          fetchTailorDesignsFromSupabase({ includeInactive: false }),
+        ]);
+        const approvedProducts = filterApprovedReadyMadeProducts(prods);
+        const approvedDesigns = filterApprovedStitchingDesigns(designs);
+        setCategories(cats);
+        setProducts(approvedProducts);
+        setTailorDesigns(approvedDesigns);
+      } catch {
+        // Keep storefront rendering cleanly if catalog migration tables are not created yet
+      } finally {
+        setLoadingStore(false);
+      }
+      return;
+    }
     if (!BACKEND_CONNECTED) {
       setLoadingStore(false);
       return;
