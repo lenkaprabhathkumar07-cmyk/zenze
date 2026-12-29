@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { isSupabaseConfigured } from '../config/supabaseConfig';
+import {
+  getSupabaseConfigDiagnostic,
+  getSupabaseConfigurationErrorMessage,
+} from '../config/supabaseConfig';
 import {
   sendPasswordResetWithSupabase,
   signInCustomerWithSupabase,
@@ -111,7 +114,9 @@ export function CustomerAuthForm({
     setError(null);
   }, [initialMode, route, variant]);
 
-  const supabaseReady = isSupabaseConfigured();
+  const supabaseDiagnostic = getSupabaseConfigDiagnostic();
+  const supabaseReady = supabaseDiagnostic.isConfigured;
+  const supabaseConfigError = getSupabaseConfigurationErrorMessage(supabaseDiagnostic);
 
   useEffect(() => {
     if (variant !== 'page' || !supabaseReady) return;
@@ -205,9 +210,7 @@ export function CustomerAuthForm({
     }
 
     if (!supabaseReady) {
-      setError(
-        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
-      );
+      setError(supabaseConfigError);
       return;
     }
 
@@ -258,9 +261,7 @@ export function CustomerAuthForm({
     }
 
     if (!supabaseReady) {
-      setError(
-        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
-      );
+      setError(supabaseConfigError);
       return;
     }
 
@@ -309,9 +310,7 @@ export function CustomerAuthForm({
     }
 
     if (!supabaseReady) {
-      setError(
-        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
-      );
+      setError(supabaseConfigError);
       return;
     }
 
@@ -345,9 +344,7 @@ export function CustomerAuthForm({
     }
 
     if (!supabaseReady) {
-      setError(
-        'Supabase is not configured. Please check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
-      );
+      setError(supabaseConfigError);
       return;
     }
 
@@ -419,10 +416,25 @@ export function CustomerAuthForm({
       {!supabaseReady && (
         <div
           role="status"
-          className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
+          className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed space-y-1"
         >
-          Supabase authentication is not configured yet. Add VITE_SUPABASE_URL and
-          VITE_SUPABASE_ANON_KEY to your environment variables.
+          <p>{supabaseConfigError}</p>
+          <p className="text-[11px] opacity-90">
+            Config check — URL:{' '}
+            {supabaseDiagnostic.urlValid
+              ? `present (${supabaseDiagnostic.urlSource})`
+              : supabaseDiagnostic.hasUrl
+                ? 'invalid format'
+                : 'missing'}{' '}
+            · Public key:{' '}
+            {supabaseDiagnostic.keyRejectedAsSecret
+              ? 'blocked (secret key detected)'
+              : supabaseDiagnostic.publicKeyValid
+                ? `present (${supabaseDiagnostic.publicKeySource})`
+                : supabaseDiagnostic.hasPublicKey
+                  ? 'invalid format'
+                  : 'missing'}
+          </p>
         </div>
       )}
 

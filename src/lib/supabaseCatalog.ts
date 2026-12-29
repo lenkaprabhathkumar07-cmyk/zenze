@@ -15,16 +15,17 @@ import type {
   PreRequestGender,
   PreRequestStatus,
 } from '../shared/preRequest';
-import { getSupabasePublicConfig } from '../config/supabaseConfig';
+import {
+  getSupabaseConfigurationErrorMessage,
+  getSupabasePublicConfig,
+} from '../config/supabaseConfig';
 import { getSupabaseClient } from './supabase';
 import { isVideoMediaUrl } from '../shared/mediaUpload';
 
 function requireClient() {
   const client = getSupabaseClient();
   if (!client) {
-    throw new Error(
-      'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.'
-    );
+    throw new Error(getSupabaseConfigurationErrorMessage());
   }
   return client;
 }

@@ -1,9 +1,9 @@
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js';
 import type { SupportTicketCategory, SupportTicketRecord, UserProfile, UserRole } from '../shared/types';
+import { getSupabaseConfigurationErrorMessage } from '../config/supabaseConfig';
 import { getSupabaseClient } from './supabase';
 
-export const SUPABASE_NOT_CONFIGURED_MESSAGE =
-  'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (public publishable key) in your environment.';
+export const SUPABASE_NOT_CONFIGURED_MESSAGE = getSupabaseConfigurationErrorMessage();
 
 interface ProfileRow {
   id: string;

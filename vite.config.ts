@@ -7,39 +7,68 @@ import {defineConfig, loadEnv} from 'vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
+function stripWrappingQuotes(value: string): string {
+  let trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function isSafePublicSupabaseKey(value: string): boolean {
   const lower = value.toLowerCase();
-  return !lower.includes('service_role') && !lower.startsWith('sb_secret_');
+  if (lower.includes('service_role') || lower.startsWith('sb_secret_')) {
+    return false;
+  }
+  if (value.startsWith('eyJ')) {
+    const parts = value.split('.');
+    if (parts.length === 3 && parts[1]) {
+      try {
+        const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const parsed = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as {
+          role?: unknown;
+        };
+        if (typeof parsed?.role === 'string' && parsed.role.trim().toLowerCase() === 'service_role') {
+          return false;
+        }
+      } catch {
+        // Ignore unparseable token here; client config validates strictly.
+      }
+    }
+  }
+  return true;
 }
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, rootDir, ['VITE_', 'NEXT_PUBLIC_SUPABASE_']);
-  const publicSupabaseUrl = (
-    env.VITE_SUPABASE_URL ||
-    env.NEXT_PUBLIC_SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ''
-  ).trim();
-  const rawPublicSupabaseKey = (
-    env.VITE_SUPABASE_ANON_KEY ||
-    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  const publicSupabaseKey = isSafePublicSupabaseKey(rawPublicSupabaseKey)
-    ? rawPublicSupabaseKey
-    : '';
+  const readPublic = (key: string) => stripWrappingQuotes(env[key] || process.env[key] || '');
+  const safePublicKey = (key: string) => {
+    const raw = readPublic(key);
+    return isSafePublicSupabaseKey(raw) ? raw : '';
+  };
+
+  const viteSupabaseUrl = readPublic('VITE_SUPABASE_URL');
+  const nextPublicSupabaseUrl = readPublic('NEXT_PUBLIC_SUPABASE_URL');
+  const publicSupabaseUrl = viteSupabaseUrl || nextPublicSupabaseUrl;
+
+  const viteAnonKey = safePublicKey('VITE_SUPABASE_ANON_KEY');
+  const vitePublishableKey = safePublicKey('VITE_SUPABASE_PUBLISHABLE_KEY');
+  const nextPublishableKey = safePublicKey('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY');
+  const nextAnonKey = safePublicKey('NEXT_PUBLIC_SUPABASE_ANON_KEY');
+  const publicSupabaseKey = viteAnonKey || vitePublishableKey || nextPublishableKey || nextAnonKey;
 
   return {
     define: {
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(publicSupabaseUrl),
       'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(publicSupabaseKey),
+      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(vitePublishableKey),
+      'import.meta.env.NEXT_PUBLIC_SUPABASE_URL': JSON.stringify(nextPublicSupabaseUrl),
+      'import.meta.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(nextPublishableKey),
+      'import.meta.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': JSON.stringify(nextAnonKey),
     },
     plugins: [
       react(),

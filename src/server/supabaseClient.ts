@@ -9,12 +9,39 @@ export interface SupabaseServerConfigInfo {
   projectRef: string;
 }
 
+export interface SupabaseServerConfigDiagnostic {
+  isConfigured: boolean;
+  hasUrl: boolean;
+  urlValid: boolean;
+  urlSource: 'SUPABASE_URL' | 'VITE_SUPABASE_URL' | 'NEXT_PUBLIC_SUPABASE_URL' | 'none';
+  hasKey: boolean;
+  keyValid: boolean;
+  keyMode: SupabaseServerKeyMode;
+  keySource:
+    | 'SUPABASE_SERVICE_ROLE_KEY'
+    | 'SUPABASE_PUBLISHABLE_KEY'
+    | 'SUPABASE_ANON_KEY'
+    | 'VITE_SUPABASE_ANON_KEY'
+    | 'VITE_SUPABASE_PUBLISHABLE_KEY'
+    | 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'
+    | 'NEXT_PUBLIC_SUPABASE_ANON_KEY'
+    | 'none';
+}
+
 let cachedClient: SupabaseClient | null = null;
 let cachedSig = '';
 
 function readEnv(key: string): string {
   const raw = process.env[key];
-  return typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw !== 'string') return '';
+  let trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 function extractProjectRef(url: string): string {
@@ -26,58 +53,102 @@ function extractProjectRef(url: string): string {
   }
 }
 
-export function getSupabaseServerConfigInfo(): SupabaseServerConfigInfo {
-  const url =
-    readEnv('SUPABASE_URL') ||
-    readEnv('VITE_SUPABASE_URL') ||
-    readEnv('NEXT_PUBLIC_SUPABASE_URL');
+function resolveServerEnv(): {
+  url: string;
+  urlSource: SupabaseServerConfigDiagnostic['urlSource'];
+  key: string;
+  keyMode: SupabaseServerKeyMode;
+  keySource: SupabaseServerConfigDiagnostic['keySource'];
+} {
+  const urlCandidates: Array<[SupabaseServerConfigDiagnostic['urlSource'], string]> = [
+    ['SUPABASE_URL', readEnv('SUPABASE_URL')],
+    ['VITE_SUPABASE_URL', readEnv('VITE_SUPABASE_URL')],
+    ['NEXT_PUBLIC_SUPABASE_URL', readEnv('NEXT_PUBLIC_SUPABASE_URL')],
+  ];
+  const matchedUrl = urlCandidates.find(([, val]) => val.length > 0);
+  const url = matchedUrl ? matchedUrl[1] : '';
+  const urlSource = matchedUrl ? matchedUrl[0] : 'none';
+
   const serviceRoleKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
-  const publishableKey =
-    readEnv('SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
-
-  const key = serviceRoleKey || publishableKey;
-  const keyMode: SupabaseServerKeyMode = serviceRoleKey
-    ? 'service_role'
-    : publishableKey
-      ? 'publishable'
-      : 'unconfigured';
-
-  let validUrl = false;
-  try {
-    const parsed = new URL(url);
-    validUrl = parsed.protocol === 'https:' && Boolean(parsed.hostname);
-  } catch {
-    validUrl = false;
+  if (serviceRoleKey) {
+    return {
+      url,
+      urlSource,
+      key: serviceRoleKey,
+      keyMode: 'service_role',
+      keySource: 'SUPABASE_SERVICE_ROLE_KEY',
+    };
   }
 
+  const publicKeyCandidates: Array<[SupabaseServerConfigDiagnostic['keySource'], string]> = [
+    ['SUPABASE_PUBLISHABLE_KEY', readEnv('SUPABASE_PUBLISHABLE_KEY')],
+    ['SUPABASE_ANON_KEY', readEnv('SUPABASE_ANON_KEY')],
+    ['VITE_SUPABASE_ANON_KEY', readEnv('VITE_SUPABASE_ANON_KEY')],
+    ['VITE_SUPABASE_PUBLISHABLE_KEY', readEnv('VITE_SUPABASE_PUBLISHABLE_KEY')],
+    ['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', readEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY')],
+    ['NEXT_PUBLIC_SUPABASE_ANON_KEY', readEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY')],
+  ];
+  const matchedPublic = publicKeyCandidates.find(([, val]) => val.length > 0);
   return {
-    configured: validUrl && key.length >= 20,
-    url: validUrl ? url : '',
-    keyMode,
-    projectRef: validUrl ? extractProjectRef(url) : '',
+    url,
+    urlSource,
+    key: matchedPublic ? matchedPublic[1] : '',
+    keyMode: matchedPublic ? 'publishable' : 'unconfigured',
+    keySource: matchedPublic ? matchedPublic[0] : 'none',
+  };
+}
+
+function isValidHttpsUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safe server diagnostic reporting whether Supabase URL and key are present
+ * and valid WITHOUT exposing any values.
+ */
+export function getSupabaseServerConfigDiagnostic(): SupabaseServerConfigDiagnostic {
+  const resolved = resolveServerEnv();
+  const hasUrl = resolved.url.length > 0;
+  const urlValid = isValidHttpsUrl(resolved.url);
+  const hasKey = resolved.key.length > 0;
+  const keyValid = resolved.key.length >= 20;
+  return {
+    isConfigured: urlValid && keyValid,
+    hasUrl,
+    urlValid,
+    urlSource: resolved.urlSource,
+    hasKey,
+    keyValid,
+    keyMode: resolved.keyMode,
+    keySource: resolved.keySource,
+  };
+}
+
+export function getSupabaseServerConfigInfo(): SupabaseServerConfigInfo {
+  const resolved = resolveServerEnv();
+  const validUrl = isValidHttpsUrl(resolved.url);
+
+  return {
+    configured: validUrl && resolved.key.length >= 20,
+    url: validUrl ? resolved.url : '',
+    keyMode: resolved.keyMode,
+    projectRef: validUrl ? extractProjectRef(resolved.url) : '',
   };
 }
 
 export function getSupabaseServerClient(): SupabaseClient | null {
-  const info = getSupabaseServerConfigInfo();
-  if (!info.configured) return null;
-  const key =
-    readEnv('SUPABASE_SERVICE_ROLE_KEY') ||
-    readEnv('SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_ANON_KEY') ||
-    readEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
-    readEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
-  const sig = `${info.url}|${info.keyMode}|${key.slice(0, 12)}`;
+  const resolved = resolveServerEnv();
+  if (!isValidHttpsUrl(resolved.url) || resolved.key.length < 20) return null;
+  const sig = `${resolved.url}|${resolved.keyMode}|${resolved.key.length}`;
   if (cachedClient && cachedSig === sig) return cachedClient;
 
-  cachedClient = createClient(info.url, key, {
+  cachedClient = createClient(resolved.url, resolved.key, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,

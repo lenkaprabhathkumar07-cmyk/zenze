@@ -33,7 +33,10 @@ import {
 import { BrandLogo } from '../../components/BrandLogo';
 import { SmartImage } from '../../components/SmartImage';
 import { useStore } from '../../context/StoreContext';
-import { isSupabaseConfigured } from '../../config/supabaseConfig';
+import {
+  getSupabaseConfigDiagnostic,
+  getSupabaseConfigurationErrorMessage,
+} from '../../config/supabaseConfig';
 import { apiRequest, BACKEND_CONNECTED, type ApiRequestError } from '../../lib/api';
 import { getSupabaseClient } from '../../lib/supabase';
 import {
@@ -220,7 +223,9 @@ export function AdminPanel() {
     hasEnvAdmin: boolean;
     authorizedAdminEmail?: string;
   } | null>(null);
-  const supabaseReady = isSupabaseConfigured();
+  const supabaseDiagnostic = getSupabaseConfigDiagnostic();
+  const supabaseReady = supabaseDiagnostic.isConfigured;
+  const supabaseConfigError = getSupabaseConfigurationErrorMessage(supabaseDiagnostic);
   const [sessionChecking, setSessionChecking] = useState(supabaseReady && !adminToken);
 
   const [email, setEmail] = useState('');
@@ -460,9 +465,7 @@ export function AdminPanel() {
       return;
     }
     if (!BACKEND_CONNECTED) {
-      setAuthError(
-        'Admin authentication is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
-      );
+      setAuthError(supabaseConfigError);
       return;
     }
     setAuthLoading(true);
@@ -621,9 +624,7 @@ export function AdminPanel() {
       return;
     }
     if (!BACKEND_CONNECTED) {
-      setAuthError(
-        'Admin password reset is not configured yet.'
-      );
+      setAuthError(supabaseConfigError);
       return;
     }
     setAuthLoading(true);
@@ -677,9 +678,7 @@ export function AdminPanel() {
       return;
     }
     if (!BACKEND_CONNECTED) {
-      setAuthError(
-        'Admin password reset is not configured yet.'
-      );
+      setAuthError(supabaseConfigError);
       return;
     }
     setAuthLoading(true);
@@ -749,10 +748,25 @@ export function AdminPanel() {
           {!supabaseReady && (
             <div
               role="status"
-              className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
+              className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed space-y-1"
             >
-              Supabase authentication is not configured yet. Add VITE_SUPABASE_URL and
-              VITE_SUPABASE_ANON_KEY to your environment variables.
+              <p>{supabaseConfigError}</p>
+              <p className="text-[11px] opacity-90">
+                Config check — URL:{' '}
+                {supabaseDiagnostic.urlValid
+                  ? `present (${supabaseDiagnostic.urlSource})`
+                  : supabaseDiagnostic.hasUrl
+                    ? 'invalid format'
+                    : 'missing'}{' '}
+                · Public key:{' '}
+                {supabaseDiagnostic.keyRejectedAsSecret
+                  ? 'blocked (secret key detected)'
+                  : supabaseDiagnostic.publicKeyValid
+                    ? `present (${supabaseDiagnostic.publicKeySource})`
+                    : supabaseDiagnostic.hasPublicKey
+                      ? 'invalid format'
+                      : 'missing'}
+              </p>
             </div>
           )}
 

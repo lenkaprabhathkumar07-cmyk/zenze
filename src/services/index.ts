@@ -13,10 +13,14 @@ export { adminService } from './adminService';
 export {
   getActiveDataProvider,
   getApiBaseUrl,
+  getSupabaseConfigDiagnostic,
+  getSupabaseConfigurationErrorMessage,
   getSupabasePublicConfig,
   isSupabaseConfigured,
   type DataProviderMode,
+  type SupabaseConfigDiagnostic,
   type SupabasePublicConfig,
+  type SupabasePublicKeyKind,
 } from '../config/supabaseConfig';
 export {
   checkSupabaseLiveConnection,

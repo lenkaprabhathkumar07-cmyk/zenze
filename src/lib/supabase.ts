@@ -1,5 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { getSupabasePublicConfig } from '../config/supabaseConfig';
+import {
+  getSupabaseConfigurationErrorMessage,
+  getSupabasePublicConfig,
+} from '../config/supabaseConfig';
 
 let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
@@ -73,8 +76,7 @@ export async function checkSupabaseLiveConnection(): Promise<SupabaseLiveConnect
         returnRequests: false,
         customerSupportTickets: false,
       },
-      error:
-        'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.',
+      error: getSupabaseConfigurationErrorMessage(),
     };
   }
 
