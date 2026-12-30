@@ -75,7 +75,7 @@ export function DirectReadyMadeOrderModal({
 
   const maxStockForSize = useMemo(() => {
     const match = availableSizes.find((s) => s.sizeCode === sizeCode);
-    return Math.max(1, Math.min(10, Number(match?.stockQty || 1)));
+    return Math.max(1, Math.min(99, Number(match?.stockQty || 1)));
   }, [availableSizes, sizeCode]);
 
   const [quantity, setQuantity] = useState<number>(1);

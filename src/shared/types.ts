@@ -100,6 +100,9 @@ export interface ProductVariant {
   productId: number;
   colorName: string;
   colorHex: string;
+  brand?: string;
+  fabricName?: string;
+  dressModel?: string;
   priceAdjustment: number;
   isEnabled: boolean;
   isOutOfStock: boolean;

@@ -191,6 +191,29 @@ export function CartCheckoutPage() {
       showToast(msg);
       return;
     }
+    const stockIssueItem = cart.find((c) => {
+      if (c.product.productType !== 'ready_to_ship') return false;
+      const v = c.product.variants.find((vr) => vr.id === c.variantId);
+      const inv = v?.inventory.find(
+        (i) => i.sizeCode === c.sizeCode && i.isEnabled !== false
+      );
+      return !v || !v.isEnabled || !inv || inv.stockQty <= 0 || c.quantity > inv.stockQty;
+    });
+    if (stockIssueItem) {
+      const v = stockIssueItem.product.variants.find((vr) => vr.id === stockIssueItem.variantId);
+      const inv = v?.inventory.find(
+        (i) => i.sizeCode === stockIssueItem.sizeCode && i.isEnabled !== false
+      );
+      const avail = inv ? Math.max(0, inv.stockQty) : 0;
+      const colorPart = stockIssueItem.colorName.trim() ? ` (${stockIssueItem.colorName.trim()}, Size ${stockIssueItem.sizeCode})` : ` (Size ${stockIssueItem.sizeCode})`;
+      const msg =
+        avail <= 0
+          ? `${stockIssueItem.product.name}${colorPart} is currently not available. Please remove it or choose another colour/size.`
+          : `Only ${avail} available in stock for ${stockIssueItem.product.name}${colorPart}. Please reduce quantity.`;
+      setError(msg);
+      showToast(msg);
+      return;
+    }
     if (!customerToken || !customerUser) {
       setAuthModalOpen(true);
       showToast('Please sign in or create an account to complete checkout.');
@@ -644,23 +667,46 @@ export function CartCheckoutPage() {
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    <div className="inline-flex items-center border border-[#E8E4DC] dark:border-[#27272C] rounded-md">
-                      <button
-                        type="button"
-                        onClick={() => updateCartQty(item.key, item.quantity - 1)}
-                        className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-2.5 text-xs font-mono-tabular">{item.quantity}</span>
-                      <button
-                        type="button"
-                        onClick={() => updateCartQty(item.key, item.quantity + 1)}
-                        className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    {(() => {
+                      const matchedVar = item.product.variants.find((vr) => vr.id === item.variantId);
+                      const matchedInv = matchedVar?.inventory.find(
+                        (i) => i.sizeCode === item.sizeCode && i.isEnabled !== false
+                      );
+                      const isReady = item.product.productType === 'ready_to_ship';
+                      const maxStock = isReady ? (matchedInv ? Math.max(0, matchedInv.stockQty) : 0) : 99;
+                      return (
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center border border-[#E8E4DC] dark:border-[#27272C] rounded-md">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(item.key, item.quantity - 1)}
+                              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-2.5 text-xs font-mono-tabular">{item.quantity}</span>
+                            <button
+                              type="button"
+                              disabled={isReady && item.quantity >= maxStock}
+                              onClick={() => updateCartQty(item.key, item.quantity + 1)}
+                              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {isReady && maxStock <= 0 && (
+                            <span className="text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                              Not Available
+                            </span>
+                          )}
+                          {isReady && maxStock > 0 && item.quantity >= maxStock && (
+                            <span className="text-[10px] font-medium text-[#B45309] dark:text-[#FCD34D]">
+                              Max stock ({maxStock})
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="flex flex-col items-end gap-0.5">
                       <div className="flex items-baseline gap-2">
                         {taskSpecialApplied && originalLineTotal > displayLineTotal && (

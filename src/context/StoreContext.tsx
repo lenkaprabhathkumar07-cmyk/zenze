@@ -1286,12 +1286,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         showToast(`${displayColor || item.product.name} is currently Out of Stock.`);
         return;
       }
-      const matchedInv = matchedVariant?.inventory.find((i) => i.sizeCode === item.sizeCode);
+      const matchedInv = matchedVariant?.inventory.find(
+        (i) => i.sizeCode === item.sizeCode && i.isEnabled !== false
+      );
       if (isReady && (!matchedInv || matchedInv.stockQty <= 0)) {
         showToast(
           displayColor
-            ? `Size ${item.sizeCode} in ${displayColor} is currently out of stock.`
-            : `Size ${item.sizeCode} is currently out of stock.`
+            ? `Size ${item.sizeCode} in ${displayColor} is currently not available.`
+            : `Size ${item.sizeCode} is currently not available.`
         );
         return;
       }
@@ -1442,9 +1444,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       let nextClampedQty = qty;
       if (targetItem && targetItem.product.productType === 'ready_to_ship') {
         const v = targetItem.product.variants.find((vr) => vr.id === targetItem.variantId);
-        const inv = v?.inventory.find((i) => i.sizeCode === targetItem.sizeCode);
+        const inv = v?.inventory.find(
+          (i) => i.sizeCode === targetItem.sizeCode && i.isEnabled !== false
+        );
         const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
-        if (maxStock > 0 && qty > maxStock) {
+        if (maxStock <= 0) {
+          const colorLabel = targetItem.colorName.trim();
+          showToast(
+            colorLabel
+              ? `Size ${targetItem.sizeCode} in ${colorLabel} is currently not available.`
+              : `Size ${targetItem.sizeCode} is currently not available.`
+          );
+          return;
+        }
+        if (qty > maxStock) {
           nextClampedQty = maxStock;
         }
       }
@@ -1453,7 +1466,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (c.key !== key) return c;
           if (c.product.productType === 'ready_to_ship') {
             const v = c.product.variants.find((vr) => vr.id === c.variantId);
-            const inv = v?.inventory.find((i) => i.sizeCode === c.sizeCode);
+            const inv = v?.inventory.find(
+              (i) => i.sizeCode === c.sizeCode && i.isEnabled !== false
+            );
             const maxStock = inv ? Math.max(0, inv.stockQty) : 0;
             if (maxStock > 0 && qty > maxStock) {
               const colorLabel = c.colorName.trim();

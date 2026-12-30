@@ -410,27 +410,39 @@ export async function fetchProductsFromSupabase(options?: {
     invByVariant.set(vId, list);
   }
 
+  const productMetaById = new Map<number, Record<string, unknown>>();
+  for (const row of prodRes.data || []) {
+    productMetaById.set(Number(row.id), parseJsonObject(row.metadata_json));
+  }
+
   const variantsByProduct = new Map<number, ProductVariant[]>();
   for (const v of varRes.data || []) {
     const vId = Number(v.id);
     const pId = Number(v.product_id);
+    const pMeta = productMetaById.get(pId) || {};
+    const rawVariantDetails = parseJsonObject(pMeta.variantDetails);
+    const vDetail = parseJsonObject(rawVariantDetails[String(vId)]);
     const inv = invByVariant.get(vId) || [];
     const totalStock = inv
       .filter((item) => item.isEnabled !== false)
       .reduce((acc, item) => acc + item.stockQty, 0);
     const jsonImgs = parseJsonArray<string>(v.images_json).filter((u) => typeof u === 'string' && u.trim());
     const vImgs = imagesByVariant.get(vId) || jsonImgs;
+    const isOut = inv.length > 0 ? totalStock <= 0 : Boolean(v.is_out_of_stock);
     const list = variantsByProduct.get(pId) || [];
     list.push({
       id: vId,
       productId: pId,
-      colorName: String(v.color_name || 'Standard'),
+      colorName: String(v.color_name || ''),
       colorHex: String(v.color_hex || '#141413'),
+      brand: typeof vDetail.brand === 'string' ? vDetail.brand : undefined,
+      fabricName: typeof vDetail.fabricName === 'string' ? vDetail.fabricName : undefined,
+      dressModel: typeof vDetail.dressModel === 'string' ? vDetail.dressModel : undefined,
       priceAdjustment: Number(v.price_adjustment || 0),
       isEnabled: v.is_enabled !== false,
-      isOutOfStock: Boolean(v.is_out_of_stock) || (inv.length > 0 && totalStock === 0),
+      isOutOfStock: isOut,
       totalStockQty: totalStock,
-      isAvailable: v.is_enabled !== false && !v.is_out_of_stock,
+      isAvailable: v.is_enabled !== false && !isOut,
       sortOrder: Number(v.sort_order || 0),
       images: vImgs,
       inventory: inv,
@@ -494,6 +506,12 @@ export async function fetchProductsFromSupabase(options?: {
       tasksEnabled: Boolean(row.tasks_enabled),
       taskCompletionPrice:
         row.task_completion_price != null ? Number(row.task_completion_price) : null,
+      ...(meta.dinoRewards && typeof meta.dinoRewards === 'object'
+        ? { dinoRewards: meta.dinoRewards as Product['dinoRewards'] }
+        : {}),
+      ...(meta.unlockDiscounts && typeof meta.unlockDiscounts === 'object'
+        ? { unlockDiscounts: meta.unlockDiscounts as Product['unlockDiscounts'] }
+        : {}),
       isPublished: Boolean(row.is_published),
       isTrending: Boolean(row.is_trending),
       isNewArrival: Boolean(row.is_new_arrival),
@@ -584,10 +602,15 @@ export interface SaveSupabaseProductInput {
   deliveryCharge: number;
   tasksEnabled?: boolean;
   taskCompletionPrice?: number | null;
+  dinoRewards?: Product['dinoRewards'];
+  unlockDiscounts?: Record<string, number>;
   variants: Array<{
     id?: number;
     colorName: string;
     colorHex: string;
+    brand?: string;
+    fabricName?: string;
+    dressModel?: string;
     priceAdjustment?: number;
     isEnabled?: boolean;
     isOutOfStock?: boolean;
@@ -610,6 +633,28 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
     });
     categoryId = fallbackCategory.id;
   }
+
+  let productId = input.existingProductId || 0;
+  let existingMeta: Record<string, unknown> = {};
+  if (productId > 0) {
+    const { data: existingRow, error: readMetaErr } = await client
+      .from('products')
+      .select('metadata_json')
+      .eq('id', productId)
+      .maybeSingle();
+    if (readMetaErr) {
+      throw new Error(formatCatalogError(readMetaErr, 'Unable to load existing product settings.'));
+    }
+    existingMeta = parseJsonObject(existingRow?.metadata_json);
+  }
+
+  const mergedMetaBase: Record<string, unknown> = {
+    ...existingMeta,
+    styleTags: input.styleTags || [],
+    estimatedStitchingDays: input.estimatedStitchingDays ?? 5,
+    ...(input.dinoRewards ? { dinoRewards: input.dinoRewards } : {}),
+    ...(input.unlockDiscounts ? { unlockDiscounts: input.unlockDiscounts } : {}),
+  };
 
   const baseRecord = {
     name: input.name.trim(),
@@ -636,13 +681,9 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
     is_best_seller: Boolean(input.isBestSeller),
     four_day_guarantee_enabled: input.fourDayGuaranteeEnabled !== false,
     approval_status: 'approved',
-    metadata_json: {
-      styleTags: input.styleTags || [],
-      estimatedStitchingDays: input.estimatedStitchingDays ?? 5,
-    },
+    metadata_json: mergedMetaBase,
   };
 
-  let productId = input.existingProductId || 0;
   if (productId > 0) {
     const { error } = await client.from('products').update(baseRecord).eq('id', productId);
     if (error) throw new Error(formatCatalogError(error, 'Unable to update product.'));
@@ -693,17 +734,25 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
   }
   const existingIds = new Set((existingVars || []).map((v) => Number(v.id)));
   const keptIds = new Set<number>();
+  const variantDetailsMap: Record<string, { brand: string; fabricName: string; dressModel: string }> = {};
 
   for (let idx = 0; idx < input.variants.length; idx += 1) {
     const v = input.variants[idx];
     const cleanImgs = (v.images || []).map((u) => u.trim()).filter(Boolean);
+    const invList = Array.isArray(v.inventory) ? v.inventory : [];
+    const enabledTotalStock = invList
+      .filter((inv) => inv.isEnabled !== false)
+      .reduce((sum, inv) => sum + Math.max(0, Math.floor(Number(inv.stockQty) || 0)), 0);
+    const computedOutOfStock =
+      invList.length > 0 ? enabledTotalStock <= 0 : Boolean(v.isOutOfStock);
+
     const variantPayload = {
       product_id: productId,
       color_name: v.colorName.trim() || `Color ${idx + 1}`,
       color_hex: v.colorHex || '#141413',
       price_adjustment: Number(v.priceAdjustment || 0),
       is_enabled: v.isEnabled !== false,
-      is_out_of_stock: Boolean(v.isOutOfStock),
+      is_out_of_stock: computedOutOfStock,
       sort_order: idx,
       images_json: cleanImgs,
     };
@@ -727,6 +776,17 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
       variantId = Number(data.id);
     }
     keptIds.add(variantId);
+
+    const cleanBrand = String(v.brand || '').trim();
+    const cleanFabric = String(v.fabricName || '').trim();
+    const cleanModel = String(v.dressModel || '').trim();
+    if (cleanBrand || cleanFabric || cleanModel) {
+      variantDetailsMap[String(variantId)] = {
+        brand: cleanBrand,
+        fabricName: cleanFabric,
+        dressModel: cleanModel,
+      };
+    }
 
     // Variant images
     const { error: delVarImgErr } = await client
@@ -753,9 +813,9 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
       }
     }
 
-    // Inventory upsert
-    if (Array.isArray(v.inventory) && v.inventory.length > 0) {
-      const invRows = v.inventory.map((inv) => ({
+    // Inventory upsert (isolated strictly to this variant_id)
+    if (invList.length > 0) {
+      const invRows = invList.map((inv) => ({
         product_id: productId,
         variant_id: variantId,
         size_code: inv.sizeCode.trim().toUpperCase(),
@@ -768,6 +828,20 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
         .upsert(invRows, { onConflict: 'variant_id,size_code' });
       if (invErr) throw new Error(formatCatalogError(invErr, 'Unable to save inventory.'));
     }
+  }
+
+  // Persist per-variant optional details keyed by real variant_id
+  const { error: metaUpdateErr } = await client
+    .from('products')
+    .update({
+      metadata_json: {
+        ...mergedMetaBase,
+        variantDetails: variantDetailsMap,
+      },
+    })
+    .eq('id', productId);
+  if (metaUpdateErr) {
+    throw new Error(formatCatalogError(metaUpdateErr, 'Unable to save extra colour details.'));
   }
 
   for (const oldId of existingIds) {

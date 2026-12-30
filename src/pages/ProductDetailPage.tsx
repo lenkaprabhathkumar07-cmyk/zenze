@@ -19,7 +19,9 @@ import { ProductCard } from '../components/ProductCard';
 import { ProductReturnPolicyCard } from '../components/ProductReturnPolicyCard';
 import { SmartImage } from '../components/SmartImage';
 import { useStore } from '../context/StoreContext';
+import { isSupabaseConfigured } from '../config/supabaseConfig';
 import { apiRequest, BACKEND_CONNECTED } from '../lib/api';
+import { fetchProductsFromSupabase } from '../lib/supabaseCatalog';
 import { formatDate, formatINR } from '../lib/format';
 import {
   CUSTOM_STITCHING_DELIVERY_POLICY_NOTE,
@@ -168,6 +170,44 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     setEditingMyReviewId(null);
     setEligiblePurchases([]);
     prevUnlockedRef.current = false;
+    if (isSupabaseConfigured()) {
+      let active = true;
+      fetchProductsFromSupabase({ includeUnpublished: false })
+        .then((all) => {
+          if (!active) return;
+          const matched = all.find((p) => p.slug === slug) || null;
+          if (!matched) {
+            setProduct(null);
+            return;
+          }
+          setProduct(matched);
+          setLiveBreakdown(matched.priceBreakdown || null);
+          recordRecentlyViewed(matched.id);
+          const isCust = matched.productType === 'custom_stitching';
+          const firstAvailIdx = matched.variants.findIndex(
+            (v) => v.isEnabled && !v.isOutOfStock && (isCust || v.inventory.some((i) => i.isEnabled !== false && i.stockQty > 0))
+          );
+          setSelectedVariantIdx(firstAvailIdx >= 0 ? firstAvailIdx : 0);
+          setSelectedImageIdx(0);
+          setSelectedSize('');
+          setQuantity(1);
+          setSizeError(null);
+        })
+        .catch((err: unknown) => {
+          if (!active) return;
+          setLoadError(
+            err instanceof Error ? err.message : 'Unable to load product details right now.'
+          );
+          setProduct(null);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+
     apiRequest<{ product: Product }>(`/api/products/${encodeURIComponent(slug)}`, {
       token: customerToken || undefined,
     })
@@ -391,7 +431,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
   const handleSelectColor = (idx: number) => {
     const v = product?.variants[idx];
-    if (!v || !isColorVariantAvailable(v)) return;
+    if (!v || !v.isEnabled) return;
+    if (product?.productType === 'custom_stitching' && !isColorVariantAvailable(v)) return;
     setSelectedVariantIdx(idx);
     setSelectedImageIdx(0);
     setActiveStudioSlot(null);
@@ -409,6 +450,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       } else if (product?.productType !== 'custom_stitching' && stillValid.stockQty > 0 && quantity > stillValid.stockQty) {
         setQuantity(stillValid.stockQty);
       }
+    } else {
+      setQuantity(1);
     }
   };
 
@@ -528,11 +571,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const readyMadeAvailableColors = !isCustom
     ? product.variants
         .map((variant, idx) => ({ variant, idx }))
-        .filter(({ variant }) => {
-          const hasUploadedImage =
-            Array.isArray(variant.images) && variant.images.some((u) => Boolean(u && u.trim()));
-          return hasUploadedImage && isColorVariantAvailable(variant);
-        })
+        .filter(({ variant }) => variant.isEnabled !== false)
     : [];
   const isSellingPriceMode =
     (breakdown.priceDisplayMode || product.priceDisplayMode) === 'selling_price';
@@ -550,6 +589,12 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       sizeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
+    const safeQty = isCustom ? Math.max(1, quantity) : Math.min(Math.max(1, stockCount), Math.max(1, quantity));
+    if (!isCustom && quantity > stockCount) {
+      setQuantity(safeQty);
+      showToast(`Only ${stockCount} left in stock${activeColorDisplayName ? ` for ${activeColorDisplayName}` : ''} (Size ${selectedSize}).`);
+      return;
+    }
     setSizeError(null);
     const chosenColorImage = activeVariant.images[selectedImageIdx] || activeVariant.images[0] || mainImage;
     addToCart({
@@ -559,8 +604,8 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       colorHex: activeVariant.colorHex,
       colorImage: chosenColorImage,
       sizeCode: selectedSize,
-      quantity,
-      fabricSelected: product.fabricName,
+      quantity: safeQty,
+      fabricSelected: activeVariant.fabricName?.trim() || product.fabricName,
       urgentStitching: false,
       premiumPackaging: false,
       customizationNotes,
@@ -737,10 +782,16 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                     <div className="flex flex-wrap items-center gap-2.5">
                       {readyMadeAvailableColors.map(({ variant, idx }) => {
                         const active = idx === selectedVariantIdx;
-                        const thumb = variant.images.find((u) => Boolean(u && u.trim())) || '';
+                        const variantAvailable = isColorVariantAvailable(variant);
+                        const thumb =
+                          variant.images.find((u) => Boolean(u && u.trim())) ||
+                          product.primaryImages.find((u) => Boolean(u && u.trim())) ||
+                          '';
                         const namedColor = variant.colorName.trim();
                         const ariaLabel = namedColor
-                          ? `Select colour ${namedColor}`
+                          ? variantAvailable
+                            ? `Select colour ${namedColor}`
+                            : `Select colour ${namedColor} — Out of Stock`
                           : `Select colour option ${idx + 1}`;
                         return (
                           <button
@@ -748,7 +799,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                             type="button"
                             aria-pressed={active}
                             aria-label={ariaLabel}
-                            title={namedColor || `Colour option ${idx + 1}`}
+                            title={namedColor ? (variantAvailable ? namedColor : `${namedColor} — Out of Stock`) : `Colour option ${idx + 1}`}
                             onClick={() => handleSelectColor(idx)}
                             className={`flex items-center gap-2 max-w-full rounded-lg border transition-all cursor-pointer ${
                               namedColor ? 'p-1 pr-2.5' : 'p-1'
@@ -756,7 +807,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                               active
                                 ? 'border-[#141413] dark:border-[#F5F3EE] ring-2 ring-[#8C1D2F]/35 dark:ring-[#E5C98B]/40 bg-[#FFFFFF] dark:bg-[#19191F]'
                                 : 'border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F]/60 bg-[#FAF9F7] dark:bg-[#121216]'
-                            }`}
+                            } ${!variantAvailable ? 'opacity-75' : ''}`}
                           >
                             <div
                               className={`${
@@ -770,14 +821,21 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                               />
                             </div>
                             {namedColor && (
-                              <span className="inline-flex items-center gap-1.5 min-w-0 text-left">
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
-                                  style={{ backgroundColor: variant.colorHex }}
-                                />
-                                <span className="text-xs font-medium truncate text-[#141413] dark:text-[#F5F3EE]">
-                                  {namedColor}
+                              <span className="flex flex-col items-start min-w-0 text-left">
+                                <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/20 shrink-0"
+                                    style={{ backgroundColor: variant.colorHex }}
+                                  />
+                                  <span className="text-xs font-medium truncate text-[#141413] dark:text-[#F5F3EE]">
+                                    {namedColor}
+                                  </span>
                                 </span>
+                                {!variantAvailable && (
+                                  <span className="text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                                    Out of Stock
+                                  </span>
+                                )}
                               </span>
                             )}
                           </button>
@@ -1212,12 +1270,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                 <span className="px-3 py-1.5 text-xs font-mono-tabular">{quantity}</span>
                 <button
                   type="button"
+                  disabled={!isCustom && Boolean(selectedSize) && quantity >= stockCount}
                   onClick={() =>
                     setQuantity((q) =>
                       Math.min(isCustom ? 5 : selectedSize ? Math.max(1, stockCount) : 5, q + 1)
                     )
                   }
-                  className="min-w-[40px] min-h-[40px] px-3 py-1.5 text-sm cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] px-3 py-1.5 text-sm cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                 >
                   +
                 </button>
@@ -1287,10 +1346,14 @@ export function ProductDetailPage({ slug }: { slug: string }) {
 
       {/* Complete Specifications & Craftsmanship Section */}
       {(() => {
+        const displayBrand = activeVariant?.brand?.trim() || product.brand?.trim() || '';
+        const displayFabric = activeVariant?.fabricName?.trim() || product.fabricName || '';
+        const displayModel = activeVariant?.dressModel?.trim() || product.dressModel || '';
         const specRows = [
+          ['Brand', displayBrand],
           ['Colour', activeColorDisplayName || product.variants[0]?.colorName?.trim() || ''],
-          ['Cloth / Fabric', product.fabricName],
-          ['Model', product.dressModel || ''],
+          ['Cloth / Fabric', displayFabric],
+          ['Model', displayModel],
           ['Composition', product.fabricComposition],
           ['Fabric Quality', product.fabricQuality],
           ['Dress Material', product.dressMaterial],

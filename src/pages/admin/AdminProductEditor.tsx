@@ -39,14 +39,15 @@ interface SizeStockRow {
 interface ExtraColorItem {
   key: string;
   variantId?: number;
-  imageUrl: string;
-  existingImages?: string[];
-  existingColorName?: string;
+  images: string[];
+  colorName: string;
+  brand: string;
+  fabricName: string;
+  dressModel: string;
   existingColorHex?: string;
   existingPriceAdjustment?: number;
   existingIsEnabled?: boolean;
   existingIsOutOfStock?: boolean;
-  existingInventory?: VariantInventory[];
   sizeRows: SizeStockRow[];
 }
 
@@ -281,7 +282,6 @@ export function AdminProductEditor({
   const [mainSizeRows, setMainSizeRows] = useState<SizeStockRow[]>(() =>
     buildSizeStockRows(primaryVariant?.inventory, !isEditing)
   );
-  const [editingExtraKey, setEditingExtraKey] = useState<string | null>(null);
 
   // 5. Details (Optional): Brand Name, Colour, Cloth / Fabric, Model (Optional)
   const [brand, setBrand] = useState(initialProduct?.brand || '');
@@ -289,25 +289,23 @@ export function AdminProductEditor({
   const [fabricName, setFabricName] = useState(initialProduct?.fabricName || '');
   const [dressModel, setDressModel] = useState(initialProduct?.dressModel || '');
 
-  // 6. Extra Colours (Optional): Upload Pictures
+  // 6. Extra Colours (Optional): Individual Details, Photos & Size/Stock Management
   const [extraColors, setExtraColors] = useState<ExtraColorItem[]>(() => {
     if (!initialProduct?.variants || initialProduct.variants.length <= 1) return [];
-    return initialProduct.variants
-      .slice(1)
-      .filter((v) => v.images && v.images.length > 0)
-      .map((v, idx) => ({
-        key: `existing-${v.id}-${idx}`,
-        variantId: v.id,
-        imageUrl: v.images[0],
-        existingImages: v.images,
-        existingColorName: v.colorName,
-        existingColorHex: v.colorHex,
-        existingPriceAdjustment: v.priceAdjustment,
-        existingIsEnabled: v.isEnabled,
-        existingIsOutOfStock: v.isOutOfStock,
-        existingInventory: v.inventory,
-        sizeRows: buildSizeStockRows(v.inventory, false),
-      }));
+    return initialProduct.variants.slice(1).map((v, idx) => ({
+      key: `existing-${v.id}-${idx}`,
+      variantId: v.id,
+      images: Array.isArray(v.images) ? v.images.filter((u) => Boolean(u && u.trim())) : [],
+      colorName: v.colorName || '',
+      brand: v.brand || '',
+      fabricName: v.fabricName || '',
+      dressModel: v.dressModel || '',
+      existingColorHex: v.colorHex,
+      existingPriceAdjustment: v.priceAdjustment,
+      existingIsEnabled: v.isEnabled,
+      existingIsOutOfStock: v.isOutOfStock,
+      sizeRows: buildSizeStockRows(v.inventory, false),
+    }));
   });
 
   const [saving, setSaving] = useState(false);
@@ -619,6 +617,10 @@ export function AdminProductEditor({
 
       const combinedPrimaryMedia = [...mainImages, ...dressVideos];
 
+      const mainEnabledStock = mainInvResult.inventory
+        .filter((inv) => inv.isEnabled !== false)
+        .reduce((sum, inv) => sum + inv.stockQty, 0);
+
       const mainVariantPayload = {
         id: primaryVariant?.id,
         colorName: color.trim(),
@@ -626,9 +628,12 @@ export function AdminProductEditor({
           primaryVariant?.colorHex && /^#[0-9A-Fa-f]{6}$/.test(primaryVariant.colorHex)
             ? primaryVariant.colorHex.toUpperCase()
             : '#141413',
+        brand: brand.trim(),
+        fabricName: fabricName.trim(),
+        dressModel: dressModel.trim(),
         priceAdjustment: primaryVariant?.priceAdjustment ?? 0,
         isEnabled: primaryVariant?.isEnabled ?? true,
-        isOutOfStock: primaryVariant?.isOutOfStock ?? false,
+        isOutOfStock: mainEnabledStock <= 0,
         images: combinedPrimaryMedia,
         inventory: mainInvResult.inventory,
       };
@@ -636,29 +641,36 @@ export function AdminProductEditor({
       const extraVariantPayloads = [];
       for (let i = 0; i < extraColors.length; i++) {
         const item = extraColors[i];
-        const extraInvResult = validateAndSerializeSizeRows(
-          item.sizeRows,
-          item.existingColorName?.trim() || `Extra colour #${i + 1}`
-        );
+        const label = item.colorName.trim() || `Extra Colour #${i + 1}`;
+        if (!item.colorName.trim()) {
+          setError(`Extra Colour #${i + 1}: Colour Name is required.`);
+          setSaving(false);
+          return;
+        }
+        const extraInvResult = validateAndSerializeSizeRows(item.sizeRows, label);
         if (extraInvResult.error || !extraInvResult.inventory) {
           setError(extraInvResult.error || 'Invalid extra colour stock values.');
           setSaving(false);
           return;
         }
+        const extraEnabledStock = extraInvResult.inventory
+          .filter((inv) => inv.isEnabled !== false)
+          .reduce((sum, inv) => sum + inv.stockQty, 0);
+        const cleanImgs = item.images.map((u) => u.trim()).filter(Boolean);
         extraVariantPayloads.push({
           id: item.variantId,
-          colorName: item.existingColorName?.trim() || '',
+          colorName: item.colorName.trim(),
           colorHex:
             item.existingColorHex && /^#[0-9A-Fa-f]{6}$/.test(item.existingColorHex)
               ? item.existingColorHex.toUpperCase()
               : '#141413',
+          brand: item.brand.trim(),
+          fabricName: item.fabricName.trim(),
+          dressModel: item.dressModel.trim(),
           priceAdjustment: item.existingPriceAdjustment ?? 0,
           isEnabled: item.existingIsEnabled ?? true,
-          isOutOfStock: item.existingIsOutOfStock ?? false,
-          images:
-            item.existingImages && item.existingImages.length > 0
-              ? [item.imageUrl, ...item.existingImages.filter((u) => u && u !== item.imageUrl)]
-              : [item.imageUrl],
+          isOutOfStock: extraEnabledStock <= 0,
+          images: cleanImgs,
           inventory: extraInvResult.inventory,
         });
       }
@@ -751,10 +763,15 @@ export function AdminProductEditor({
           deliveryCharge: numericDeliveryCharge,
           tasksEnabled: effectiveTasksEnabled,
           taskCompletionPrice: preservedTaskPrice,
+          dinoRewards: dinoRewardsPayload,
+          unlockDiscounts: unlockDiscountsPayload,
           variants: activeVariantsToSubmit.map((v) => ({
             id: v.id,
             colorName: v.colorName,
             colorHex: v.colorHex,
+            brand: v.brand,
+            fabricName: v.fabricName,
+            dressModel: v.dressModel,
             priceAdjustment: v.priceAdjustment,
             isEnabled: v.isEnabled,
             isOutOfStock: v.isOutOfStock,
@@ -1710,11 +1727,24 @@ export function AdminProductEditor({
           </div>
         </section>
 
-        {/* 5. Extra Colours (Optional): Upload Pictures only */}
-        <section className="space-y-3 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]">
-          <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
-            5. Extra Colours <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">(Optional)</span>
-          </h3>
+        {/* 5. Extra Colours (Optional): Individual Details, Photos & Size/Stock Management */}
+        <section
+          data-testid="admin-extra-colours-section"
+          className="space-y-4 pt-5 border-t border-[#E8E4DC] dark:border-[#27272C]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                5. Extra Colours{' '}
+                <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">
+                  (Optional · {extraColors.length})
+                </span>
+              </h3>
+              <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97] mt-0.5">
+                Each extra colour has its own details, photos, enabled sizes, and independent stock quantities.
+              </p>
+            </div>
+          </div>
 
           {uploadQueue.filter((q) => q.section === 'extra').length > 0 && (
             <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
@@ -1738,144 +1768,393 @@ export function AdminProductEditor({
             </div>
           )}
 
-          <div className="flex flex-wrap items-start gap-3">
-            {extraColors.map((item, idx) => {
-              const isExpanded = editingExtraKey === item.key;
-              return (
-                <div key={item.key} className="space-y-1.5">
-                  <div className="relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]">
-                    <SmartImage
-                      src={getDisplayMediaUrl(item.imageUrl)}
-                      fallbackSrc={item.imageUrl}
-                      alt={`Extra colour ${idx + 1}`}
-                      showLoading
-                      showErrorMessage
-                      className="w-full h-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      title="Remove image"
-                      aria-label="Remove image"
-                      onClick={() => {
-                        setExtraColors((prev) => prev.filter((entry) => entry.key !== item.key));
-                        if (editingExtraKey === item.key) setEditingExtraKey(null);
-                      }}
-                      className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditingExtraKey(isExpanded ? null : item.key)}
-                    className="w-24 text-[10px] font-medium px-1.5 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] hover:border-[#8C1D2F] cursor-pointer truncate"
+          {extraColors.length > 0 && (
+            <div className="space-y-4">
+              {extraColors.map((item, idx) => {
+                const colourTotalStock = item.sizeRows.reduce(
+                  (sum, r) =>
+                    sum + (r.isEnabled ? Math.max(0, Math.floor(Number(r.stockQty) || 0)) : 0),
+                  0
+                );
+                const enabledCount = item.sizeRows.filter((r) => r.isEnabled).length;
+                const displayTitle = item.colorName.trim() || `Extra Colour #${idx + 1}`;
+                const updateCard = (updater: (entry: ExtraColorItem) => ExtraColorItem) => {
+                  setExtraColors((prev) =>
+                    prev.map((entry) => (entry.key === item.key ? updater(entry) : entry))
+                  );
+                };
+
+                return (
+                  <div
+                    key={item.key}
+                    data-testid={`admin-extra-colour-card-${idx}`}
+                    className="p-4 sm:p-5 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-5"
                   >
-                    {isExpanded ? 'Hide Sizes' : `Sizes (${item.sizeRows.filter((r) => r.isEnabled).length})`}
-                  </button>
-                </div>
-              );
-            })}
-
-            <label className="inline-flex flex-col items-center justify-center gap-1.5 w-24 h-28 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-2 transition-colors">
-              <Upload className="w-4 h-4" />
-              <span className="text-[11px] font-medium leading-tight">
-                {hasActiveExtraUploads ? 'Uploading...' : 'Upload Pictures'}
-              </span>
-              <input
-                type="file"
-                multiple
-                accept={ALLOWED_IMAGE_ACCEPT}
-                className="hidden"
-                onChange={async (e) => {
-                  const files = Array.from(e.target.files || []);
-                  e.target.value = '';
-                  if (files.length === 0) return;
-                  await enqueueFiles(files, 'extra', 'extra-colors', (url) => {
-                    setExtraColors((prev) => [
-                      ...prev,
-                      {
-                        key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                        imageUrl: url,
-                        sizeRows: buildSizeStockRows(undefined, true),
-                      },
-                    ]);
-                  });
-                }}
-              />
-            </label>
-          </div>
-
-          {editingExtraKey && (() => {
-            const target = extraColors.find((c) => c.key === editingExtraKey);
-            if (!target) return null;
-            return (
-              <div className="p-3.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-2.5">
-                <p className="text-xs font-semibold">
-                  Size &amp; Stock for {target.existingColorName?.trim() || 'Extra Colour'}
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                  {target.sizeRows.map((row) => (
-                    <div
-                      key={row.sizeCode}
-                      className={`p-2 rounded border ${
-                        !row.isEnabled
-                          ? 'border-[#E8E4DC] dark:border-[#27272C] opacity-60'
-                          : 'border-[#D9D4CA] dark:border-[#32323A] bg-white dark:bg-[#16161A]'
-                      }`}
-                    >
-                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer mb-1.5">
-                        <input
-                          type="checkbox"
-                          checked={row.isEnabled}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setExtraColors((prev) =>
-                              prev.map((c) =>
-                                c.key === target.key
-                                  ? {
-                                      ...c,
-                                      sizeRows: c.sizeRows.map((r) =>
-                                        r.sizeCode === row.sizeCode ? { ...r, isEnabled: checked } : r
-                                      ),
-                                    }
-                                  : c
-                              )
-                            );
-                          }}
-                          className="accent-[#8C1D2F]"
-                        />
-                        <span>{row.sizeCode}</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        disabled={!row.isEnabled}
-                        value={row.stockQty}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val !== '' && !/^\d+$/.test(val)) return;
-                          setExtraColors((prev) =>
-                            prev.map((c) =>
-                              c.key === target.key
-                                ? {
-                                    ...c,
-                                    sizeRows: c.sizeRows.map((r) =>
-                                      r.sizeCode === row.sizeCode ? { ...r, stockQty: val } : r
-                                    ),
-                                  }
-                                : c
-                            )
-                          );
-                        }}
-                        className="w-full px-2 py-1 text-xs font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-transparent disabled:opacity-50"
-                      />
+                    {/* Card Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4DC] dark:border-[#27272C]">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                        <span className="text-sm font-semibold text-[#141413] dark:text-[#F5F3EE] truncate">
+                          {displayTitle}
+                        </span>
+                        <span
+                          className={`text-[11px] font-mono-tabular font-semibold px-2 py-0.5 rounded ${
+                            colourTotalStock === 0
+                              ? 'bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5]'
+                              : 'bg-[#DCFCE7] dark:bg-[#14532D] text-[#166534] dark:text-[#86EFAC]'
+                          }`}
+                        >
+                          Total Stock: {colourTotalStock} {colourTotalStock === 1 ? 'unit' : 'units'}
+                        </span>
+                        <span className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                          {enabledCount} {enabledCount === 1 ? 'size' : 'sizes'} enabled
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExtraColors((prev) => prev.filter((entry) => entry.key !== item.key))
+                        }
+                        className="px-2.5 py-1 text-[11px] font-medium text-[#991B1B] dark:text-[#FCA5A5] border border-[#DC2626]/35 hover:bg-[#FEE2E2] dark:hover:bg-[#451A1A] rounded-md cursor-pointer transition-colors"
+                      >
+                        Remove Colour
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </div>
-            );
-          })()}
+
+                    {/* Colour Photos */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          Colour Photos{' '}
+                          <span className="font-normal text-[#6B6862] dark:text-[#A39F97]">
+                            ({item.images.length})
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-[#6B6862] dark:text-[#A39F97]">
+                          JPG, JPEG, PNG, WEBP, GIF, AVIF, BMP, TIFF
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-start gap-2.5">
+                        {item.images.map((imgUrl, imgIdx) => (
+                          <div
+                            key={`${item.key}-${imgUrl}-${imgIdx}`}
+                            className="relative w-20 h-24 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]"
+                          >
+                            <SmartImage
+                              src={getDisplayMediaUrl(imgUrl)}
+                              fallbackSrc={imgUrl}
+                              alt={`${displayTitle} photo ${imgIdx + 1}`}
+                              showLoading
+                              showErrorMessage
+                              className="w-full h-full object-cover"
+                            />
+                            {imgIdx === 0 ? (
+                              <span className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[9px] text-center py-0.5 font-medium">
+                                Main
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCard((entry) => ({
+                                    ...entry,
+                                    images: [
+                                      imgUrl,
+                                      ...entry.images.filter((_, i) => i !== imgIdx),
+                                    ],
+                                  }))
+                                }
+                                className="absolute bottom-0 inset-x-0 bg-black/60 hover:bg-black/85 text-white text-[9px] text-center py-0.5 cursor-pointer"
+                              >
+                                Set Main
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Remove photo"
+                              aria-label="Remove photo"
+                              onClick={() =>
+                                updateCard((entry) => ({
+                                  ...entry,
+                                  images: entry.images.filter((_, i) => i !== imgIdx),
+                                }))
+                              }
+                              className="absolute top-1 right-1 bg-black/75 hover:bg-[#DC2626] text-white rounded-full w-4 h-4 inline-flex items-center justify-center text-[10px] leading-none cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+
+                        <label className="inline-flex flex-col items-center justify-center gap-1 w-20 h-24 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-white dark:bg-[#16161A] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-center px-1.5 transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span className="text-[10px] font-medium leading-tight">
+                            {hasActiveExtraUploads ? 'Uploading...' : 'Add Photos'}
+                          </span>
+                          <input
+                            type="file"
+                            multiple
+                            accept={ALLOWED_IMAGE_ACCEPT}
+                            className="hidden"
+                            onChange={async (e) => {
+                              const files = Array.from(e.target.files || []);
+                              e.target.value = '';
+                              if (files.length === 0) return;
+                              await enqueueFiles(
+                                files,
+                                'extra',
+                                `extra-card-${item.key}`,
+                                (url) => {
+                                  updateCard((entry) => ({
+                                    ...entry,
+                                    images: entry.images.includes(url)
+                                      ? entry.images
+                                      : [...entry.images, url],
+                                  }));
+                                }
+                              );
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Extra Colour Details */}
+                    <div className="space-y-2.5 pt-4 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                      <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                        Colour Details
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                          <label
+                            htmlFor={`extra-colour-name-${item.key}`}
+                            className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1"
+                          >
+                            Colour Name <span className="text-[#DC2626]">*</span>
+                          </label>
+                          <input
+                            id={`extra-colour-name-${item.key}`}
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={item.colorName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateCard((entry) => ({ ...entry, colorName: val }));
+                            }}
+                            placeholder="e.g. Navy Blue, Olive"
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor={`extra-colour-brand-${item.key}`}
+                            className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1"
+                          >
+                            Brand Name <span className="font-normal text-[#8E877B]">(Optional)</span>
+                          </label>
+                          <input
+                            id={`extra-colour-brand-${item.key}`}
+                            type="text"
+                            maxLength={80}
+                            value={item.brand}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateCard((entry) => ({ ...entry, brand: val }));
+                            }}
+                            placeholder="e.g. Raymond, Fabindia"
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor={`extra-colour-fabric-${item.key}`}
+                            className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1"
+                          >
+                            Cloth / Fabric
+                          </label>
+                          <input
+                            id={`extra-colour-fabric-${item.key}`}
+                            type="text"
+                            maxLength={100}
+                            value={item.fabricName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateCard((entry) => ({ ...entry, fabricName: val }));
+                            }}
+                            placeholder="e.g. Pure Cotton, Silk"
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor={`extra-colour-model-${item.key}`}
+                            className="block text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] mb-1"
+                          >
+                            Model <span className="font-normal text-[#8E877B]">(Optional)</span>
+                          </label>
+                          <input
+                            id={`extra-colour-model-${item.key}`}
+                            type="text"
+                            maxLength={100}
+                            value={item.dressModel}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateCard((entry) => ({ ...entry, dressModel: val }));
+                            }}
+                            placeholder="e.g. Slim Fit, A-Line"
+                            className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Individual Size & Stock Management */}
+                    <div className="space-y-2.5 pt-4 border-t border-[#E8E4DC] dark:border-[#27272C]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold text-[#141413] dark:text-[#F5F3EE]">
+                          Size &amp; Stock Management
+                        </h4>
+                        <span className="text-[11px] font-mono-tabular text-[#57544F] dark:text-[#B5B0A8]">
+                          Enabled Total:{' '}
+                          <strong className="text-[#141413] dark:text-[#F5F3EE]">
+                            {colourTotalStock}
+                          </strong>{' '}
+                          units
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {item.sizeRows.map((row) => {
+                          const qtyNum = Math.max(0, Math.floor(Number(row.stockQty) || 0));
+                          const isZero = row.isEnabled && qtyNum === 0;
+                          return (
+                            <div
+                              key={row.sizeCode}
+                              data-testid={`extra-colour-${idx}-size-row-${row.sizeCode}`}
+                              className={`p-3 rounded-lg border transition-colors ${
+                                !row.isEnabled
+                                  ? 'border-[#E8E4DC] dark:border-[#27272C] bg-[#F5F4F0]/70 dark:bg-[#101014] opacity-75'
+                                  : isZero
+                                    ? 'border-[#DC2626]/40 bg-[#FEF2F2]/60 dark:bg-[#2A1418]/40'
+                                    : 'border-[#D9D4CA] dark:border-[#32323A] bg-white dark:bg-[#16161A]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-2">
+                                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={row.isEnabled}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      updateCard((entry) => ({
+                                        ...entry,
+                                        sizeRows: entry.sizeRows.map((r) =>
+                                          r.sizeCode === row.sizeCode
+                                            ? { ...r, isEnabled: checked }
+                                            : r
+                                        ),
+                                      }));
+                                    }}
+                                    className="w-4 h-4 accent-[#8C1D2F] cursor-pointer"
+                                  />
+                                  <span className="font-mono-tabular text-sm font-bold text-[#141413] dark:text-[#F5F3EE]">
+                                    {row.sizeCode}
+                                  </span>
+                                </label>
+                                <span
+                                  className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                                    !row.isEnabled
+                                      ? 'bg-[#E8E4DC] dark:bg-[#27272C] text-[#6B6862] dark:text-[#A39F97]'
+                                      : isZero
+                                        ? 'bg-[#FEE2E2] dark:bg-[#451A1A] text-[#991B1B] dark:text-[#FCA5A5]'
+                                        : 'bg-[#DCFCE7] dark:bg-[#14532D] text-[#166534] dark:text-[#86EFAC]'
+                                  }`}
+                                >
+                                  {!row.isEnabled
+                                    ? 'Hidden'
+                                    : isZero
+                                      ? '0 – Not Avail.'
+                                      : 'Available'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <label
+                                  htmlFor={`extra-${item.key}-size-qty-${row.sizeCode}`}
+                                  className="text-[11px] text-[#6B6862] dark:text-[#A39F97] shrink-0"
+                                >
+                                  Stock Qty
+                                </label>
+                                <input
+                                  id={`extra-${item.key}-size-qty-${row.sizeCode}`}
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  disabled={!row.isEnabled}
+                                  value={row.stockQty}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (val !== '' && !/^\d+$/.test(val)) return;
+                                    updateCard((entry) => ({
+                                      ...entry,
+                                      sizeRows: entry.sizeRows.map((r) =>
+                                        r.sizeCode === row.sizeCode ? { ...r, stockQty: val } : r
+                                      ),
+                                    }));
+                                  }}
+                                  placeholder="0"
+                                  className="w-full px-2.5 py-1.5 text-sm font-mono-tabular rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] disabled:opacity-50"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <label className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg border border-dashed border-[#141413]/40 dark:border-[#F5F3EE]/40 hover:border-[#8C1D2F] dark:hover:border-[#E06D7E] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] cursor-pointer text-xs font-medium transition-colors">
+            <Upload className="w-4 h-4" />
+            <span>
+              {hasActiveExtraUploads
+                ? 'Uploading Extra Colour...'
+                : extraColors.length > 0
+                  ? 'Upload Pictures to Add Another Colour'
+                  : 'Upload Pictures'}
+            </span>
+            <input
+              type="file"
+              multiple
+              accept={ALLOWED_IMAGE_ACCEPT}
+              className="hidden"
+              onChange={async (e) => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (files.length === 0) return;
+                await enqueueFiles(files, 'extra', 'extra-colors', (url) => {
+                  setExtraColors((prev) => [
+                    ...prev,
+                    {
+                      key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                      images: [url],
+                      colorName: '',
+                      brand: '',
+                      fabricName: '',
+                      dressModel: '',
+                      sizeRows: buildSizeStockRows(undefined, true),
+                    },
+                  ]);
+                });
+              }}
+            />
+          </label>
         </section>
       </div>
 
