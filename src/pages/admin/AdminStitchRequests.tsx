@@ -32,7 +32,18 @@ import {
   type DesignDetailsDraft,
 } from '../../components/admin/DesignDetailsEditor';
 import { SmartImage } from '../../components/SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchAdminStitchRequestsFromSupabase,
+  updateAdminStitchRequestInSupabase,
+} from '../../lib/supabaseAdmin';
+import {
+  createTailorDesignInSupabase,
+  deleteTailorDesignFromSupabase,
+  fetchTailorDesignsFromSupabase,
+  updateTailorDesignInSupabase,
+} from '../../lib/supabaseCatalog';
 import { filterApprovedStitchingDesigns } from '../../shared/approvedCatalogue';
 import { formatDate, formatINR } from '../../lib/format';
 import type {
@@ -201,18 +212,28 @@ export function AdminStitchRequests({
     setLoading(true);
     setError(null);
     try {
-      const [reqRes, desRes] = await Promise.all([
-        apiRequest<{ requests: TailorDesignBookingRecord[] }>('/api/admin/stitch-requests', {
-          token,
-        }),
-        apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
-          token,
-        }),
-      ]);
-      const loadedRequests = Array.isArray(reqRes.requests) ? reqRes.requests : [];
-      const loadedDesigns = filterApprovedStitchingDesigns(
-        Array.isArray(desRes.designs) ? desRes.designs : []
-      );
+      let loadedRequests: TailorDesignBookingRecord[];
+      let rawDesigns: TailorDesignRecord[];
+      if (isSupabaseConfigured()) {
+        const [sbReqs, sbDesigns] = await Promise.all([
+          fetchAdminStitchRequestsFromSupabase(),
+          fetchTailorDesignsFromSupabase({ includeInactive: true }),
+        ]);
+        loadedRequests = sbReqs as unknown as TailorDesignBookingRecord[];
+        rawDesigns = sbDesigns;
+      } else {
+        const [reqRes, desRes] = await Promise.all([
+          apiRequest<{ requests: TailorDesignBookingRecord[] }>('/api/admin/stitch-requests', {
+            token,
+          }),
+          apiRequest<{ designs: TailorDesignRecord[] }>('/api/admin/tailor-designs', {
+            token,
+          }),
+        ]);
+        loadedRequests = Array.isArray(reqRes.requests) ? reqRes.requests : [];
+        rawDesigns = Array.isArray(desRes.designs) ? desRes.designs : [];
+      }
+      const loadedDesigns = filterApprovedStitchingDesigns(rawDesigns);
       setRequests(loadedRequests);
       setDesigns(loadedDesigns);
       setDrafts((prev) => {
@@ -316,29 +337,44 @@ export function AdminStitchRequests({
     setFeedback(null);
     setError(null);
     try {
-      const res = await apiRequest<{ request: TailorDesignBookingRecord }>(
-        `/api/admin/stitch-requests/${req.id}`,
-        {
-          method: 'PUT',
-          token,
-          body: {
+      const updatedRequest = isSupabaseConfigured()
+        ? ((await updateAdminStitchRequestInSupabase(req.id, {
             status: nextStatus,
             agreedPrice: draft.agreedPrice === '' ? null : Number(draft.agreedPrice),
-            estimatedDeliveryDays: Number(draft.estimatedDeliveryDays) || 10,
             tailorDesignId: draft.tailorDesignId,
             colorPreference: draft.colorPreference,
             fabricPreference: draft.fabricPreference,
             requiredDate: draft.requiredDate,
             specialInstructions: draft.specialInstructions,
             internalNotes: draft.internalNotes,
-            measurements: draft.measurements,
-            deliveryAddress: draft.deliveryAddress,
-          },
-        }
-      );
-      setRequests((prev) => prev.map((item) => (item.id === req.id ? res.request : item)));
-      setDrafts((prev) => ({ ...prev, [req.id]: buildInitialDraft(res.request) }));
-      setFeedback(`Updated request ${res.request.bookingNumber} (${res.request.status}).`);
+            measurements: draft.measurements as unknown as Record<string, unknown>,
+            deliveryAddress: draft.deliveryAddress as unknown as Record<string, unknown>,
+          })) as unknown as TailorDesignBookingRecord)
+        : (
+            await apiRequest<{ request: TailorDesignBookingRecord }>(
+              `/api/admin/stitch-requests/${req.id}`,
+              {
+                method: 'PUT',
+                token,
+                body: {
+                  status: nextStatus,
+                  agreedPrice: draft.agreedPrice === '' ? null : Number(draft.agreedPrice),
+                  estimatedDeliveryDays: Number(draft.estimatedDeliveryDays) || 10,
+                  tailorDesignId: draft.tailorDesignId,
+                  colorPreference: draft.colorPreference,
+                  fabricPreference: draft.fabricPreference,
+                  requiredDate: draft.requiredDate,
+                  specialInstructions: draft.specialInstructions,
+                  internalNotes: draft.internalNotes,
+                  measurements: draft.measurements,
+                  deliveryAddress: draft.deliveryAddress,
+                },
+              }
+            )
+          ).request;
+      setRequests((prev) => prev.map((item) => (item.id === req.id ? updatedRequest : item)));
+      setDrafts((prev) => ({ ...prev, [req.id]: buildInitialDraft(updatedRequest) }));
+      setFeedback(`Updated request ${updatedRequest.bookingNumber} (${updatedRequest.status}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update request.');
     } finally {
@@ -357,6 +393,11 @@ export function AdminStitchRequests({
     setFeedback(null);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        throw new Error(
+          'Automated booking-to-order conversion requires a server-side Supabase RPC/Edge Function. Save the status as "Order Confirmed" on this request and manage payment in Orders.'
+        );
+      }
       // Persist latest draft state with Order Confirmed before creating order
       await apiRequest(`/api/admin/stitch-requests/${req.id}`, {
         method: 'PUT',
@@ -430,29 +471,34 @@ export function AdminStitchRequests({
     setFeedback(null);
     setError(null);
     try {
-      const res = await apiRequest<{ design: TailorDesignRecord }>(
-        `/api/admin/tailor-designs/${design.id}`,
-        {
-          method: 'PUT',
-          token,
-          body: {
-            approvalStatus,
-            isActive,
-            approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
-            tasksEnabled: tasksOn,
-            taskCompletionPrice: tasksOn ? specialNum : null,
-          },
-        }
-      );
-      setDesigns((prev) => prev.map((d) => (d.id === design.id ? res.design : d)));
-      setDesignTasksEnabled((prev) => ({ ...prev, [design.id]: Boolean(res.design.tasksEnabled) }));
+      const reviewPayload = {
+        approvalStatus,
+        isActive,
+        approvalNotes: reviewNotes[design.id] ?? design.approvalNotes ?? '',
+        tasksEnabled: tasksOn,
+        taskCompletionPrice: tasksOn ? specialNum : null,
+      };
+      const updatedDesign = isSupabaseConfigured()
+        ? await updateTailorDesignInSupabase(design.id, reviewPayload)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>(
+              `/api/admin/tailor-designs/${design.id}`,
+              {
+                method: 'PUT',
+                token,
+                body: reviewPayload,
+              }
+            )
+          ).design;
+      setDesigns((prev) => prev.map((d) => (d.id === design.id ? updatedDesign : d)));
+      setDesignTasksEnabled((prev) => ({ ...prev, [design.id]: Boolean(updatedDesign.tasksEnabled) }));
       setDesignSpecialPrices((prev) => ({
         ...prev,
-        [design.id]: res.design.taskCompletionPrice != null ? String(res.design.taskCompletionPrice) : '',
+        [design.id]: updatedDesign.taskCompletionPrice != null ? String(updatedDesign.taskCompletionPrice) : '',
       }));
       await onRefresh();
       setFeedback(
-        `Design "${design.title}" updated (${approvalStatus}${isActive ? ', Active' : ', Inactive'} · Tasks & Games: ${res.design.tasksEnabled ? 'YES' : 'NO'}).`
+        `Design "${design.title}" updated (${approvalStatus}${isActive ? ', Active' : ', Inactive'} · Tasks & Games: ${updatedDesign.tasksEnabled ? 'YES' : 'NO'}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update tailor design.');
@@ -466,10 +512,14 @@ export function AdminStitchRequests({
     setFeedback(null);
     setError(null);
     try {
-      await apiRequest(`/api/admin/tailor-designs/${design.id}`, {
-        method: 'DELETE',
-        token,
-      });
+      if (isSupabaseConfigured()) {
+        await deleteTailorDesignFromSupabase(design.id);
+      } else {
+        await apiRequest(`/api/admin/tailor-designs/${design.id}`, {
+          method: 'DELETE',
+          token,
+        });
+      }
       setDesigns((prev) => prev.filter((d) => d.id !== design.id));
       await onRefresh();
       setFeedback(`Deleted tailor design "${design.title}".`);
@@ -524,27 +574,32 @@ export function AdminStitchRequests({
     setError(null);
     try {
       const detailsPayload = serializeDesignDetailsPayload(newDesignDetails);
-      const res = await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
-        method: 'POST',
-        token,
-        body: {
-          title: newDesignTitle.trim(),
-          categoryName: newDesignCategory.trim() || 'Bespoke Dress',
-          dressType: newDesignCategory.trim() || 'Bespoke Dress',
-          department: newDesignDept,
-          description: newDesignDesc.trim(),
-          fabricPrice: 0,
-          stitchingCharges: totalNum,
-          totalPrice: totalNum,
-          estimatedDeliveryDays: Math.max(1, Number(newDesignDays) || 10),
-          images: newDesignImages,
-          approvalStatus: 'approved',
-          isActive: true,
-          ...detailsPayload,
-          fabricType: detailsPayload.fabricType || newDesignFabric.trim(),
-        },
-      });
-      setDesigns((prev) => [res.design, ...prev]);
+      const createBody = {
+        title: newDesignTitle.trim(),
+        categoryName: newDesignCategory.trim() || 'Bespoke Dress',
+        dressType: newDesignCategory.trim() || 'Bespoke Dress',
+        department: newDesignDept,
+        description: newDesignDesc.trim(),
+        fabricPrice: 0,
+        stitchingCharges: totalNum,
+        totalPrice: totalNum,
+        estimatedDeliveryDays: Math.max(1, Number(newDesignDays) || 10),
+        images: newDesignImages,
+        approvalStatus: 'approved',
+        isActive: true,
+        ...detailsPayload,
+        fabricType: detailsPayload.fabricType || newDesignFabric.trim(),
+      };
+      const createdDesign = isSupabaseConfigured()
+        ? await createTailorDesignInSupabase(createBody)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>('/api/admin/tailor-designs', {
+              method: 'POST',
+              token,
+              body: createBody,
+            })
+          ).design;
+      setDesigns((prev) => [createdDesign, ...prev]);
       setNewDesignTitle('');
       setNewDesignDesc('');
       setNewDesignFabric('');
@@ -554,7 +609,7 @@ export function AdminStitchRequests({
       setNewDesignDetails(createEmptyDesignDetailsDraft());
       setShowNewDesignForm(false);
       await onRefresh();
-      setFeedback(`Uploaded and published stitching design "${res.design.title}".`);
+      setFeedback(`Uploaded and published stitching design "${createdDesign.title}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to publish stitching design.');
     } finally {
@@ -627,31 +682,36 @@ export function AdminStitchRequests({
     try {
       const cat = editDesignDraft.categoryName.trim() || 'Bespoke Dress';
       const detailsPayload = serializeDesignDetailsPayload(editDesignDraft.details);
-      const res = await apiRequest<{ design: TailorDesignRecord }>(
-        `/api/admin/tailor-designs/${designId}`,
-        {
-          method: 'PUT',
-          token,
-          body: {
-            title: editDesignDraft.title.trim(),
-            categoryName: cat,
-            dressType: cat,
-            department: editDesignDraft.department,
-            fabricPrice: 0,
-            stitchingCharges: totalNum,
-            totalPrice: totalNum,
-            estimatedDeliveryDays: Math.max(1, Number(editDesignDraft.estimatedDeliveryDays) || 10),
-            description: editDesignDraft.description.trim(),
-            images: editDesignDraft.images,
-            ...detailsPayload,
-          },
-        }
-      );
-      setDesigns((prev) => prev.map((d) => (d.id === designId ? res.design : d)));
+      const updateBody = {
+        title: editDesignDraft.title.trim(),
+        categoryName: cat,
+        dressType: cat,
+        department: editDesignDraft.department,
+        fabricPrice: 0,
+        stitchingCharges: totalNum,
+        totalPrice: totalNum,
+        estimatedDeliveryDays: Math.max(1, Number(editDesignDraft.estimatedDeliveryDays) || 10),
+        description: editDesignDraft.description.trim(),
+        images: editDesignDraft.images,
+        ...detailsPayload,
+      };
+      const updatedDesign = isSupabaseConfigured()
+        ? await updateTailorDesignInSupabase(designId, updateBody)
+        : (
+            await apiRequest<{ design: TailorDesignRecord }>(
+              `/api/admin/tailor-designs/${designId}`,
+              {
+                method: 'PUT',
+                token,
+                body: updateBody,
+              }
+            )
+          ).design;
+      setDesigns((prev) => prev.map((d) => (d.id === designId ? updatedDesign : d)));
       setEditingDesignId(null);
       setEditDesignDraft(null);
       await onRefresh();
-      setFeedback(`Updated stitching dress design "${res.design.title}".`);
+      setFeedback(`Updated stitching dress design "${updatedDesign.title}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update stitching design.');
     } finally {

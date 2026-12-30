@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Mail, PhoneCall, ShieldCheck } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchSupportSettingsFromSupabase,
+  saveSupportSettingsToSupabase,
+} from '../../lib/supabaseAdmin';
 import type { SupportCenterSettings } from '../../shared/types';
 
 interface Props {
@@ -19,6 +24,24 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
+      if (isSupabaseConfigured()) {
+        const cfg = await fetchSupportSettingsFromSupabase();
+        const phone = cfg.supportPhone || '';
+        const email = cfg.supportEmail || '';
+        const dialable = phone.replace(/[^\d+]/g, '');
+        setSupportPhone(phone);
+        setSupportEmail(email);
+        setLivePreview({
+          supportPhone: phone,
+          supportEmail: email,
+          supportEnabled: Boolean(phone || email),
+          supportHours: '',
+          supportNote: '',
+          isCallable: /^\+?[0-9]{7,15}$/.test(dialable),
+          dialablePhone: dialable,
+        });
+        return;
+      }
       const res = await apiRequest<{ supportSettings: SupportCenterSettings }>('/api/admin/support-settings', {
         token,
       });
@@ -26,6 +49,11 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
       setSupportPhone(cfg.supportPhone || '');
       setSupportEmail(cfg.supportEmail || '');
       setLivePreview(cfg);
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load Customer Care Settings.',
+      });
     } finally {
       setLoading(false);
     }
@@ -63,15 +91,33 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
 
     setSaving(true);
     try {
-      const res = await apiRequest<{ supportSettings: SupportCenterSettings }>('/api/admin/support-settings', {
-        method: 'PUT',
-        token,
-        body: {
+      let saved: SupportCenterSettings;
+      if (isSupabaseConfigured()) {
+        const res = await saveSupportSettingsToSupabase({
           supportPhone: trimmedPhone,
           supportEmail: trimmedEmail,
-        },
-      });
-      const saved = res.supportSettings;
+        });
+        const dialable = res.supportPhone.replace(/[^\d+]/g, '');
+        saved = {
+          supportPhone: res.supportPhone,
+          supportEmail: res.supportEmail,
+          supportEnabled: Boolean(res.supportPhone || res.supportEmail),
+          supportHours: '',
+          supportNote: '',
+          isCallable: /^\+?[0-9]{7,15}$/.test(dialable),
+          dialablePhone: dialable,
+        };
+      } else {
+        const res = await apiRequest<{ supportSettings: SupportCenterSettings }>('/api/admin/support-settings', {
+          method: 'PUT',
+          token,
+          body: {
+            supportPhone: trimmedPhone,
+            supportEmail: trimmedEmail,
+          },
+        });
+        saved = res.supportSettings;
+      }
       setLivePreview(saved);
       setSupportPhone(saved.supportPhone || '');
       setSupportEmail(saved.supportEmail || '');

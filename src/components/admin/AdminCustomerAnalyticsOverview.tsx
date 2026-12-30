@@ -13,7 +13,9 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import { fetchAdminCustomerAnalyticsFromSupabase } from '../../lib/supabaseAdmin';
 
 interface RecentMemberSummary {
   id: number | string;
@@ -142,10 +144,12 @@ export function AdminCustomerAnalyticsOverview({
         setLoading(true);
       }
       try {
-        const res = await apiRequest<AdminHomeCustomerAnalytics>(
-          '/api/admin/customers/analytics-overview',
-          { token: adminToken }
-        );
+        const res = isSupabaseConfigured()
+          ? await fetchAdminCustomerAnalyticsFromSupabase()
+          : await apiRequest<AdminHomeCustomerAnalytics>(
+              '/api/admin/customers/analytics-overview',
+              { token: adminToken }
+            );
         setData(res);
         setError(null);
       } catch (err) {

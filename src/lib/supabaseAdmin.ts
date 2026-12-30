@@ -1276,3 +1276,279 @@ export async function updateAdminSupportTicketInSupabase(
     updatedAt: String(data.updated_at || data.created_at || ''),
   };
 }
+
+// =============================================================================
+// 9. ADMIN HOME CUSTOMER ANALYTICS OVERVIEW
+// =============================================================================
+export async function fetchAdminCustomerAnalyticsFromSupabase() {
+  const client = requireClient();
+  const [profRes, ordersRes] = await Promise.all([
+    client
+      .from('profiles')
+      .select('id, name, email, phone, role, is_active, created_at, last_login_at')
+      .order('created_at', { ascending: false }),
+    client
+      .from('orders')
+      .select('id, order_number, user_id, customer_name, customer_email, total_amount, order_status, created_at')
+      .order('created_at', { ascending: false }),
+  ]);
+
+  if (profRes.error) {
+    throw new Error(formatSupabaseErr(profRes.error, 'Unable to load customer analytics from Supabase.'));
+  }
+  if (ordersRes.error) {
+    throw new Error(formatSupabaseErr(ordersRes.error, 'Unable to load orders for analytics from Supabase.'));
+  }
+
+  const customerRows = (profRes.data || []).filter((p) => p.role !== 'admin');
+  const orders = ordersRes.data || [];
+
+  const now = Date.now();
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfTodayMs = startOfToday.getTime();
+  const startOfMonthMs = new Date(startOfToday.getFullYear(), startOfToday.getMonth(), 1).getTime();
+  const last7Ms = now - 7 * 86400000;
+  const last30Ms = now - 30 * 86400000;
+
+  const uniqueOrderCustomers = new Set<string>();
+  for (const o of orders) {
+    if (o.user_id) uniqueOrderCustomers.add(String(o.user_id));
+  }
+
+  const recentlyRegisteredMembers = customerRows.slice(0, 6).map((p) => ({
+    id: rememberProfileUuid(String(p.id)),
+    name: String(p.name || 'Customer'),
+    email: String(p.email || ''),
+    phone: String(p.phone || ''),
+    isActive: p.is_active !== false,
+    createdAt: String(p.created_at || ''),
+    lastLoginAt: p.last_login_at ? String(p.last_login_at) : null,
+  }));
+
+  const recentlyLoggedInMembers = customerRows
+    .filter((p) => Boolean(p.last_login_at))
+    .sort((a, b) => Date.parse(String(b.last_login_at)) - Date.parse(String(a.last_login_at)))
+    .slice(0, 6)
+    .map((p) => ({
+      id: rememberProfileUuid(String(p.id)),
+      name: String(p.name || 'Customer'),
+      email: String(p.email || ''),
+      phone: String(p.phone || ''),
+      isActive: p.is_active !== false,
+      createdAt: String(p.created_at || ''),
+      lastLoginAt: p.last_login_at ? String(p.last_login_at) : null,
+    }));
+
+  const latestCustomerActivity = [
+    ...customerRows.slice(0, 5).map((p) => ({
+      id: `reg-${String(p.id)}`,
+      type: 'registration' as const,
+      customerName: String(p.name || 'Customer'),
+      customerEmail: String(p.email || ''),
+      summary: 'New customer account registered',
+      detail: String(p.phone || 'Email signup'),
+      createdAt: String(p.created_at || ''),
+    })),
+    ...orders.slice(0, 5).map((o) => ({
+      id: `ord-${String(o.id)}`,
+      type: 'order' as const,
+      customerName: String(o.customer_name || 'Customer'),
+      customerEmail: String(o.customer_email || ''),
+      summary: `Order #${String(o.order_number || o.id)} placed`,
+      detail: `${String(o.order_status || 'Order Received')} · ₹${Number(o.total_amount || 0).toLocaleString('en-IN')}`,
+      createdAt: String(o.created_at || ''),
+    })),
+  ]
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, 8);
+
+  return {
+    dataSource: 'supabase' as const,
+    supabaseNotice: null,
+    totalRegisteredCustomers: customerRows.length,
+    customersLoggedInAtLeastOnce: customerRows.filter((p) => Boolean(p.last_login_at)).length,
+    customersLoggedInToday: customerRows.filter(
+      (p) => p.last_login_at && Date.parse(String(p.last_login_at)) >= startOfTodayMs
+    ).length,
+    customersLoggedInLast7Days: customerRows.filter(
+      (p) => p.last_login_at && Date.parse(String(p.last_login_at)) >= last7Ms
+    ).length,
+    customersLoggedInLast30Days: customerRows.filter(
+      (p) => p.last_login_at && Date.parse(String(p.last_login_at)) >= last30Ms
+    ).length,
+    currentlyActiveUsers: null,
+    currentlyActiveSessions: null,
+    activeSessionsNote: 'Live session count is managed inside Supabase Auth.',
+    newAccountsToday: customerRows.filter(
+      (p) => p.created_at && Date.parse(String(p.created_at)) >= startOfTodayMs
+    ).length,
+    newAccountsThisMonth: customerRows.filter(
+      (p) => p.created_at && Date.parse(String(p.created_at)) >= startOfMonthMs
+    ).length,
+    trackingStartedAt: null,
+    totalTrackedLoginEvents: 0,
+    totalTrackedFailedAttempts: 0,
+    computedAt: new Date().toISOString(),
+    totalOrdersPlaced: orders.length,
+    uniqueCustomersWithOrders: uniqueOrderCustomers.size,
+    recentlyRegisteredMembers,
+    recentlyLoggedInMembers,
+    latestCustomerActivity,
+  };
+}
+
+// =============================================================================
+// 10. CUSTOMER CARE / SUPPORT CENTER SETTINGS (app_settings)
+// =============================================================================
+export async function fetchSupportSettingsFromSupabase(): Promise<{
+  supportPhone: string;
+  supportEmail: string;
+  updatedAt?: string;
+}> {
+  const client = requireClient();
+  const { data, error } = await client
+    .from('app_settings')
+    .select('value_json, updated_at')
+    .eq('key', 'support_settings')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(formatSupabaseErr(error, 'Unable to load customer care settings.'));
+  }
+  const v = (data?.value_json && typeof data.value_json === 'object'
+    ? data.value_json
+    : {}) as Record<string, unknown>;
+  return {
+    supportPhone: String(v.supportPhone || ''),
+    supportEmail: String(v.supportEmail || ''),
+    updatedAt: data?.updated_at ? String(data.updated_at) : undefined,
+  };
+}
+
+export async function saveSupportSettingsToSupabase(settings: {
+  supportPhone: string;
+  supportEmail: string;
+}): Promise<{
+  supportPhone: string;
+  supportEmail: string;
+  updatedAt: string;
+}> {
+  const admin = await assertAdminSession();
+  const client = requireClient();
+  const nowIso = new Date().toISOString();
+  const { error } = await client.from('app_settings').upsert(
+    {
+      key: 'support_settings',
+      value_json: {
+        supportPhone: settings.supportPhone.trim(),
+        supportEmail: settings.supportEmail.trim(),
+      },
+      updated_at: nowIso,
+      updated_by: admin.userId,
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw new Error(formatSupabaseErr(error, 'Unable to save customer care settings.'));
+  }
+  return {
+    supportPhone: settings.supportPhone.trim(),
+    supportEmail: settings.supportEmail.trim(),
+    updatedAt: nowIso,
+  };
+}
+
+// =============================================================================
+// 11. CUSTOM STITCHING REQUESTS (tailor_design_bookings)
+// =============================================================================
+function mapStitchBookingRow(r: Record<string, unknown>) {
+  return {
+    id: Number(r.id),
+    bookingNumber: String(r.booking_number || `SB-${r.id}`),
+    tailorDesignId: r.tailor_design_id != null ? Number(r.tailor_design_id) : null,
+    designTitle: String(r.design_title_snapshot || ''),
+    tailorName: String(r.tailor_name_snapshot || 'ZENZE Atelier'),
+    userId: r.user_id ? rememberProfileUuid(String(r.user_id)) : 0,
+    customerName: String(r.customer_name || ''),
+    customerEmail: String(r.customer_email || ''),
+    customerPhone: String(r.customer_phone || ''),
+    selectedSize: String(r.selected_size || ''),
+    colorPreference: String(r.color_preference || ''),
+    fabricPreference: String(r.fabric_preference || ''),
+    measurements:
+      r.measurements_json && typeof r.measurements_json === 'object'
+        ? (r.measurements_json as Record<string, string>)
+        : {},
+    deliveryAddress:
+      r.delivery_address_json && typeof r.delivery_address_json === 'object'
+        ? (r.delivery_address_json as Record<string, string>)
+        : {},
+    specialInstructions: String(r.special_instructions || ''),
+    requiredDate: String(r.required_date || ''),
+    totalPrice: Number(r.total_price || 0),
+    agreedPrice: r.agreed_price != null ? Number(r.agreed_price) : null,
+    estimatedDeliveryDays: 10,
+    status: String(r.status || 'New Request'),
+    internalNotes: String(r.admin_notes || ''),
+    convertedOrderId: null,
+    convertedOrderNumber: '',
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || r.created_at || ''),
+  };
+}
+
+export async function fetchAdminStitchRequestsFromSupabase() {
+  const client = requireClient();
+  const { data, error } = await client
+    .from('tailor_design_bookings')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) {
+    throw new Error(formatSupabaseErr(error, 'Unable to load stitching requests from Supabase.'));
+  }
+  return (data || []).map((row) => mapStitchBookingRow(row as Record<string, unknown>));
+}
+
+export async function updateAdminStitchRequestInSupabase(
+  id: number,
+  updates: {
+    status?: string;
+    agreedPrice?: number | null;
+    tailorDesignId?: number | null;
+    colorPreference?: string;
+    fabricPreference?: string;
+    requiredDate?: string;
+    specialInstructions?: string;
+    internalNotes?: string;
+    measurements?: Record<string, unknown>;
+    deliveryAddress?: Record<string, unknown>;
+  }
+) {
+  await assertAdminSession();
+  const client = requireClient();
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (updates.status !== undefined) patch.status = updates.status;
+  if (updates.agreedPrice !== undefined) patch.agreed_price = updates.agreedPrice;
+  if (updates.tailorDesignId !== undefined) patch.tailor_design_id = updates.tailorDesignId;
+  if (updates.colorPreference !== undefined) patch.color_preference = updates.colorPreference;
+  if (updates.fabricPreference !== undefined) patch.fabric_preference = updates.fabricPreference;
+  if (updates.requiredDate !== undefined) patch.required_date = updates.requiredDate;
+  if (updates.specialInstructions !== undefined) patch.special_instructions = updates.specialInstructions;
+  if (updates.internalNotes !== undefined) patch.admin_notes = updates.internalNotes;
+  if (updates.measurements !== undefined) patch.measurements_json = updates.measurements;
+  if (updates.deliveryAddress !== undefined) patch.delivery_address_json = updates.deliveryAddress;
+
+  const { data, error } = await client
+    .from('tailor_design_bookings')
+    .update(patch)
+    .eq('id', id)
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(formatSupabaseErr(error, 'Unable to update stitching request.'));
+  }
+  return mapStitchBookingRow(data as Record<string, unknown>);
+}

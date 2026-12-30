@@ -21,10 +21,14 @@ import {
 import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
 import {
+  createCategoryInSupabase,
   createPreRequestCatalogItemInSupabase,
+  deleteCategoryFromSupabase,
   deletePreRequestRowInSupabase,
   fetchAdminPreRequestOverviewFromSupabase,
   fetchCategoriesFromSupabase,
+  saveProductToSupabase,
+  updateCategoryInSupabase,
   updatePreRequestRowInSupabase,
   uploadCatalogMediaToSupabase,
 } from '../../lib/supabaseCatalog';
@@ -148,15 +152,31 @@ export function AdminPreRequestManager({
             fetchAdminPreRequestOverviewFromSupabase(activeGender),
             fetchCategoriesFromSupabase({ includeInactive: true }),
           ]);
+          const mappedCats: PreRequestCategory[] = readyCats
+            .filter((c) =>
+              activeGender === 'girls'
+                ? c.parentSection === 'Womens'
+                : c.parentSection === 'Mens'
+            )
+            .map((c) => ({
+              id: c.id,
+              gender: activeGender,
+              name: c.name,
+              slug: c.slug,
+              displayOrder: c.displayOrder,
+              isActive: c.isActive,
+              createdAt: '',
+              updatedAt: '',
+            }));
           setData({
             gender: activeGender,
-            categories: [],
+            categories: mappedCats,
             catalogItems: overview.catalogItems,
             requests: overview.requests,
             providerStatus: {
               whatsappApiConfigured: false,
               smsApiConfigured: false,
-              summary: 'Managed directly via Supabase pre_request_dresses table.',
+              summary: 'Managed directly via Supabase pre_request_dresses & categories tables.',
             },
             readyMadeCategories: readyCats.map((c) => ({
               id: c.id,
@@ -260,6 +280,20 @@ export function AdminPreRequestManager({
     setNotifyingReqId(req.id);
     setNotice(null);
     try {
+      if (isSupabaseConfigured()) {
+        const digits = String(req.customerPhone || '').replace(/\D/g, '');
+        const waText = encodeURIComponent(
+          `Hello ${req.customerName}, regarding your ZENZE Pre-Request ${req.requestCode} (${req.dressName}): status is now ${PRE_REQUEST_STATUS_LABELS[req.status]}.${req.sourcedPrice != null ? ` Estimated price: ₹${req.sourcedPrice}.` : ''}`
+        );
+        const waUrl = digits ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${waText}` : '';
+        setNotice({
+          type: 'warn',
+          text: waUrl
+            ? 'Automated WhatsApp/SMS API is not configured. Use the WhatsApp or Call buttons on this request to contact the customer directly.'
+            : 'Automated WhatsApp/SMS API is not configured and no phone number is saved on this request.',
+        });
+        return;
+      }
       const res = await apiRequest<{
         delivered: boolean;
         outcome: 'sent' | 'not_configured' | 'failed';
@@ -282,6 +316,7 @@ export function AdminPreRequestManager({
   };
 
   const logManualContact = async (reqId: number, channel: 'manual_whatsapp' | 'manual_call') => {
+    if (isSupabaseConfigured()) return;
     try {
       await apiRequest(`/api/admin/pre-request/requests/${reqId}/log-manual-contact`, {
         method: 'POST',
@@ -314,6 +349,52 @@ export function AdminPreRequestManager({
     setPubBusy(true);
     setNotice(null);
     try {
+      if (isSupabaseConfigured()) {
+        const numericPrice = Number(pubPrice);
+        if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+          throw new Error('Enter a valid positive selling price.');
+        }
+        const imgs = publishTarget.referenceImages.filter(Boolean);
+        await saveProductToSupabase({
+          name: pubName.trim(),
+          department: gender,
+          categoryId: pubCategoryId ? Number(pubCategoryId) : undefined,
+          priceDisplayMode: 'selling_price',
+          description: pubDesc.trim(),
+          isPublished: true,
+          isNewArrival: true,
+          primaryImages: imgs,
+          basePrice: numericPrice,
+          deliveryCharge: 0,
+          variants: [
+            {
+              colorName: pubColorName.trim() || 'As Pictured',
+              colorHex: '#141413',
+              images: imgs,
+              inventory: (['S', 'M', 'L', 'XL'] as const).map((sz) => ({
+                sizeCode: sz,
+                stockQty: Math.max(0, Math.floor(Number(pubStock[sz]) || 0)),
+                isEnabled: true,
+                sku: '',
+              })),
+            },
+          ],
+        });
+        await updatePreRequestRowInSupabase(publishTarget.id, {
+          status: 'available',
+          sourced_price: numericPrice,
+          sourced_details: pubDesc.trim(),
+        });
+        const publishedName = pubName.trim();
+        setPublishTarget(null);
+        setNotice({
+          type: 'ok',
+          text: `Published "${publishedName}" to Ready-Made (${formatINR(numericPrice)}) in Supabase.`,
+        });
+        await loadOverview(gender);
+        onRefreshStorefront?.();
+        return;
+      }
       const res = await apiRequest<{ product: { name: string; slug: string; price: number } }>(
         `/api/admin/pre-request/requests/${publishTarget.id}/publish-ready-made`,
         {
@@ -358,11 +439,14 @@ export function AdminPreRequestManager({
     setNotice(null);
     try {
       if (isSupabaseConfigured()) {
+        const selectedCat = (data?.categories || []).find((c) => String(c.id) === designCatId);
         await createPreRequestCatalogItemInSupabase({
           gender,
           name: designName.trim(),
           description: designDesc.trim(),
           imageUrl: designPhoto,
+          categoryId: selectedCat ? selectedCat.id : null,
+          categoryName: selectedCat?.name || 'Reference',
         });
       } else {
         await apiRequest('/api/admin/pre-request/catalog', {
@@ -460,14 +544,22 @@ export function AdminPreRequestManager({
     setSavingCat(true);
     setNotice(null);
     try {
-      await apiRequest('/api/admin/pre-request/categories', {
-        method: 'POST',
-        token,
-        body: { gender, name: newCatName.trim() },
-      });
+      if (isSupabaseConfigured()) {
+        await createCategoryInSupabase({
+          name: newCatName.trim(),
+          parentSection: gender === 'girls' ? 'Womens' : 'Mens',
+        });
+      } else {
+        await apiRequest('/api/admin/pre-request/categories', {
+          method: 'POST',
+          token,
+          body: { gender, name: newCatName.trim() },
+        });
+      }
       setNewCatName('');
       setNotice({ type: 'ok', text: 'Category added.' });
       await loadOverview(gender);
+      onRefreshStorefront?.();
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to add category.' });
     } finally {
@@ -478,13 +570,18 @@ export function AdminPreRequestManager({
   const handleSaveCategoryName = async (id: number) => {
     if (!editingCatName.trim()) return;
     try {
-      await apiRequest(`/api/admin/pre-request/categories/${id}`, {
-        method: 'PUT',
-        token,
-        body: { name: editingCatName.trim() },
-      });
+      if (isSupabaseConfigured()) {
+        await updateCategoryInSupabase(id, { name: editingCatName.trim() });
+      } else {
+        await apiRequest(`/api/admin/pre-request/categories/${id}`, {
+          method: 'PUT',
+          token,
+          body: { name: editingCatName.trim() },
+        });
+      }
       setEditingCatId(null);
       await loadOverview(gender);
+      onRefreshStorefront?.();
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update category.' });
     }
@@ -504,10 +601,15 @@ export function AdminPreRequestManager({
           });
         }
       } else {
-        await apiRequest(`/api/admin/pre-request/categories/${deleteTarget.id}`, {
-          method: 'DELETE',
-          token,
-        });
+        if (isSupabaseConfigured()) {
+          await deleteCategoryFromSupabase(deleteTarget.id);
+        } else {
+          await apiRequest(`/api/admin/pre-request/categories/${deleteTarget.id}`, {
+            method: 'DELETE',
+            token,
+          });
+        }
+        onRefreshStorefront?.();
       }
       setNotice({ type: 'ok', text: `Deleted "${deleteTarget.name}".` });
       setDeleteTarget(null);

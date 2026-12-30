@@ -30,6 +30,42 @@ function requireClient() {
   return client;
 }
 
+function formatCatalogError(
+  error: { code?: string; message?: string; details?: string } | null | undefined,
+  fallback: string
+): string {
+  if (!error) return fallback;
+  const code = String(error.code || '').trim();
+  const msg = String(error.message || '').trim();
+  if (code === '42501' || /row-level security/i.test(msg)) {
+    return `Permission denied by Supabase RLS (${code || '42501'}): ${msg || fallback}. Verify your account has role="admin" and is_active=true in public.profiles.`;
+  }
+  if (code && msg) return `${msg} (${code})`;
+  return msg || fallback;
+}
+
+async function requireAdminSession() {
+  const client = requireClient();
+  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+  if (sessionErr || !sessionData.session?.user) {
+    throw new Error('Your administrator session has expired. Please sign in again.');
+  }
+  const { data: profile, error: profErr } = await client
+    .from('profiles')
+    .select('role, is_active')
+    .eq('id', sessionData.session.user.id)
+    .maybeSingle();
+  if (profErr) {
+    throw new Error(
+      `Unable to verify administrator role: ${formatCatalogError(profErr, 'Profile lookup failed.')}`
+    );
+  }
+  if (!profile || profile.role !== 'admin' || profile.is_active === false) {
+    throw new Error('Access denied. Administrator permissions (role="admin") are required.');
+  }
+  return client;
+}
+
 function slugify(value: string): string {
   const base = value
     .toLowerCase()
@@ -157,13 +193,16 @@ export async function ensureCategoryInSupabase(params: {
   parentSection: Category['parentSection'];
   description?: string;
 }): Promise<Category> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const slug = slugify(`${params.parentSection}-${params.name}`);
-  const { data: existing } = await client
+  const { data: existing, error: fetchErr } = await client
     .from('categories')
     .select('id, name, slug, description, parent_section, image_url, display_order, is_active')
     .eq('slug', slug)
     .maybeSingle();
+  if (fetchErr) {
+    throw new Error(formatCatalogError(fetchErr, 'Unable to check existing category.'));
+  }
   if (existing) {
     return {
       id: Number(existing.id),
@@ -188,7 +227,7 @@ export async function ensureCategoryInSupabase(params: {
     .select('id, name, slug, description, parent_section, image_url, display_order, is_active')
     .single();
   if (error || !data) {
-    throw new Error(error?.message || 'Unable to create category.');
+    throw new Error(formatCatalogError(error, 'Unable to create category.'));
   }
   return {
     id: Number(data.id),
@@ -200,6 +239,84 @@ export async function ensureCategoryInSupabase(params: {
     displayOrder: Number(data.display_order || 0),
     isActive: Boolean(data.is_active),
   };
+}
+
+export async function createCategoryInSupabase(params: {
+  name: string;
+  parentSection: Category['parentSection'];
+  description?: string;
+}): Promise<Category> {
+  const cleanName = params.name.trim();
+  if (!cleanName) throw new Error('Category name is required.');
+  const client = await requireAdminSession();
+  const baseSlug = slugify(`${params.parentSection}-${cleanName}`);
+  const { data, error } = await client
+    .from('categories')
+    .insert({
+      name: cleanName,
+      slug: baseSlug,
+      description: params.description?.trim() || '',
+      parent_section: params.parentSection,
+      is_active: true,
+    })
+    .select('id, name, slug, description, parent_section, image_url, display_order, is_active')
+    .single();
+  if (error || !data) {
+    throw new Error(formatCatalogError(error, 'Unable to create category.'));
+  }
+  return {
+    id: Number(data.id),
+    name: String(data.name),
+    slug: String(data.slug),
+    description: String(data.description || ''),
+    parentSection: (data.parent_section as Category['parentSection']) || params.parentSection,
+    imageUrl: String(data.image_url || ''),
+    displayOrder: Number(data.display_order || 0),
+    isActive: Boolean(data.is_active),
+  };
+}
+
+export async function updateCategoryInSupabase(
+  categoryId: number,
+  updates: { name?: string; isActive?: boolean; description?: string; parentSection?: Category['parentSection'] }
+): Promise<Category> {
+  const client = await requireAdminSession();
+  const patch: Record<string, unknown> = {};
+  if (updates.name !== undefined) {
+    const clean = updates.name.trim();
+    if (!clean) throw new Error('Category name cannot be empty.');
+    patch.name = clean;
+  }
+  if (updates.isActive !== undefined) patch.is_active = Boolean(updates.isActive);
+  if (updates.description !== undefined) patch.description = updates.description;
+  if (updates.parentSection !== undefined) patch.parent_section = updates.parentSection;
+  const { data, error } = await client
+    .from('categories')
+    .update(patch)
+    .eq('id', categoryId)
+    .select('id, name, slug, description, parent_section, image_url, display_order, is_active')
+    .single();
+  if (error || !data) {
+    throw new Error(formatCatalogError(error, 'Unable to update category.'));
+  }
+  return {
+    id: Number(data.id),
+    name: String(data.name),
+    slug: String(data.slug),
+    description: String(data.description || ''),
+    parentSection: (data.parent_section as Category['parentSection']) || 'Womens',
+    imageUrl: String(data.image_url || ''),
+    displayOrder: Number(data.display_order || 0),
+    isActive: Boolean(data.is_active),
+  };
+}
+
+export async function deleteCategoryFromSupabase(categoryId: number): Promise<void> {
+  const client = await requireAdminSession();
+  const { error } = await client.from('categories').delete().eq('id', categoryId);
+  if (error) {
+    throw new Error(formatCatalogError(error, 'Unable to delete category. Make sure no products reference it.'));
+  }
 }
 
 // =============================================================================
@@ -472,7 +589,7 @@ export interface SaveSupabaseProductInput {
 }
 
 export async function saveProductToSupabase(input: SaveSupabaseProductInput): Promise<number> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const parentSection: Category['parentSection'] =
     input.department === 'boys' ? 'Mens' : 'Womens';
   const departmentGender = input.department === 'boys' ? 'Mens' : 'Girls';
@@ -520,7 +637,7 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
   let productId = input.existingProductId || 0;
   if (productId > 0) {
     const { error } = await client.from('products').update(baseRecord).eq('id', productId);
-    if (error) throw new Error(error.message || 'Unable to update product.');
+    if (error) throw new Error(formatCatalogError(error, 'Unable to update product.'));
   } else {
     const uniqueSlug = `${slugify(input.name)}-${Date.now().toString(36).slice(-4)}`;
     const productCode = `ZN-${Date.now().toString().slice(-6)}`;
@@ -529,12 +646,19 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
       .insert({ ...baseRecord, slug: uniqueSlug, product_code: productCode })
       .select('id')
       .single();
-    if (error || !data) throw new Error(error?.message || 'Unable to create product.');
+    if (error || !data) throw new Error(formatCatalogError(error, 'Unable to create product.'));
     productId = Number(data.id);
   }
 
   // Sync primary product images/videos
-  await client.from('product_images').delete().eq('product_id', productId).is('variant_id', null);
+  const { error: delPrimImgErr } = await client
+    .from('product_images')
+    .delete()
+    .eq('product_id', productId)
+    .is('variant_id', null);
+  if (delPrimImgErr) {
+    throw new Error(formatCatalogError(delPrimImgErr, 'Unable to clear previous product media.'));
+  }
   const cleanPrimary = input.primaryImages.map((u) => u.trim()).filter(Boolean);
   if (cleanPrimary.length > 0) {
     const { error: imgErr } = await client.from('product_images').insert(
@@ -548,14 +672,17 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
         is_primary: idx === 0,
       }))
     );
-    if (imgErr) throw new Error(imgErr.message || 'Unable to save product media.');
+    if (imgErr) throw new Error(formatCatalogError(imgErr, 'Unable to save product media.'));
   }
 
   // Replace variants and inventory cleanly for this product
-  const { data: existingVars } = await client
+  const { data: existingVars, error: varReadErr } = await client
     .from('product_variants')
     .select('id')
     .eq('product_id', productId);
+  if (varReadErr) {
+    throw new Error(formatCatalogError(varReadErr, 'Unable to load existing product variants.'));
+  }
   const existingIds = new Set((existingVars || []).map((v) => Number(v.id)));
   const keptIds = new Set<number>();
 
@@ -579,22 +706,30 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
         .from('product_variants')
         .update(variantPayload)
         .eq('id', variantId);
-      if (error) throw new Error(error.message || 'Unable to update product variant.');
+      if (error) throw new Error(formatCatalogError(error, 'Unable to update product variant.'));
     } else {
       const { data, error } = await client
         .from('product_variants')
         .insert(variantPayload)
         .select('id')
         .single();
-      if (error || !data) throw new Error(error?.message || 'Unable to create product variant.');
+      if (error || !data) {
+        throw new Error(formatCatalogError(error, 'Unable to create product variant.'));
+      }
       variantId = Number(data.id);
     }
     keptIds.add(variantId);
 
     // Variant images
-    await client.from('product_images').delete().eq('variant_id', variantId);
+    const { error: delVarImgErr } = await client
+      .from('product_images')
+      .delete()
+      .eq('variant_id', variantId);
+    if (delVarImgErr) {
+      throw new Error(formatCatalogError(delVarImgErr, 'Unable to clear previous variant media.'));
+    }
     if (cleanImgs.length > 0) {
-      await client.from('product_images').insert(
+      const { error: varImgErr } = await client.from('product_images').insert(
         cleanImgs.map((url, imgIdx) => ({
           product_id: productId,
           variant_id: variantId,
@@ -605,6 +740,9 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
           is_primary: imgIdx === 0,
         }))
       );
+      if (varImgErr) {
+        throw new Error(formatCatalogError(varImgErr, 'Unable to save variant media.'));
+      }
     }
 
     // Inventory upsert
@@ -620,13 +758,16 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
       const { error: invErr } = await client
         .from('inventory')
         .upsert(invRows, { onConflict: 'variant_id,size_code' });
-      if (invErr) throw new Error(invErr.message || 'Unable to save inventory.');
+      if (invErr) throw new Error(formatCatalogError(invErr, 'Unable to save inventory.'));
     }
   }
 
   for (const oldId of existingIds) {
     if (!keptIds.has(oldId)) {
-      await client.from('product_variants').delete().eq('id', oldId);
+      const { error: delVarErr } = await client.from('product_variants').delete().eq('id', oldId);
+      if (delVarErr) {
+        throw new Error(formatCatalogError(delVarErr, 'Unable to remove old product variant.'));
+      }
     }
   }
 
@@ -634,9 +775,9 @@ export async function saveProductToSupabase(input: SaveSupabaseProductInput): Pr
 }
 
 export async function deleteProductFromSupabase(productId: number): Promise<void> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const { error } = await client.from('products').delete().eq('id', productId);
-  if (error) throw new Error(error.message || 'Unable to delete product.');
+  if (error) throw new Error(formatCatalogError(error, 'Unable to delete product.'));
 }
 
 // =============================================================================
@@ -717,7 +858,7 @@ export async function fetchTailorDesignsFromSupabase(options?: {
 export async function createTailorDesignInSupabase(
   payload: Record<string, unknown>
 ): Promise<TailorDesignRecord> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const designCode = `TD-${Date.now().toString().slice(-6)}`;
   const {
     availableColors,
@@ -787,7 +928,7 @@ export async function createTailorDesignInSupabase(
     .select('*')
     .single();
   if (error || !data) {
-    throw new Error(error?.message || 'Unable to create stitching design.');
+    throw new Error(formatCatalogError(error, 'Unable to create stitching design.'));
   }
   return mapTailorDesignRow(data as Record<string, unknown>);
 }
@@ -796,7 +937,7 @@ export async function updateTailorDesignInSupabase(
   id: number,
   payload: Record<string, unknown>
 ): Promise<TailorDesignRecord> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const updateObj: Record<string, unknown> = {};
   if ('title' in payload) updateObj.title = String(payload.title || '').trim();
   if ('categoryName' in payload) updateObj.category_name = String(payload.categoryName || '');
@@ -854,15 +995,15 @@ export async function updateTailorDesignInSupabase(
     .select('*')
     .single();
   if (error || !data) {
-    throw new Error(error?.message || 'Unable to update stitching design.');
+    throw new Error(formatCatalogError(error, 'Unable to update stitching design.'));
   }
   return mapTailorDesignRow(data as Record<string, unknown>);
 }
 
 export async function deleteTailorDesignFromSupabase(id: number): Promise<void> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const { error } = await client.from('tailor_designs').delete().eq('id', id);
-  if (error) throw new Error(error.message || 'Unable to delete stitching design.');
+  if (error) throw new Error(formatCatalogError(error, 'Unable to delete stitching design.'));
 }
 
 // =============================================================================
@@ -1056,33 +1197,35 @@ export async function createPreRequestCatalogItemInSupabase(params: {
   description?: string;
   imageUrl: string;
   categoryName?: string;
+  categoryId?: number | null;
 }): Promise<void> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const { error } = await client.from('pre_request_dresses').insert({
     record_type: 'catalog',
     gender: params.gender,
+    category_id: params.categoryId ?? null,
     category_name: params.categoryName || 'Reference',
     dress_name: params.name.trim(),
     description: params.description || '',
     image_url: params.imageUrl.trim(),
     is_active: true,
   });
-  if (error) throw new Error(error.message || 'Unable to add reference dress.');
+  if (error) throw new Error(formatCatalogError(error, 'Unable to add reference dress.'));
 }
 
 export async function updatePreRequestRowInSupabase(
   id: number,
   updates: Record<string, unknown>
 ): Promise<void> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const { error } = await client.from('pre_request_dresses').update(updates).eq('id', id);
-  if (error) throw new Error(error.message || 'Unable to update pre-request item.');
+  if (error) throw new Error(formatCatalogError(error, 'Unable to update pre-request item.'));
 }
 
 export async function deletePreRequestRowInSupabase(id: number): Promise<void> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const { error } = await client.from('pre_request_dresses').delete().eq('id', id);
-  if (error) throw new Error(error.message || 'Unable to delete pre-request item.');
+  if (error) throw new Error(formatCatalogError(error, 'Unable to delete pre-request item.'));
 }
 
 // =============================================================================
@@ -1162,7 +1305,7 @@ export async function uploadCatalogMediaToSupabase(
   file: File,
   folder: 'products' | 'stitching' | 'pre-request' | string
 ): Promise<{ url: string; path: string }> {
-  const client = requireClient();
+  const client = await requireAdminSession();
   const bucket = getSupabasePublicConfig().buckets.products || 'product-media';
   const safeFolder =
     String(folder || 'uploads')
@@ -1182,7 +1325,9 @@ export async function uploadCatalogMediaToSupabase(
     throw new Error(
       uploadError.message.toLowerCase().includes('bucket')
         ? `Storage bucket "${bucket}" was not found. Create it in Supabase Storage (public read, admin write) using docs/supabase_catalog_migration.sql.`
-        : uploadError.message
+        : uploadError.message.toLowerCase().includes('row-level security')
+          ? `Storage upload blocked by RLS on bucket "${bucket}". Ensure storage.objects has an admin write policy using public.is_admin() and your user has role="admin" in public.profiles.`
+          : uploadError.message
     );
   }
 

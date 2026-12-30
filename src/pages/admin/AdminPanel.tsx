@@ -48,10 +48,13 @@ import {
   updatePasswordWithSupabase,
 } from '../../lib/supabaseAuth';
 import {
+  createCategoryInSupabase,
+  deleteCategoryFromSupabase,
   deleteProductFromSupabase,
   fetchCategoriesFromSupabase,
   fetchProductsFromSupabase,
   fetchTailorDesignsFromSupabase,
+  updateCategoryInSupabase,
 } from '../../lib/supabaseCatalog';
 import { toggleProductPublishedInSupabase } from '../../lib/supabaseAdmin';
 import { authService } from '../../services/authService';
@@ -265,6 +268,13 @@ export function AdminPanel() {
   const [deleteTargetProduct, setDeleteTargetProduct] = useState<Product | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategorySection, setNewCategorySection] = useState<Category['parentSection']>('Womens');
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editingCatName, setEditingCatName] = useState('');
+  const [categoryBusy, setCategoryBusy] = useState(false);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const adminScrollMapRef = useRef<Map<string, number>>(new Map());
@@ -1448,6 +1458,19 @@ export function AdminPanel() {
                         </optgroup>
                       )}
                     </select>
+                    {supabaseReady && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCategoryError(null);
+                          setCategoryModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#E8E4DC] dark:border-[#27272C] bg-white dark:bg-[#16161A] hover:border-[#8C1D2F] text-xs font-medium cursor-pointer"
+                      >
+                        <Layers className="w-3.5 h-3.5 shrink-0" />
+                        <span>Categories</span>
+                      </button>
+                    )}
                     <input
                       type="text"
                       value={productSearch}
@@ -2090,6 +2113,206 @@ export function AdminPanel() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Supabase Category Management Modal */}
+      {categoryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setCategoryModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FFFFFF] dark:bg-[#16161A] p-5 space-y-4 max-h-[85vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold">Manage Categories</h3>
+                <p className="text-[11px] text-[#6B6862] dark:text-[#A39F97]">
+                  Changes sync directly to Supabase <code className="font-mono">public.categories</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCategoryModalOpen(false)}
+                className="p-1.5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {categoryError && (
+              <div className="p-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#451A1A]/50 dark:text-[#FCA5A5] text-xs">
+                {categoryError}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newCategoryName.trim()) return;
+                setCategoryBusy(true);
+                setCategoryError(null);
+                try {
+                  await createCategoryInSupabase({
+                    name: newCategoryName.trim(),
+                    parentSection: newCategorySection,
+                  });
+                  setNewCategoryName('');
+                  await refreshAll();
+                } catch (err) {
+                  setCategoryError(err instanceof Error ? err.message : 'Unable to add category.');
+                } finally {
+                  setCategoryBusy(false);
+                }
+              }}
+              className="flex flex-wrap gap-2 text-xs"
+            >
+              <input
+                type="text"
+                required
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="New category name..."
+                className="flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              />
+              <select
+                value={newCategorySection}
+                onChange={(e) => setNewCategorySection(e.target.value as Category['parentSection'])}
+                className="px-2.5 py-2 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+              >
+                <option value="Womens">Girls / Womens</option>
+                <option value="Mens">Boys / Mens</option>
+                <option value="Kids">Kids</option>
+              </select>
+              <button
+                type="submit"
+                disabled={categoryBusy}
+                className="px-3.5 py-2 rounded-lg bg-[#8C1D2F] text-white font-medium cursor-pointer disabled:opacity-50"
+              >
+                Add
+              </button>
+            </form>
+
+            <div className="divide-y divide-[#E8E4DC] dark:divide-[#27272C] border-t border-[#E8E4DC] dark:border-[#27272C] text-xs">
+              {adminCategories.length === 0 ? (
+                <p className="py-4 text-center text-[#6B6862]">No categories found in Supabase.</p>
+              ) : (
+                adminCategories.map((cat) => (
+                  <div key={cat.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      {editingCatId === cat.id ? (
+                        <input
+                          type="text"
+                          value={editingCatName}
+                          onChange={(e) => setEditingCatName(e.target.value)}
+                          className="w-full px-2.5 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10]"
+                        />
+                      ) : (
+                        <div className="truncate font-medium">
+                          {cat.name}{' '}
+                          <span className="text-[11px] font-normal text-[#6B6862] dark:text-[#A39F97]">
+                            ({cat.parentSection === 'Womens' ? 'Girls' : cat.parentSection === 'Mens' ? 'Boys' : cat.parentSection})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {editingCatId === cat.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={categoryBusy}
+                            onClick={async () => {
+                              setCategoryBusy(true);
+                              setCategoryError(null);
+                              try {
+                                await updateCategoryInSupabase(cat.id, { name: editingCatName });
+                                setEditingCatId(null);
+                                await refreshAll();
+                              } catch (err) {
+                                setCategoryError(err instanceof Error ? err.message : 'Unable to rename category.');
+                              } finally {
+                                setCategoryBusy(false);
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-[#15803D] text-white cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCatId(null)}
+                            className="px-2 py-1 rounded border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={categoryBusy}
+                            onClick={async () => {
+                              setCategoryBusy(true);
+                              setCategoryError(null);
+                              try {
+                                await updateCategoryInSupabase(cat.id, { isActive: !cat.isActive });
+                                await refreshAll();
+                              } catch (err) {
+                                setCategoryError(err instanceof Error ? err.message : 'Unable to update status.');
+                              } finally {
+                                setCategoryBusy(false);
+                              }
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] cursor-pointer ${
+                              cat.isActive
+                                ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#14532D] dark:text-[#BBF7D0]'
+                                : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#27272C] dark:text-[#A39F97]'
+                            }`}
+                          >
+                            {cat.isActive ? 'Active' : 'Hidden'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(cat.id);
+                              setEditingCatName(cat.name);
+                            }}
+                            className="p-1.5 rounded border border-[#E8E4DC] dark:border-[#27272C] cursor-pointer"
+                            title="Rename category"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={categoryBusy}
+                            onClick={async () => {
+                              setCategoryBusy(true);
+                              setCategoryError(null);
+                              try {
+                                await deleteCategoryFromSupabase(cat.id);
+                                await refreshAll();
+                              } catch (err) {
+                                setCategoryError(err instanceof Error ? err.message : 'Unable to delete category.');
+                              } finally {
+                                setCategoryBusy(false);
+                              }
+                            }}
+                            className="p-1.5 rounded border border-transparent hover:border-[#FECACA] text-[#DC2626] cursor-pointer"
+                            title="Delete category"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}
