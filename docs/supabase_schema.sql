@@ -844,6 +844,10 @@ drop policy if exists app_settings_admin_all on public.app_settings;
 create policy app_settings_admin_all on public.app_settings
   for all using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists app_settings_public_read_support on public.app_settings;
+create policy app_settings_public_read_support on public.app_settings
+  for select using (key = 'support_settings');
+
 create table if not exists public.zenze_dino_game_chances (
   id bigserial primary key,
   user_id uuid references public.profiles(id) on delete set null,

@@ -3,6 +3,7 @@ import type {
   CustomerPriceBreakdown,
   Product,
   ProductVariant,
+  SupportCenterSettings,
   TailorDesignApprovalStatus,
   TailorDesignColorOption,
   TailorDesignRecord,
@@ -1337,3 +1338,68 @@ export async function uploadCatalogMediaToSupabase(
   }
   return { url: data.publicUrl, path: safePath };
 }
+
+// =============================================================================
+// Public Customer Care / Support Settings (app_settings key = 'support_settings')
+// =============================================================================
+export const SUPPORT_SETTINGS_KEY = 'support_settings';
+
+export function normalizeSupportCenterSettings(raw: {
+  value?: Record<string, unknown> | null;
+  updatedAt?: string | null;
+}): SupportCenterSettings {
+  const v = raw.value && typeof raw.value === 'object' ? raw.value : {};
+  const supportPhone = String(v.supportPhone ?? '').trim();
+  const supportEmail = String(v.supportEmail ?? '').trim();
+  const supportHours = String(v.supportHours ?? '').trim();
+  const supportNote = String(v.supportNote ?? '').trim();
+  const dialablePhone = supportPhone.replace(/[^\d+]/g, '');
+  const isCallable = /^\+?[0-9]{7,15}$/.test(dialablePhone);
+  const explicitEnabled =
+    typeof v.supportEnabled === 'boolean' ? v.supportEnabled : Boolean(supportPhone || supportEmail);
+
+  return {
+    supportEnabled: explicitEnabled && Boolean(supportPhone || supportEmail),
+    supportPhone,
+    supportEmail,
+    supportHours,
+    supportNote,
+    isCallable,
+    dialablePhone: isCallable ? dialablePhone : '',
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : undefined,
+  };
+}
+
+export async function fetchPublicSupportSettingsFromSupabase(): Promise<{
+  settings: SupportCenterSettings;
+  exists: boolean;
+}> {
+  const client = requireClient();
+  const { data, error } = await client
+    .from('app_settings')
+    .select('key, value_json, updated_at')
+    .eq('key', SUPPORT_SETTINGS_KEY)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(formatCatalogError(error, 'Unable to load customer care settings.'));
+  }
+
+  if (!data) {
+    return {
+      exists: false,
+      settings: normalizeSupportCenterSettings({ value: null, updatedAt: null }),
+    };
+  }
+
+  return {
+    exists: true,
+    settings: normalizeSupportCenterSettings({
+      value: (data.value_json && typeof data.value_json === 'object'
+        ? data.value_json
+        : {}) as Record<string, unknown>,
+      updatedAt: data.updated_at ? String(data.updated_at) : null,
+    }),
+  };
+}
+

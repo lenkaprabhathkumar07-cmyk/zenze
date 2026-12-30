@@ -11,6 +11,7 @@ import {
 import {
   fetchCategoriesFromSupabase,
   fetchProductsFromSupabase,
+  fetchPublicSupportSettingsFromSupabase,
   fetchTailorDesignsFromSupabase,
 } from '../lib/supabaseCatalog';
 import {
@@ -84,6 +85,9 @@ interface StoreContextValue {
   toggleTheme: () => void;
   settings: WebsiteSettings;
   supportSettings: SupportCenterSettings;
+  supportSettingsLoading: boolean;
+  supportSettingsError: string | null;
+  refreshSupportSettings: () => Promise<SupportCenterSettings | null>;
   brandIdentity: BrandIdentityConfig;
   categories: Category[];
   sizes: SizeGuideRow[];
@@ -265,7 +269,7 @@ const DEFAULT_SETTINGS: WebsiteSettings = {
   showAnnouncement: false,
   heroTitle: 'Modern Silhouettes, Tailored to Your Measure',
   heroSubtitle: 'Ready-to-Ship couture and bespoke Custom-Stitched designs.',
-  supportEmail: 'concierge@zenze.fashion',
+  supportEmail: '',
   supportPhone: '',
   atelierCity: 'Mumbai · Bengaluru · New Delhi',
   defaultAdvancePercentage: 30,
@@ -350,6 +354,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [settings, setSettings] = useState<WebsiteSettings>(DEFAULT_SETTINGS);
   const [supportSettings, setSupportSettings] = useState<SupportCenterSettings>(DEFAULT_SUPPORT_SETTINGS);
+  const [supportSettingsLoading, setSupportSettingsLoading] = useState<boolean>(false);
+  const [supportSettingsError, setSupportSettingsError] = useState<string | null>(null);
   const [brandIdentity, setBrandIdentity] = useState<BrandIdentityConfig>(DEFAULT_BRAND_IDENTITY);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sizes, setSizes] = useState<SizeGuideRow[]>([]);
@@ -901,6 +907,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearNavTimers]);
 
+  const refreshSupportSettings = useCallback(async (): Promise<SupportCenterSettings | null> => {
+    setSupportSettingsLoading(true);
+    setSupportSettingsError(null);
+    try {
+      if (isSupabaseConfigured()) {
+        const { settings: loaded } = await fetchPublicSupportSettingsFromSupabase();
+        setSupportSettings(loaded);
+        setSettings((prev) => ({
+          ...prev,
+          supportPhone: loaded.supportPhone,
+          supportEmail: loaded.supportEmail || '',
+        }));
+        return loaded;
+      }
+      if (!BACKEND_CONNECTED) {
+        return null;
+      }
+      const res = await apiRequest<{ supportSettings?: SupportCenterSettings }>('/api/support-settings');
+      const loaded = res.supportSettings || DEFAULT_SUPPORT_SETTINGS;
+      setSupportSettings(loaded);
+      setSettings((prev) => ({
+        ...prev,
+        supportPhone: loaded.supportPhone,
+        supportEmail: loaded.supportEmail || '',
+      }));
+      return loaded;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load Customer Care settings.';
+      setSupportSettingsError(msg);
+      return null;
+    } finally {
+      setSupportSettingsLoading(false);
+    }
+  }, []);
+
   const refreshStorefront = useCallback(async () => {
     if (isSupabaseConfigured()) {
       try {
@@ -909,6 +951,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           fetchCategoriesFromSupabase({ includeInactive: false }),
           fetchProductsFromSupabase({ includeUnpublished: false }),
           fetchTailorDesignsFromSupabase({ includeInactive: false }),
+          refreshSupportSettings(),
         ]);
         const approvedProducts = filterApprovedReadyMadeProducts(prods);
         const approvedDesigns = filterApprovedStitchingDesigns(designs);
@@ -949,12 +992,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }>('/api/storefront/init', {
         token: customerToken || undefined,
       });
-      setSettings(data.settings);
-      if (data.supportSettings) {
-        setSupportSettings(data.supportSettings);
-      } else {
-        setSupportSettings(DEFAULT_SUPPORT_SETTINGS);
-      }
+      const resolvedSupport = data.supportSettings || DEFAULT_SUPPORT_SETTINGS;
+      setSupportSettings(resolvedSupport);
+      setSupportSettingsError(null);
+      setSettings({
+        ...data.settings,
+        supportPhone: resolvedSupport.supportPhone,
+        supportEmail: resolvedSupport.supportEmail || '',
+      });
       if (data.brandIdentity) {
         setBrandIdentity({ ...DEFAULT_BRAND_IDENTITY, ...data.brandIdentity });
       }
@@ -995,7 +1040,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingStore(false);
     }
-  }, [customerToken]);
+  }, [customerToken, refreshSupportSettings]);
 
   useEffect(() => {
     refreshStorefront();
@@ -1532,6 +1577,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         settings,
         supportSettings,
+        supportSettingsLoading,
+        supportSettingsError,
+        refreshSupportSettings,
         brandIdentity,
         categories,
         sizes,

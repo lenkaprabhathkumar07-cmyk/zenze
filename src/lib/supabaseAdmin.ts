@@ -1,5 +1,9 @@
 import { getSupabaseConfigurationErrorMessage } from '../config/supabaseConfig';
 import { getSupabaseClient } from './supabase';
+import {
+  SUPPORT_SETTINGS_KEY,
+  normalizeSupportCenterSettings,
+} from './supabaseCatalog';
 import type {
   AdminReturnsSummary,
   ProductReviewRecord,
@@ -8,6 +12,7 @@ import type {
   ReturnReasonCode,
   ReturnRequestDetail,
   ReturnRequestType,
+  SupportCenterSettings,
   SupportTicketCategory,
   SupportTicketRecord,
   SupportTicketStatus,
@@ -1401,62 +1406,100 @@ export async function fetchAdminCustomerAnalyticsFromSupabase() {
 // =============================================================================
 // 10. CUSTOMER CARE / SUPPORT CENTER SETTINGS (app_settings)
 // =============================================================================
-export async function fetchSupportSettingsFromSupabase(): Promise<{
-  supportPhone: string;
-  supportEmail: string;
-  updatedAt?: string;
-}> {
+export async function fetchSupportSettingsFromSupabase(): Promise<
+  SupportCenterSettings & { exists: boolean }
+> {
   const client = requireClient();
   const { data, error } = await client
     .from('app_settings')
-    .select('value_json, updated_at')
-    .eq('key', 'support_settings')
+    .select('key, value_json, updated_at')
+    .eq('key', SUPPORT_SETTINGS_KEY)
     .maybeSingle();
 
   if (error) {
     throw new Error(formatSupabaseErr(error, 'Unable to load customer care settings.'));
   }
-  const v = (data?.value_json && typeof data.value_json === 'object'
-    ? data.value_json
-    : {}) as Record<string, unknown>;
+
+  if (!data) {
+    return {
+      ...normalizeSupportCenterSettings({ value: null, updatedAt: null }),
+      exists: false,
+    };
+  }
+
   return {
-    supportPhone: String(v.supportPhone || ''),
-    supportEmail: String(v.supportEmail || ''),
-    updatedAt: data?.updated_at ? String(data.updated_at) : undefined,
+    ...normalizeSupportCenterSettings({
+      value: (data.value_json && typeof data.value_json === 'object'
+        ? data.value_json
+        : {}) as Record<string, unknown>,
+      updatedAt: data.updated_at ? String(data.updated_at) : null,
+    }),
+    exists: true,
   };
 }
 
 export async function saveSupportSettingsToSupabase(settings: {
   supportPhone: string;
   supportEmail: string;
-}): Promise<{
-  supportPhone: string;
-  supportEmail: string;
-  updatedAt: string;
-}> {
+}): Promise<SupportCenterSettings> {
   const admin = await assertAdminSession();
   const client = requireClient();
-  const nowIso = new Date().toISOString();
-  const { error } = await client.from('app_settings').upsert(
-    {
-      key: 'support_settings',
-      value_json: {
-        supportPhone: settings.supportPhone.trim(),
-        supportEmail: settings.supportEmail.trim(),
-      },
-      updated_at: nowIso,
-      updated_by: admin.userId,
-    },
-    { onConflict: 'key' }
-  );
-  if (error) {
-    throw new Error(formatSupabaseErr(error, 'Unable to save customer care settings.'));
+  const trimmedPhone = settings.supportPhone.trim();
+  const trimmedEmail = settings.supportEmail.trim();
+
+  // Preserve any existing optional fields (e.g. supportHours, supportNote) on support_settings
+  const { data: existingRow, error: readErr } = await client
+    .from('app_settings')
+    .select('value_json')
+    .eq('key', SUPPORT_SETTINGS_KEY)
+    .maybeSingle();
+
+  if (readErr) {
+    throw new Error(formatSupabaseErr(readErr, 'Unable to verify existing customer care settings.'));
   }
-  return {
-    supportPhone: settings.supportPhone.trim(),
-    supportEmail: settings.supportEmail.trim(),
-    updatedAt: nowIso,
+
+  const existingValue =
+    existingRow?.value_json && typeof existingRow.value_json === 'object'
+      ? (existingRow.value_json as Record<string, unknown>)
+      : {};
+
+  const nextValue: Record<string, unknown> = {
+    ...existingValue,
+    supportPhone: trimmedPhone,
+    supportEmail: trimmedEmail,
+    supportEnabled: Boolean(trimmedPhone || trimmedEmail),
   };
+
+  const nowIso = new Date().toISOString();
+  const { data: savedRow, error } = await client
+    .from('app_settings')
+    .upsert(
+      {
+        key: SUPPORT_SETTINGS_KEY,
+        value_json: nextValue,
+        updated_at: nowIso,
+        updated_by: admin.userId,
+      },
+      { onConflict: 'key' }
+    )
+    .select('key, value_json, updated_at')
+    .single();
+
+  if (error || !savedRow || savedRow.key !== SUPPORT_SETTINGS_KEY) {
+    throw new Error(
+      formatSupabaseErr(
+        error,
+        'Supabase did not confirm saving Customer Care Settings. Check admin permissions and RLS policies.'
+      )
+    );
+  }
+
+  return normalizeSupportCenterSettings({
+    value: (savedRow.value_json && typeof savedRow.value_json === 'object'
+      ? savedRow.value_json
+      : {}) as Record<string, unknown>,
+    updatedAt: savedRow.updated_at ? String(savedRow.updated_at) : nowIso,
+  });
 }
 
 // =============================================================================

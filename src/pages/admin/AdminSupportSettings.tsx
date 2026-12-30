@@ -23,23 +23,20 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
+    setNotice(null);
     try {
       if (isSupabaseConfigured()) {
         const cfg = await fetchSupportSettingsFromSupabase();
-        const phone = cfg.supportPhone || '';
-        const email = cfg.supportEmail || '';
-        const dialable = phone.replace(/[^\d+]/g, '');
-        setSupportPhone(phone);
-        setSupportEmail(email);
-        setLivePreview({
-          supportPhone: phone,
-          supportEmail: email,
-          supportEnabled: Boolean(phone || email),
-          supportHours: '',
-          supportNote: '',
-          isCallable: /^\+?[0-9]{7,15}$/.test(dialable),
-          dialablePhone: dialable,
-        });
+        const { exists, ...normalized } = cfg;
+        setSupportPhone(normalized.supportPhone || '');
+        setSupportEmail(normalized.supportEmail || '');
+        setLivePreview(normalized);
+        if (!exists) {
+          setNotice({
+            type: 'ok',
+            text: 'No Customer Care Settings record is saved yet in Supabase. Enter your phone number and email below and click Save Changes.',
+          });
+        }
         return;
       }
       const res = await apiRequest<{ supportSettings: SupportCenterSettings }>('/api/admin/support-settings', {
@@ -50,6 +47,7 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
       setSupportEmail(cfg.supportEmail || '');
       setLivePreview(cfg);
     } catch (err) {
+      setLivePreview(null);
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to load Customer Care Settings.',
@@ -93,20 +91,10 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
     try {
       let saved: SupportCenterSettings;
       if (isSupabaseConfigured()) {
-        const res = await saveSupportSettingsToSupabase({
+        saved = await saveSupportSettingsToSupabase({
           supportPhone: trimmedPhone,
           supportEmail: trimmedEmail,
         });
-        const dialable = res.supportPhone.replace(/[^\d+]/g, '');
-        saved = {
-          supportPhone: res.supportPhone,
-          supportEmail: res.supportEmail,
-          supportEnabled: Boolean(res.supportPhone || res.supportEmail),
-          supportHours: '',
-          supportNote: '',
-          isCallable: /^\+?[0-9]{7,15}$/.test(dialable),
-          dialablePhone: dialable,
-        };
       } else {
         const res = await apiRequest<{ supportSettings: SupportCenterSettings }>('/api/admin/support-settings', {
           method: 'PUT',
@@ -121,13 +109,13 @@ export function AdminSupportSettings({ token, onRefresh }: Props) {
       setLivePreview(saved);
       setSupportPhone(saved.supportPhone || '');
       setSupportEmail(saved.supportEmail || '');
-      setNotice({
-        type: 'ok',
-        text: 'Customer Care Settings saved and updated live on the Help & Support Center.',
-      });
       if (onRefresh) {
         await onRefresh();
       }
+      setNotice({
+        type: 'ok',
+        text: 'Customer Care Settings saved and confirmed in Supabase.',
+      });
     } catch (err) {
       setNotice({
         type: 'err',

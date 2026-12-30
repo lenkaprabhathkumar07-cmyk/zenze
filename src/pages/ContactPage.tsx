@@ -3,11 +3,19 @@ import { CheckCircle2, Headphones, Mail, MessageSquare, PhoneCall, Send } from '
 import { BrandLogo } from '../components/BrandLogo';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
-import type { SupportCenterSettings, SupportTicketCategory } from '../shared/types';
+import type { SupportTicketCategory } from '../shared/types';
 
 export function ContactPage() {
-  const { navigate, supportSettings, customerUser, customerToken, setAuthModalOpen } = useStore();
-  const [liveSupport, setLiveSupport] = useState<SupportCenterSettings>(supportSettings);
+  const {
+    navigate,
+    supportSettings,
+    supportSettingsLoading,
+    supportSettingsError,
+    refreshSupportSettings,
+    customerUser,
+    customerToken,
+    setAuthModalOpen,
+  } = useStore();
   const [name, setName] = useState(customerUser?.name || '');
   const [email, setEmail] = useState(customerUser?.email || '');
   const [phone, setPhone] = useState(customerUser?.phone || '');
@@ -27,29 +35,18 @@ export function ContactPage() {
     }
   }, [customerUser]);
 
+  // Always pull the latest Admin-saved Customer Care contact details directly from Supabase (app_settings key = 'support_settings').
   useEffect(() => {
-    setLiveSupport(supportSettings);
-  }, [supportSettings]);
+    void refreshSupportSettings();
+  }, [refreshSupportSettings]);
 
-  // Always pull the latest Admin-saved Customer Care contact details directly from the backend.
-  useEffect(() => {
-    let cancelled = false;
-    apiRequest<{ supportSettings?: SupportCenterSettings }>('/api/support-settings')
-      .then((res) => {
-        if (!cancelled && res.supportSettings) {
-          setLiveSupport(res.supportSettings);
-        }
-      })
-      .catch(() => {
-        // Keep current context state cleanly without showing fake data.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const hasPhone = Boolean(liveSupport.supportEnabled && liveSupport.isCallable && liveSupport.dialablePhone && liveSupport.supportPhone);
-  const supportEmail = String(liveSupport.supportEmail || '').trim();
+  const hasPhone = Boolean(
+    supportSettings.supportEnabled &&
+      supportSettings.isCallable &&
+      supportSettings.dialablePhone &&
+      supportSettings.supportPhone
+  );
+  const supportEmail = String(supportSettings.supportEmail || '').trim();
   const hasEmail = Boolean(supportEmail);
 
   return (
@@ -88,6 +85,12 @@ export function ContactPage() {
               <div className="h-px w-12 bg-[#D4B475]" />
             </div>
 
+            {supportSettingsError && (
+              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 p-3 text-xs text-red-800 dark:text-red-200">
+                Unable to load live Customer Care details: {supportSettingsError}
+              </div>
+            )}
+
             {/* Customer Care Phone Number */}
             <div className="p-4 sm:p-5 rounded-xl border border-[#EDE7DC] dark:border-[#25252B] bg-[#FAF9F6] dark:bg-[#19191F] space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#8A6D32] dark:text-[#D4B475]">
@@ -97,16 +100,20 @@ export function ContactPage() {
               {hasPhone ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="font-mono-tabular text-base sm:text-lg font-semibold text-[#141413] dark:text-[#FAF9F7]">
-                    {liveSupport.supportPhone}
+                    {supportSettings.supportPhone}
                   </span>
                   <a
-                    href={`tel:${liveSupport.dialablePhone}`}
+                    href={`tel:${supportSettings.dialablePhone}`}
                     className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 rounded-lg bg-[#141413] hover:bg-[#8C1D2F] text-[#FAF9F7] dark:bg-[#D4B475] dark:hover:bg-[#E8CE96] dark:text-[#0B0B0D] text-xs font-semibold tracking-[0.14em] uppercase transition-colors"
                   >
                     <PhoneCall className="w-3.5 h-3.5" />
                     <span>Call Now</span>
                   </a>
                 </div>
+              ) : supportSettingsLoading ? (
+                <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
+                  Loading Customer Care phone number...
+                </p>
               ) : (
                 <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
                   Customer Care phone number will be displayed here once updated.
@@ -133,6 +140,10 @@ export function ContactPage() {
                     <span>Email Us</span>
                   </a>
                 </div>
+              ) : supportSettingsLoading ? (
+                <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
+                  Loading Customer Care email address...
+                </p>
               ) : (
                 <p className="text-xs sm:text-sm text-[#6B6862] dark:text-[#A39F97]">
                   Customer Care email address will be displayed here once updated.

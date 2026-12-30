@@ -293,8 +293,10 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     products,
     wishlistIds,
     homepageBanners,
-    settings,
     supportSettings,
+    supportSettingsLoading,
+    supportSettingsError,
+    refreshSupportSettings,
     navigate,
     navigateBannerDestination,
     showToast,
@@ -319,6 +321,12 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
     ];
     return valid.includes(tab as AccountSection) ? (tab as AccountSection) : 'menu';
   }, [route]);
+
+  useEffect(() => {
+    if (activeSection === 'care') {
+      void refreshSupportSettings();
+    }
+  }, [activeSection, refreshSupportSettings]);
 
   const setAccountSection = (section: AccountSection) => {
     if (section === 'menu') {
@@ -1509,18 +1517,37 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                         Direct assistance for orders, custom measurements, alterations, and returns.
                       </p>
                     </div>
+                    {supportSettingsError && (
+                      <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-xs text-red-800 dark:text-red-200">
+                        Unable to load live Customer Care details: {supportSettingsError}
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <a
-                        href={`mailto:${settings.supportEmail}`}
-                        className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
-                          <Mail className="w-4 h-4" />
-                          <span>Email Concierge</span>
+                      {supportSettings.supportEmail ? (
+                        <a
+                          href={`mailto:${supportSettings.supportEmail}`}
+                          className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] hover:border-[#8C1D2F] transition-colors space-y-1"
+                        >
+                          <div className="flex items-center gap-2 text-xs font-semibold text-[#8C1D2F] dark:text-[#E06D7E]">
+                            <Mail className="w-4 h-4" />
+                            <span>Email Concierge</span>
+                          </div>
+                          <div className="text-sm font-medium break-all">{supportSettings.supportEmail}</div>
+                          <div className="text-xs text-[#6B6862]">Replies within 24 business hours</div>
+                        </a>
+                      ) : (
+                        <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-1.5">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-[#6B6862] dark:text-[#A39F97]">
+                            <Mail className="w-4 h-4" />
+                            <span>Email Concierge</span>
+                          </div>
+                          <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
+                            {supportSettingsLoading
+                              ? 'Loading Customer Care email address...'
+                              : 'Customer Care email address will be displayed here once updated.'}
+                          </div>
                         </div>
-                        <div className="text-sm font-medium">{settings.supportEmail}</div>
-                        <div className="text-xs text-[#6B6862]">Replies within 24 business hours</div>
-                      </a>
+                      )}
 
                       {supportSettings.supportEnabled && supportSettings.isCallable && supportSettings.dialablePhone ? (
                         <a
@@ -1532,9 +1559,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             <span>Call Support</span>
                           </div>
                           <div className="text-sm font-medium font-mono-tabular">{supportSettings.supportPhone}</div>
-                          <div className="text-xs text-[#6B6862]">
-                            {supportSettings.supportHours || 'Monday – Saturday · 10:00 AM to 7:00 PM IST'}
-                          </div>
+                          {supportSettings.supportHours && (
+                            <div className="text-xs text-[#6B6862]">{supportSettings.supportHours}</div>
+                          )}
                         </a>
                       ) : (
                         <div className="p-4 rounded-xl border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] space-y-1.5">
@@ -1543,7 +1570,9 @@ export function CustomerAccountOrdersPage({ view }: { view: 'wishlist' | 'orders
                             <span>Phone Support Unavailable</span>
                           </div>
                           <div className="text-xs text-[#6B6862] dark:text-[#A39F97]">
-                            Direct telephone support is currently disabled. Please email us or submit a ticket below.
+                            {supportSettingsLoading
+                              ? 'Loading Customer Care phone number...'
+                              : 'Direct telephone support is currently unavailable. Please email us or submit a ticket below.'}
                           </div>
                         </div>
                       )}
