@@ -20,8 +20,15 @@ export function formatDate(iso: string): string {
 
 export function sanitizeImageUrl(url: string | undefined): string {
   if (!url) return '';
-  if (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://')) {
-    return url;
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('blob:') ||
+    (trimmed.startsWith('/') && !trimmed.startsWith('//'))
+  ) {
+    return trimmed;
   }
   return '';
 }

@@ -22,7 +22,7 @@ import {
   getSupabasePublicConfig,
 } from '../config/supabaseConfig';
 import { getSupabaseClient } from './supabase';
-import { isVideoMediaUrl } from '../shared/mediaUpload';
+import { isVideoMediaUrl, validateUploadFileClient } from '../shared/mediaUpload';
 
 function requireClient() {
   const client = getSupabaseClient();
@@ -363,6 +363,12 @@ export async function fetchProductsFromSupabase(options?: {
   if (prodRes.error) {
     if (isMissingTableError(prodRes.error)) return [];
     throw new Error(prodRes.error.message || 'Unable to load products.');
+  }
+  if (imgRes.error && !isMissingTableError(imgRes.error)) {
+    throw new Error(formatCatalogError(imgRes.error, 'Unable to load product images.'));
+  }
+  if (varRes.error && !isMissingTableError(varRes.error)) {
+    throw new Error(formatCatalogError(varRes.error, 'Unable to load product variants.'));
   }
 
   const categoriesById = new Map<number, { name: string; parentSection: string }>();
@@ -1315,12 +1321,17 @@ export async function uploadCatalogMediaToSupabase(
       .replace(/[^a-z0-9/_-]+/g, '-')
       .replace(/^\/+|\/+$/g, '') || 'uploads';
   const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const detected = validateUploadFileClient(
+    { name: file.name, type: file.type, size: file.size },
+    'image_or_video'
+  );
+  const contentType = detected.ok ? detected.mimeType : file.type || undefined;
   const safePath = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext || 'bin'}`;
 
   const { error: uploadError } = await client.storage.from(bucket).upload(safePath, file, {
     cacheControl: '3600',
     upsert: false,
-    contentType: file.type || undefined,
+    contentType,
   });
 
   if (uploadError) {

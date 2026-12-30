@@ -385,11 +385,22 @@ export function AdminProductEditor({
       let uploadedUrl = '';
       if (isSupabaseConfigured()) {
         const sbUploaded = await uploadCatalogMediaToSupabase(item.file, 'products');
-        uploadedUrl = sbUploaded.url;
+        uploadedUrl = String(sbUploaded.url || '').trim();
+        if (!uploadedUrl) {
+          throw new Error('Supabase upload completed, but no public image URL was returned.');
+        }
         setUploadQueue((prev) =>
           prev.map((q) =>
             q.id === item.id
-              ? { ...q, state: { ...q.state, phase: 'completed', progressPct: 100 } }
+              ? {
+                  ...q,
+                  state: {
+                    ...q.state,
+                    phase: 'completed',
+                    percent: 100,
+                    loadedBytes: item.file.size,
+                  },
+                }
               : q
           )
         );
@@ -922,7 +933,10 @@ export function AdminProductEditor({
                 >
                   <SmartImage
                     src={getDisplayMediaUrl(imgUrl)}
+                    fallbackSrc={imgUrl}
                     alt={`Dress photo ${imgIdx + 1}`}
+                    showLoading
+                    showErrorMessage
                     className="w-full h-full object-cover"
                   />
                   {imgIdx === 0 ? (
@@ -1732,7 +1746,10 @@ export function AdminProductEditor({
                   <div className="relative w-24 h-28 rounded-lg overflow-hidden border border-[#E8E4DC] dark:border-[#27272C] bg-[#EFECE6] dark:bg-[#1E1E24]">
                     <SmartImage
                       src={getDisplayMediaUrl(item.imageUrl)}
+                      fallbackSrc={item.imageUrl}
                       alt={`Extra colour ${idx + 1}`}
+                      showLoading
+                      showErrorMessage
                       className="w-full h-full object-cover"
                     />
                     <button
