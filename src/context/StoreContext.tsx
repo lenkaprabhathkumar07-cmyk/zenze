@@ -11,6 +11,7 @@ import {
 import {
   fetchCategoriesFromSupabase,
   fetchProductsFromSupabase,
+  fetchPublicLandingAdvertisementsFromSupabase,
   fetchPublicSupportSettingsFromSupabase,
   fetchTailorDesignsFromSupabase,
 } from '../lib/supabaseCatalog';
@@ -33,6 +34,7 @@ import type {
   LanguageCode,
   Offer,
   Product,
+  PublicLandingAdvertisement,
   SupportCenterSettings,
   TailorDesignRecord,
   TaxRegistrationConfig,
@@ -96,6 +98,10 @@ interface StoreContextValue {
   activeOffers: Offer[];
   promoBanners: Offer[];
   homepageBanners: HomepageBanner[];
+  landingAdvertisements: PublicLandingAdvertisement[];
+  landingAdvertisementsLoading: boolean;
+  landingAdvertisementsError: string | null;
+  refreshLandingAdvertisements: () => Promise<PublicLandingAdvertisement[]>;
   activeCoupons: Coupon[];
   fashionConfig: FashionExperienceConfig;
   fashionSections: FashionSectionConfig[];
@@ -364,6 +370,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [activeOffers, setActiveOffers] = useState<Offer[]>([]);
   const [promoBanners, setPromoBanners] = useState<Offer[]>([]);
   const [homepageBanners, setHomepageBanners] = useState<HomepageBanner[]>([]);
+  const [landingAdvertisements, setLandingAdvertisements] = useState<PublicLandingAdvertisement[]>([]);
+  const [landingAdvertisementsLoading, setLandingAdvertisementsLoading] = useState<boolean>(false);
+  const [landingAdvertisementsError, setLandingAdvertisementsError] = useState<string | null>(null);
   const [activeCoupons, setActiveCoupons] = useState<Coupon[]>([]);
   const [fashionConfig, setFashionConfig] = useState<FashionExperienceConfig>(DEFAULT_FASHION_CONFIG);
   const [fashionSections, setFashionSections] = useState<FashionSectionConfig[]>([]);
@@ -943,6 +952,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshLandingAdvertisements = useCallback(async (): Promise<PublicLandingAdvertisement[]> => {
+    setLandingAdvertisementsLoading(true);
+    setLandingAdvertisementsError(null);
+    try {
+      if (isSupabaseConfigured()) {
+        const list = await fetchPublicLandingAdvertisementsFromSupabase();
+        setLandingAdvertisements(list);
+        return list;
+      }
+      if (!BACKEND_CONNECTED) {
+        return [];
+      }
+      const res = await apiRequest<{ advertisements?: PublicLandingAdvertisement[] }>('/api/advertisements');
+      const list = Array.isArray(res.advertisements) ? res.advertisements : [];
+      setLandingAdvertisements(list);
+      return list;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load advertisements.';
+      setLandingAdvertisementsError(msg);
+      return [];
+    } finally {
+      setLandingAdvertisementsLoading(false);
+    }
+  }, []);
+
   const refreshStorefront = useCallback(async () => {
     if (isSupabaseConfigured()) {
       try {
@@ -952,6 +986,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           fetchProductsFromSupabase({ includeUnpublished: false }),
           fetchTailorDesignsFromSupabase({ includeInactive: false }),
           refreshSupportSettings(),
+          refreshLandingAdvertisements(),
         ]);
         const approvedProducts = filterApprovedReadyMadeProducts(prods);
         const approvedDesigns = filterApprovedStitchingDesigns(designs);
@@ -1040,7 +1075,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingStore(false);
     }
-  }, [customerToken, refreshSupportSettings]);
+  }, [customerToken, refreshSupportSettings, refreshLandingAdvertisements]);
 
   useEffect(() => {
     refreshStorefront();
@@ -1588,6 +1623,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         activeOffers,
         promoBanners,
         homepageBanners,
+        landingAdvertisements,
+        landingAdvertisementsLoading,
+        landingAdvertisementsError,
+        refreshLandingAdvertisements,
         activeCoupons,
         fashionConfig,
         fashionSections,

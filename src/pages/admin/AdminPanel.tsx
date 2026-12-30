@@ -1781,7 +1781,7 @@ export function AdminPanel() {
             )}
 
             {activeNav === 'advertisements' && (
-              <AdminAdvertisements token={adminToken} />
+              <AdminAdvertisements token={adminToken} onRefresh={refreshAll} />
             )}
 
             {activeNav === 'gps_tutorial_video' && (

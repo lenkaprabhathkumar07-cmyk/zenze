@@ -1,4 +1,7 @@
-import { getSupabaseConfigurationErrorMessage } from '../config/supabaseConfig';
+import {
+  getSupabaseConfigurationErrorMessage,
+  getSupabasePublicConfig,
+} from '../config/supabaseConfig';
 import { getSupabaseClient } from './supabase';
 import {
   SUPPORT_SETTINGS_KEY,
@@ -6,6 +9,7 @@ import {
 } from './supabaseCatalog';
 import type {
   AdminReturnsSummary,
+  LandingAdvertisementRecord,
   ProductReviewRecord,
   ReturnLifecycleStatus,
   ReturnPolicyConfig,
@@ -1595,3 +1599,275 @@ export async function updateAdminStitchRequestInSupabase(
   }
   return mapStitchBookingRow(data as Record<string, unknown>);
 }
+
+// =============================================================================
+// 12. LANDING PAGE ADVERTISEMENTS (landing_advertisements + product-media bucket)
+// =============================================================================
+function formatAdsSupabaseError(
+  error: { code?: string; message?: string } | null | undefined,
+  fallback: string
+): string {
+  if (!error) return fallback;
+  const code = String(error.code || '').trim();
+  const msg = String(error.message || '').trim();
+  if (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    /landing_advertisements/i.test(msg) && /not find|does not exist|schema cache/i.test(msg)
+  ) {
+    return 'The "landing_advertisements" table does not exist in Supabase yet. Run docs/supabase_advertisements_migration.sql in your Supabase SQL Editor, then click Refresh.';
+  }
+  return formatSupabaseErr(error, fallback);
+}
+
+function mapLandingAdRow(r: Record<string, unknown>): LandingAdvertisementRecord {
+  return {
+    id: Number(r.id),
+    imageUrl: String(r.image_url || '').trim(),
+    title: String(r.title || ''),
+    isActive: Boolean(r.is_active),
+    displayOrder: Number(r.display_order || 0),
+    createdAt: String(r.created_at || new Date().toISOString()),
+    updatedAt: String(r.updated_at || r.created_at || new Date().toISOString()),
+  };
+}
+
+function extractAdvertisementStoragePath(imageUrl: string): string | null {
+  const bucket = getSupabasePublicConfig().buckets.products || 'product-media';
+  const marker = `/storage/v1/object/public/${bucket}/`;
+  const idx = imageUrl.indexOf(marker);
+  if (idx === -1) return null;
+  const rawPath = imageUrl.slice(idx + marker.length).split('?')[0];
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    decoded = rawPath;
+  }
+  // Safety guard: only ever clean up files under the advertisement/ folder
+  if (!decoded.startsWith('advertisement/') || decoded.includes('..')) {
+    return null;
+  }
+  return decoded;
+}
+
+async function removeAdvertisementMediaIfUnused(imageUrl: string): Promise<void> {
+  const storagePath = extractAdvertisementStoragePath(imageUrl);
+  if (!storagePath) return;
+  try {
+    const client = requireClient();
+    const { count, error: countErr } = await client
+      .from('landing_advertisements')
+      .select('id', { count: 'exact', head: true })
+      .eq('image_url', imageUrl);
+    if (countErr || (count ?? 0) > 0) return;
+    const bucket = getSupabasePublicConfig().buckets.products || 'product-media';
+    await client.storage.from(bucket).remove([storagePath]);
+  } catch {
+    // Non-fatal cleanup error; database row operation already succeeded.
+  }
+}
+
+export async function fetchAdminAdvertisementsFromSupabase(): Promise<LandingAdvertisementRecord[]> {
+  await assertAdminSession();
+  const client = requireClient();
+  const { data, error } = await client
+    .from('landing_advertisements')
+    .select('id, image_url, title, is_active, display_order, created_at, updated_at')
+    .order('display_order', { ascending: true })
+    .order('id', { ascending: true });
+
+  if (error) {
+    throw new Error(formatAdsSupabaseError(error, 'Unable to load advertisements from Supabase.'));
+  }
+  return (data || []).map((row) => mapLandingAdRow(row as Record<string, unknown>));
+}
+
+export async function createAdvertisementInSupabase(payload: {
+  imageUrl: string;
+  title?: string;
+  isActive?: boolean;
+}): Promise<{
+  advertisement: LandingAdvertisementRecord;
+  advertisements: LandingAdvertisementRecord[];
+}> {
+  const admin = await assertAdminSession();
+  const client = requireClient();
+  const cleanUrl = String(payload.imageUrl || '').trim();
+  if (!cleanUrl) {
+    throw new Error('Advertisement media URL is required.');
+  }
+
+  const { data: maxRow, error: maxErr } = await client
+    .from('landing_advertisements')
+    .select('display_order')
+    .order('display_order', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (maxErr) {
+    throw new Error(formatAdsSupabaseError(maxErr, 'Unable to prepare advertisement display order.'));
+  }
+
+  const nextOrder =
+    maxRow && typeof maxRow.display_order === 'number' ? maxRow.display_order + 1 : 0;
+
+  const { data: created, error } = await client
+    .from('landing_advertisements')
+    .insert({
+      image_url: cleanUrl,
+      title: String(payload.title || '').trim(),
+      is_active: Boolean(payload.isActive),
+      display_order: nextOrder,
+      created_by: admin.userId,
+    })
+    .select('id, image_url, title, is_active, display_order, created_at, updated_at')
+    .single();
+
+  if (error || !created) {
+    throw new Error(formatAdsSupabaseError(error, 'Unable to save advertisement in Supabase.'));
+  }
+
+  const advertisements = await fetchAdminAdvertisementsFromSupabase();
+  return {
+    advertisement: mapLandingAdRow(created as Record<string, unknown>),
+    advertisements,
+  };
+}
+
+export async function updateAdvertisementInSupabase(
+  id: number,
+  updates: {
+    imageUrl?: string;
+    title?: string;
+    isActive?: boolean;
+    displayOrder?: number;
+  }
+): Promise<LandingAdvertisementRecord[]> {
+  await assertAdminSession();
+  const client = requireClient();
+
+  let previousImageUrl = '';
+  if (updates.imageUrl !== undefined) {
+    const { data: existing, error: readErr } = await client
+      .from('landing_advertisements')
+      .select('image_url')
+      .eq('id', id)
+      .maybeSingle();
+    if (readErr) {
+      throw new Error(formatAdsSupabaseError(readErr, 'Unable to read existing advertisement.'));
+    }
+    previousImageUrl = String(existing?.image_url || '');
+  }
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (updates.imageUrl !== undefined) {
+    const cleanUrl = updates.imageUrl.trim();
+    if (!cleanUrl) throw new Error('Advertisement media URL cannot be empty.');
+    patch.image_url = cleanUrl;
+  }
+  if (updates.title !== undefined) {
+    patch.title = updates.title.trim();
+  }
+  if (updates.isActive !== undefined) {
+    patch.is_active = Boolean(updates.isActive);
+  }
+  if (updates.displayOrder !== undefined && Number.isInteger(updates.displayOrder)) {
+    patch.display_order = updates.displayOrder;
+  }
+
+  const { data: updatedRow, error } = await client
+    .from('landing_advertisements')
+    .update(patch)
+    .eq('id', id)
+    .select('id')
+    .single();
+
+  if (error || !updatedRow) {
+    throw new Error(formatAdsSupabaseError(error, 'Unable to update advertisement in Supabase.'));
+  }
+
+  if (
+    previousImageUrl &&
+    updates.imageUrl !== undefined &&
+    previousImageUrl !== updates.imageUrl.trim()
+  ) {
+    await removeAdvertisementMediaIfUnused(previousImageUrl);
+  }
+
+  return fetchAdminAdvertisementsFromSupabase();
+}
+
+export async function reorderAdvertisementsInSupabase(
+  orderedIds: number[]
+): Promise<LandingAdvertisementRecord[]> {
+  await assertAdminSession();
+  const client = requireClient();
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < orderedIds.length; i += 1) {
+    const adId = orderedIds[i];
+    const { error } = await client
+      .from('landing_advertisements')
+      .update({ display_order: i, updated_at: nowIso })
+      .eq('id', adId);
+    if (error) {
+      throw new Error(formatAdsSupabaseError(error, 'Unable to update advertisement order.'));
+    }
+  }
+
+  return fetchAdminAdvertisementsFromSupabase();
+}
+
+export async function deleteAdvertisementFromSupabase(
+  id: number
+): Promise<LandingAdvertisementRecord[]> {
+  await assertAdminSession();
+  const client = requireClient();
+
+  const { data: existing, error: readErr } = await client
+    .from('landing_advertisements')
+    .select('id, image_url')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (readErr) {
+    throw new Error(formatAdsSupabaseError(readErr, 'Unable to find advertisement to delete.'));
+  }
+  if (!existing) {
+    throw new Error('Advertisement not found.');
+  }
+
+  const { error: deleteErr } = await client
+    .from('landing_advertisements')
+    .delete()
+    .eq('id', id);
+
+  if (deleteErr) {
+    throw new Error(formatAdsSupabaseError(deleteErr, 'Unable to delete advertisement from Supabase.'));
+  }
+
+  if (existing.image_url) {
+    await removeAdvertisementMediaIfUnused(String(existing.image_url));
+  }
+
+  // Re-index remaining display orders cleanly
+  const remaining = await fetchAdminAdvertisementsFromSupabase();
+  const needsReindex = remaining.some((ad, idx) => ad.displayOrder !== idx);
+  if (needsReindex) {
+    const nowIso = new Date().toISOString();
+    await Promise.all(
+      remaining.map((ad, idx) =>
+        client
+          .from('landing_advertisements')
+          .update({ display_order: idx, updated_at: nowIso })
+          .eq('id', ad.id)
+      )
+    );
+    return fetchAdminAdvertisementsFromSupabase();
+  }
+  return remaining;
+}
+

@@ -927,3 +927,36 @@ create index if not exists idx_orders_delivery_coords
   on public.orders (delivery_latitude, delivery_longitude)
   where delivery_latitude is not null and delivery_longitude is not null;
 
+-- =========================================================================
+-- LANDING PAGE ADVERTISEMENTS (Reuses existing 'product-media' bucket)
+-- =========================================================================
+create table if not exists public.landing_advertisements (
+  id bigserial primary key,
+  image_url text not null check (length(trim(image_url)) > 0),
+  title text not null default '',
+  is_active boolean not null default false,
+  display_order integer not null default 0,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_landing_ads_active_order
+  on public.landing_advertisements (is_active, display_order asc, id asc);
+
+drop trigger if exists trg_landing_advertisements_updated_at on public.landing_advertisements;
+create trigger trg_landing_advertisements_updated_at
+  before update on public.landing_advertisements
+  for each row execute function public.handle_updated_at();
+
+alter table public.landing_advertisements enable row level security;
+
+drop policy if exists landing_ads_public_read_active on public.landing_advertisements;
+create policy landing_ads_public_read_active on public.landing_advertisements
+  for select using (is_active = true);
+
+drop policy if exists landing_ads_admin_all on public.landing_advertisements;
+create policy landing_ads_admin_all on public.landing_advertisements
+  for all using (public.is_admin()) with check (public.is_admin());
+
+

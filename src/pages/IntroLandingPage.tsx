@@ -4,8 +4,7 @@ import { ArrowDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { CustomerAuthForm } from '../components/CustomerAuthForm';
 import { useStore } from '../context/StoreContext';
-import { apiRequest } from '../lib/api';
-import type { PublicLandingAdvertisement } from '../shared/types';
+import { isVideoMediaUrl } from '../shared/mediaUpload';
 
 const SLIDE_INTERVAL_MS = 4000;
 
@@ -33,31 +32,23 @@ const FEATURE_HIGHLIGHTS = [
 ] as const;
 
 export function IntroLandingPage() {
-  const { completeIntro, navigate, brandIdentity } = useStore();
+  const {
+    completeIntro,
+    navigate,
+    brandIdentity,
+    landingAdvertisements: ads,
+    refreshLandingAdvertisements,
+  } = useStore();
   const prefersReducedMotion = useReducedMotion();
   const brandName = brandIdentity.brandName || 'ZENZE';
 
-  const [ads, setAds] = useState<PublicLandingAdvertisement[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
 
-  // Load only active advertisements managed from Admin Dashboard
+  // Always load the latest active advertisements directly from Supabase
   useEffect(() => {
-    let cancelled = false;
-    apiRequest<{ advertisements: PublicLandingAdvertisement[] }>('/api/advertisements')
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res.advertisements) ? res.advertisements : [];
-        setAds(list);
-        setActiveIndex(0);
-      })
-      .catch(() => {
-        if (!cancelled) setAds([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void refreshLandingAdvertisements();
+  }, [refreshLandingAdvertisements]);
 
   // Clamp index if ads count shrinks
   useEffect(() => {
@@ -232,12 +223,23 @@ export function IntroLandingPage() {
                       transition={{ duration: prefersReducedMotion ? 0.05 : 0.45, ease: 'easeInOut' }}
                       className="w-full h-full flex items-center justify-center bg-[#121216]"
                     >
-                      <img
-                        src={currentAd.imageUrl}
-                        alt={`ZENZE advertisement ${activeIndex + 1}`}
-                        className="w-full h-full object-contain select-none"
-                        draggable={false}
-                      />
+                      {isVideoMediaUrl(currentAd.imageUrl) ? (
+                        <video
+                          src={currentAd.imageUrl}
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          className="w-full h-full object-contain select-none"
+                        />
+                      ) : (
+                        <img
+                          src={currentAd.imageUrl}
+                          alt={`ZENZE advertisement ${activeIndex + 1}`}
+                          className="w-full h-full object-contain select-none"
+                          draggable={false}
+                        />
+                      )}
                     </motion.div>
                   </AnimatePresence>
 

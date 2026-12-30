@@ -3,6 +3,7 @@ import type {
   CustomerPriceBreakdown,
   Product,
   ProductVariant,
+  PublicLandingAdvertisement,
   SupportCenterSettings,
   TailorDesignApprovalStatus,
   TailorDesignColorOption,
@@ -1402,4 +1403,35 @@ export async function fetchPublicSupportSettingsFromSupabase(): Promise<{
     }),
   };
 }
+
+// =============================================================================
+// Public Landing Advertisements (landing_advertisements — active only)
+// =============================================================================
+export async function fetchPublicLandingAdvertisementsFromSupabase(): Promise<
+  PublicLandingAdvertisement[]
+> {
+  const client = requireClient();
+  const { data, error } = await client
+    .from('landing_advertisements')
+    .select('id, image_url, display_order')
+    .eq('is_active', true)
+    .order('display_order', { ascending: true })
+    .order('id', { ascending: true });
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      return [];
+    }
+    throw new Error(formatCatalogError(error, 'Unable to load advertisements.'));
+  }
+
+  return (data || [])
+    .filter((row) => typeof row.image_url === 'string' && row.image_url.trim().length > 0)
+    .map((row) => ({
+      id: Number(row.id),
+      imageUrl: String(row.image_url).trim(),
+      displayOrder: Number(row.display_order || 0),
+    }));
+}
+
 

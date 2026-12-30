@@ -16,8 +16,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
 import { uploadMediaFile, type UploadProgressState } from '../../lib/mediaUploadClient';
+import {
+  createAdvertisementInSupabase,
+  deleteAdvertisementFromSupabase,
+  fetchAdminAdvertisementsFromSupabase,
+  reorderAdvertisementsInSupabase,
+  updateAdvertisementInSupabase,
+} from '../../lib/supabaseAdmin';
 import { UploadStatusIndicator } from '../../components/admin/UploadStatusIndicator';
 import {
   ALLOWED_MEDIA_ACCEPT,
@@ -30,6 +38,7 @@ import type { LandingAdvertisementRecord } from '../../shared/types';
 
 interface Props {
   token: string;
+  onRefresh?: () => Promise<void> | void;
 }
 
 const MAX_IMAGE_BYTES = MAX_UPLOAD_FILE_BYTES; // 500 MB
@@ -39,7 +48,7 @@ function validateImageFile(file: File): string | null {
   return res.ok ? null : res.error;
 }
 
-export function AdminAdvertisements({ token }: Props) {
+export function AdminAdvertisements({ token, onRefresh }: Props) {
   const [ads, setAds] = useState<LandingAdvertisementRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -72,6 +81,11 @@ export function AdminAdvertisements({ token }: Props) {
   const loadAds = useCallback(async () => {
     setLoading(true);
     try {
+      if (isSupabaseConfigured()) {
+        const list = await fetchAdminAdvertisementsFromSupabase();
+        setAds(list);
+        return;
+      }
       const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
         '/api/admin/advertisements',
         { token }
@@ -146,23 +160,40 @@ export function AdminAdvertisements({ token }: Props) {
         allowedKind: 'image_or_video',
         onProgress: (state) => setUploadState(state),
       });
-      const createRes = await apiRequest<{
-        advertisement: LandingAdvertisementRecord;
-        advertisements: LandingAdvertisementRecord[];
-      }>('/api/admin/advertisements', {
-        method: 'POST',
-        token,
-        body: {
+      let createdAd: LandingAdvertisementRecord;
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        const createRes = await createAdvertisementInSupabase({
           imageUrl: uploadRes.url,
           title: draftTitle.trim(),
           isActive: draftActive,
-        },
-      });
-      setAds(createRes.advertisements || []);
+        });
+        createdAd = createRes.advertisement;
+        nextList = createRes.advertisements;
+      } else {
+        const createRes = await apiRequest<{
+          advertisement: LandingAdvertisementRecord;
+          advertisements: LandingAdvertisementRecord[];
+        }>('/api/admin/advertisements', {
+          method: 'POST',
+          token,
+          body: {
+            imageUrl: uploadRes.url,
+            title: draftTitle.trim(),
+            isActive: draftActive,
+          },
+        });
+        createdAd = createRes.advertisement;
+        nextList = createRes.advertisements || [];
+      }
+      setAds(nextList);
       clearDraft();
+      if (onRefresh) {
+        await onRefresh();
+      }
       setNotice({
         type: 'ok',
-        text: createRes.advertisement.isActive
+        text: createdAd.isActive
           ? 'Advertisement uploaded and published to the landing page slider.'
           : 'Advertisement saved as inactive draft. Preview it and toggle Active when ready.',
       });
@@ -180,15 +211,24 @@ export function AdminAdvertisements({ token }: Props) {
     setNotice(null);
     setBusyId(ad.id);
     try {
-      const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
-        `/api/admin/advertisements/${ad.id}`,
-        {
-          method: 'PUT',
-          token,
-          body: { isActive: !ad.isActive },
-        }
-      );
-      setAds(res.advertisements || []);
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        nextList = await updateAdvertisementInSupabase(ad.id, { isActive: !ad.isActive });
+      } else {
+        const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
+          `/api/admin/advertisements/${ad.id}`,
+          {
+            method: 'PUT',
+            token,
+            body: { isActive: !ad.isActive },
+          }
+        );
+        nextList = res.advertisements || [];
+      }
+      setAds(nextList);
+      if (onRefresh) {
+        await onRefresh();
+      }
       setNotice({
         type: 'ok',
         text: !ad.isActive
@@ -214,16 +254,25 @@ export function AdminAdvertisements({ token }: Props) {
     setNotice(null);
     setBusyId(id);
     try {
-      const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
-        `/api/admin/advertisements/${id}`,
-        {
-          method: 'PUT',
-          token,
-          body: { title: editingTitleValue.trim() },
-        }
-      );
-      setAds(res.advertisements || []);
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        nextList = await updateAdvertisementInSupabase(id, { title: editingTitleValue.trim() });
+      } else {
+        const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
+          `/api/admin/advertisements/${id}`,
+          {
+            method: 'PUT',
+            token,
+            body: { title: editingTitleValue.trim() },
+          }
+        );
+        nextList = res.advertisements || [];
+      }
+      setAds(nextList);
       setEditingTitleId(null);
+      if (onRefresh) {
+        await onRefresh();
+      }
       setNotice({ type: 'ok', text: 'Internal label updated.' });
     } catch (err) {
       setNotice({
@@ -264,20 +313,29 @@ export function AdminAdvertisements({ token }: Props) {
         allowedKind: 'image_or_video',
         onProgress: (state) => setUploadState(state),
       });
-      const updateRes = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
-        `/api/admin/advertisements/${targetId}`,
-        {
-          method: 'PUT',
-          token,
-          body: { imageUrl: uploadRes.url },
-        }
-      );
-      setAds(updateRes.advertisements || []);
-      setNotice({ type: 'ok', text: 'Advertisement image replaced successfully.' });
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        nextList = await updateAdvertisementInSupabase(targetId, { imageUrl: uploadRes.url });
+      } else {
+        const updateRes = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
+          `/api/admin/advertisements/${targetId}`,
+          {
+            method: 'PUT',
+            token,
+            body: { imageUrl: uploadRes.url },
+          }
+        );
+        nextList = updateRes.advertisements || [];
+      }
+      setAds(nextList);
+      if (onRefresh) {
+        await onRefresh();
+      }
+      setNotice({ type: 'ok', text: 'Advertisement media replaced successfully.' });
     } catch (replaceErr) {
       setNotice({
         type: 'err',
-        text: replaceErr instanceof Error ? replaceErr.message : 'Failed to replace advertisement image.',
+        text: replaceErr instanceof Error ? replaceErr.message : 'Failed to replace advertisement media.',
       });
     } finally {
       setBusyId(null);
@@ -295,15 +353,24 @@ export function AdminAdvertisements({ token }: Props) {
     setReordering(true);
     setNotice(null);
     try {
-      const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
-        '/api/admin/advertisements/reorder',
-        {
-          method: 'POST',
-          token,
-          body: { orderedIds: reordered.map((a) => a.id) },
-        }
-      );
-      setAds(res.advertisements || []);
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        nextList = await reorderAdvertisementsInSupabase(reordered.map((a) => a.id));
+      } else {
+        const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
+          '/api/admin/advertisements/reorder',
+          {
+            method: 'POST',
+            token,
+            body: { orderedIds: reordered.map((a) => a.id) },
+          }
+        );
+        nextList = res.advertisements || [];
+      }
+      setAds(nextList);
+      if (onRefresh) {
+        await onRefresh();
+      }
       setNotice({ type: 'ok', text: 'Display order updated.' });
     } catch (err) {
       setAds(previousAds);
@@ -323,14 +390,23 @@ export function AdminAdvertisements({ token }: Props) {
     setBusyId(id);
     setNotice(null);
     try {
-      const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
-        `/api/admin/advertisements/${id}`,
-        {
-          method: 'DELETE',
-          token,
-        }
-      );
-      setAds(res.advertisements || []);
+      let nextList: LandingAdvertisementRecord[];
+      if (isSupabaseConfigured()) {
+        nextList = await deleteAdvertisementFromSupabase(id);
+      } else {
+        const res = await apiRequest<{ advertisements: LandingAdvertisementRecord[] }>(
+          `/api/admin/advertisements/${id}`,
+          {
+            method: 'DELETE',
+            token,
+          }
+        );
+        nextList = res.advertisements || [];
+      }
+      setAds(nextList);
+      if (onRefresh) {
+        await onRefresh();
+      }
       setNotice({ type: 'ok', text: 'Advertisement deleted permanently.' });
     } catch (err) {
       setNotice({
@@ -642,11 +718,21 @@ export function AdminAdvertisements({ token }: Props) {
                     className="relative w-full md:w-36 h-40 md:h-28 rounded-lg overflow-hidden border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#0B0B0D] shrink-0 group cursor-pointer"
                     title="Click to preview how customers see this image"
                   >
-                    <img
-                      src={ad.imageUrl}
-                      alt={ad.title || `Advertisement ${index + 1}`}
-                      className="w-full h-full object-contain"
-                    />
+                    {isVideoMediaUrl(ad.imageUrl) ? (
+                      <video
+                        src={ad.imageUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <img
+                        src={ad.imageUrl}
+                        alt={ad.title || `Advertisement ${index + 1}`}
+                        className="w-full h-full object-contain"
+                      />
+                    )}
                     <span className="sr-only">Preview advertisement {index + 1}</span>
                   </button>
 
@@ -839,11 +925,21 @@ export function AdminAdvertisements({ token }: Props) {
               </button>
             </div>
             <div className="w-full min-h-[260px] max-h-[70dvh] rounded-2xl overflow-hidden border border-[#27272C] bg-[#121216] flex items-center justify-center">
-              <img
-                src={previewUrl}
-                alt="Advertisement preview"
-                className="w-full h-full max-h-[70dvh] object-contain"
-              />
+              {isVideoMediaUrl(previewUrl) ? (
+                <video
+                  src={previewUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full h-full max-h-[70dvh] object-contain"
+                />
+              ) : (
+                <img
+                  src={previewUrl}
+                  alt="Advertisement preview"
+                  className="w-full h-full max-h-[70dvh] object-contain"
+                />
+              )}
             </div>
           </div>
         </div>
