@@ -57,7 +57,7 @@ function resolveSafeRedirect(routeStr: string): string {
   return '/style-select';
 }
 
-export function CustomerPortalPage({ initialAuthMode = 'login' }: { initialAuthMode?: 'login' | 'register' }) {
+export function CustomerPortalPage({ initialAuthMode = 'register' }: { initialAuthMode?: 'login' | 'register' }) {
   const { route, customerUser, customerToken, setCustomerAuth, navigate, goBack, showToast, wishlistIds } = useStore();
   const prefersReducedMotion = useReducedMotion();
 

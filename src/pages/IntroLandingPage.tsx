@@ -319,45 +319,13 @@ export function IntroLandingPage() {
             </p>
           </div>
 
-          <div className="dark grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-8 items-start">
-            {/* Login Card */}
-            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-4 min-[360px]:p-5 sm:p-8 space-y-5 min-w-0">
-              <div className="space-y-1 pb-4 border-b border-[#27272C]">
-                <h3 className="font-display text-2xl font-semibold text-[#FAF9F7]">
-                  Login
-                </h3>
-                <p className="text-xs text-[#A39F97]">
-                  Sign in with your phone number or email address and password.
-                </p>
-              </div>
-              <CustomerAuthForm
-                variant="page"
-                initialMode="login"
-                lockedMode
-                idPrefix="landing-login"
-                hideBrandHeader
-                hideModeSwitch
-                onSuccess={handleAuthSuccess}
-              />
-            </div>
-
-            {/* Create Account Card */}
-            <div className="rounded-2xl border border-[#27272C] bg-[#16161A] p-4 min-[360px]:p-5 sm:p-8 space-y-5 min-w-0">
-              <div className="space-y-1 pb-4 border-b border-[#27272C]">
-                <h3 className="font-display text-2xl font-semibold text-[#FAF9F7]">
-                  Create Account
-                </h3>
-                <p className="text-xs text-[#A39F97]">
-                  Create your {brandName} account to get started.
-                </p>
-              </div>
+          <div className="dark flex justify-center">
+            <div className="w-full max-w-md rounded-2xl border border-[#27272C] bg-[#16161A] p-6 sm:p-8 shadow-[0_24px_64px_-24px_rgba(0,0,0,0.85)] min-w-0">
               <CustomerAuthForm
                 variant="page"
                 initialMode="register"
-                lockedMode
-                idPrefix="landing-register"
-                hideBrandHeader
-                hideModeSwitch
+                idPrefix="landing-auth"
+                logoTone="dark"
                 onSuccess={handleAuthSuccess}
               />
             </div>

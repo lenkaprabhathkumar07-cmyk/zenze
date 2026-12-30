@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
@@ -25,6 +26,7 @@ interface CustomerAuthFormProps {
   idPrefix?: string;
   hideBrandHeader?: boolean;
   hideModeSwitch?: boolean;
+  logoTone?: 'auto' | 'dark' | 'light';
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -50,14 +52,16 @@ function validatePassword(pw: string): string | null {
 
 export function CustomerAuthForm({
   variant = 'page',
-  initialMode = 'login',
+  initialMode = 'register',
   lockedMode = false,
   onSuccess,
   idPrefix = 'zenze',
   hideBrandHeader = false,
   hideModeSwitch = false,
+  logoTone = 'auto',
 }: CustomerAuthFormProps) {
-  const { setCustomerAuth, navigate, route, brandIdentity } = useStore();
+  const { setCustomerAuth, brandIdentity } = useStore();
+  const prefersReducedMotion = useReducedMotion();
   const brandName = brandIdentity.brandName || 'ZENZE';
 
   const isLockedRegister = lockedMode && initialMode === 'register';
@@ -111,7 +115,7 @@ export function CustomerAuthForm({
       }
     }
     setMode(initialMode);
-  }, [initialMode, isLockedRegister, route, variant]);
+  }, [initialMode, isLockedRegister, variant]);
 
   useEffect(() => {
     if (isLockedRegister || variant !== 'page' || !supabaseReady) return;
@@ -142,15 +146,6 @@ export function CustomerAuthForm({
     if (nextMode === 'reset') {
       setResetError(null);
       setResetDone(false);
-    }
-
-    if (!lockedMode && variant === 'page' && (nextMode === 'login' || nextMode === 'register')) {
-      const currentPath = route.split('?')[0].replace(/\/+$/, '') || '/';
-      if (currentPath === '/login' || currentPath === '/register') {
-        navigate(nextMode === 'register' ? '/register' : '/login');
-      } else if (currentPath === '/customer/login' || currentPath === '/customer/register') {
-        navigate(nextMode === 'register' ? '/customer/register' : '/customer/login');
-      }
     }
   };
 
@@ -334,6 +329,7 @@ export function CustomerAuthForm({
           <div className={variant === 'page' ? 'flex flex-col items-center pb-1' : 'mb-3'}>
             <BrandLogo
               variant="secondary"
+              tone={logoTone}
               imgClassName="h-7 sm:h-8"
               showTagline
               align={variant === 'page' ? 'center' : 'start'}
@@ -344,7 +340,13 @@ export function CustomerAuthForm({
             {headingTitle}
           </h1>
           <p className="text-xs text-[#57544F] dark:text-[#A39F97]">
-            {brandName} Account Access
+            {activeMode === 'register'
+              ? `Create your ${brandName} account`
+              : activeMode === 'login'
+                ? `Sign in to your ${brandName} account`
+                : activeMode === 'forgot'
+                  ? 'Reset your password via email'
+                  : 'Choose a new password for your account'}
           </p>
         </div>
       )}
@@ -358,6 +360,14 @@ export function CustomerAuthForm({
         </div>
       )}
 
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={activeMode}
+          initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: -6 }}
+          transition={{ duration: prefersReducedMotion ? 0.05 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+        >
       {/* ==================== 1. LOGIN PANEL (2 FIELDS) ==================== */}
       {activeMode === 'login' && (
         <form onSubmit={handleLoginSubmit} className="space-y-4">
@@ -755,6 +765,8 @@ export function CustomerAuthForm({
           )}
         </form>
       )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 }
