@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Lock, Mail, Phone, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   getSupabaseConfigDiagnostic,
@@ -20,6 +20,7 @@ export type CustomerAuthMode = 'login' | 'register' | 'forgot' | 'reset';
 interface CustomerAuthFormProps {
   variant?: 'modal' | 'page';
   initialMode?: 'login' | 'register';
+  lockedMode?: boolean;
   onSuccess?: (user: UserProfile) => void;
   idPrefix?: string;
   hideBrandHeader?: boolean;
@@ -40,12 +41,9 @@ function validatePhoneInput(rawPhone: string): string | null {
   return null;
 }
 
-function validateStrongPassword(pw: string): string | null {
-  if (pw.length < 8) {
-    return 'Password must be at least 8 characters.';
-  }
-  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
-    return 'Password must include both letters and numbers.';
+function validatePassword(pw: string): string | null {
+  if (pw.length < 6) {
+    return 'Password must be at least 6 characters.';
   }
   return null;
 }
@@ -53,344 +51,284 @@ function validateStrongPassword(pw: string): string | null {
 export function CustomerAuthForm({
   variant = 'page',
   initialMode = 'login',
+  lockedMode = false,
   onSuccess,
   idPrefix = 'zenze',
   hideBrandHeader = false,
   hideModeSwitch = false,
 }: CustomerAuthFormProps) {
-  const { setCustomerAuth, showToast, navigate, route, brandIdentity } = useStore();
+  const { setCustomerAuth, navigate, route, brandIdentity } = useStore();
   const brandName = brandIdentity.brandName || 'ZENZE';
+
+  const isLockedRegister = lockedMode && initialMode === 'register';
+  const isLockedLogin = lockedMode && initialMode === 'login';
 
   const [mode, setMode] = useState<CustomerAuthMode>(initialMode);
 
-  // Login fields (Phone Number or Email + Password)
-  const [identifier, setIdentifier] = useState('');
+  // Login state (2 fields only)
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginShowPassword, setLoginShowPassword] = useState(false);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Registration fields (Full Name, Phone Number, Email Address, Password, Confirm Password)
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  // Registration state (4 fields only)
+  const [regFullName, setRegFullName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regShowPassword, setRegShowPassword] = useState(false);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
 
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Forgot Password / Reset Password state
+  // Forgot / Reset Password state (accessed only from Login panel)
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotMessage, setForgotMessage] = useState<string | null>(null);
-  const [forgotEmailConfigured, setForgotEmailConfigured] = useState<boolean | null>(null);
-  const [resetToken, setResetToken] = useState(() => {
-    if (variant !== 'page' || typeof window === 'undefined') return '';
-    try {
-      return new URLSearchParams(window.location.search).get('customerResetToken') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [tokenVerifyState, setTokenVerifyState] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
-  const [tokenVerifyError, setTokenVerifyError] = useState<string | null>(null);
-  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (variant === 'page') {
-      const searchPart = route.includes('?') ? route.split('?')[1] : typeof window !== 'undefined' ? window.location.search : '';
-      let incomingToken = '';
-      try {
-        incomingToken = new URLSearchParams(searchPart || '').get('customerResetToken') || '';
-      } catch {
-        incomingToken = '';
-      }
-      if (incomingToken) {
-        setResetToken(incomingToken);
-        setMode('reset');
-        setError(null);
-        setResetSuccessMessage(null);
-        return;
-      }
-    }
-    setMode(initialMode);
-    setError(null);
-  }, [initialMode, route, variant]);
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotSent, setForgotSent] = useState(false);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetShowPassword, setResetShowPassword] = useState(false);
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetDone, setResetDone] = useState(false);
 
   const supabaseDiagnostic = getSupabaseConfigDiagnostic();
   const supabaseReady = supabaseDiagnostic.isConfigured;
   const supabaseConfigError = getSupabaseConfigurationErrorMessage(supabaseDiagnostic);
 
   useEffect(() => {
-    if (variant !== 'page' || !supabaseReady) return;
+    if (isLockedRegister) {
+      setMode('register');
+      return;
+    }
+    if (variant === 'page') {
+      const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      if (hash.includes('type=recovery')) {
+        setMode('reset');
+        setResetError(null);
+        setResetDone(false);
+        return;
+      }
+    }
+    setMode(initialMode);
+  }, [initialMode, isLockedRegister, route, variant]);
+
+  useEffect(() => {
+    if (isLockedRegister || variant !== 'page' || !supabaseReady) return;
     const client = getSupabaseClient();
     if (!client) return;
-    const hash = typeof window !== 'undefined' ? window.location.hash : '';
-    if (hash.includes('type=recovery')) {
-      setMode('reset');
-      setTokenVerifyState('valid');
-      setError(null);
-      setResetSuccessMessage(null);
-    }
     const { data: sub } = client.auth.onAuthStateChange((event) => {
       if (event === 'PASSWORD_RECOVERY') {
         setMode('reset');
-        setTokenVerifyState('valid');
-        setError(null);
-        setResetSuccessMessage(null);
+        setResetError(null);
+        setResetDone(false);
       }
     });
     return () => {
       sub.subscription.unsubscribe();
     };
-  }, [supabaseReady, variant]);
-
-  useEffect(() => {
-    if (mode !== 'reset' || !resetToken) {
-      return;
-    }
-    if (supabaseReady) {
-      setTokenVerifyState('valid');
-      setTokenVerifyError(null);
-      return;
-    }
-    setTokenVerifyState('invalid');
-    setTokenVerifyError(
-      'Customer password reset requires Supabase to be configured.'
-    );
-  }, [mode, resetToken, supabaseReady]);
+  }, [isLockedRegister, supabaseReady, variant]);
 
   const navigateAuthMode = (nextMode: CustomerAuthMode) => {
+    if (isLockedRegister && nextMode !== 'register') return;
+    if (isLockedLogin && nextMode === 'register') return;
     setMode(nextMode);
-    setError(null);
-    setForgotMessage(null);
-    setForgotEmailConfigured(null);
-    setResetSuccessMessage(null);
-    setPassword('');
-    setConfirmPassword('');
-    setShowPassword(false);
-
-    if (nextMode !== 'reset' && resetToken) {
-      setResetToken('');
-      setTokenVerifyState('idle');
-      setTokenVerifyError(null);
-      if (typeof window !== 'undefined' && window.location.search.includes('customerResetToken')) {
-        const cleanUrl = window.location.pathname;
-        window.history.replaceState({}, '', cleanUrl);
-      }
+    if (nextMode === 'login') setLoginError(null);
+    if (nextMode === 'register') setRegError(null);
+    if (nextMode === 'forgot') {
+      setForgotError(null);
+      setForgotSent(false);
+    }
+    if (nextMode === 'reset') {
+      setResetError(null);
+      setResetDone(false);
     }
 
-    if (variant === 'page' && (nextMode === 'login' || nextMode === 'register')) {
-      const searchPart =
-        route.includes('?') && !route.includes('customerResetToken')
-          ? `?${route.split('?')[1]}`
-          : '';
+    if (!lockedMode && variant === 'page' && (nextMode === 'login' || nextMode === 'register')) {
       const currentPath = route.split('?')[0].replace(/\/+$/, '') || '/';
       if (currentPath === '/login' || currentPath === '/register') {
-        const targetPath = nextMode === 'register' ? '/register' : '/login';
-        navigate(`${targetPath}${searchPart}`);
+        navigate(nextMode === 'register' ? '/register' : '/login');
       } else if (currentPath === '/customer/login' || currentPath === '/customer/register') {
-        const targetPath = nextMode === 'register' ? '/customer/register' : '/customer/login';
-        navigate(`${targetPath}${searchPart}`);
+        navigate(nextMode === 'register' ? '/customer/register' : '/customer/login');
       }
     }
   };
 
-  // ==================== NORMAL LOGIN ====================
+  // ==================== 1. LOGIN ====================
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setLoginError(null);
 
-    const cleanIdentifier = identifier.trim();
-    if (!cleanIdentifier || !password) {
-      setError('Enter your email address and password.');
+    const cleanIdentifier = loginIdentifier.trim();
+    if (!cleanIdentifier || !loginPassword) {
+      setLoginError('Enter your phone number or email address and password.');
       return;
     }
-
-    if (!EMAIL_PATTERN.test(cleanIdentifier)) {
-      setError('Please enter a valid email address to sign in.');
+    if (cleanIdentifier.includes('@') && !EMAIL_PATTERN.test(cleanIdentifier)) {
+      setLoginError('Please enter a valid email address.');
       return;
     }
-
     if (!supabaseReady) {
-      setError(supabaseConfigError);
+      setLoginError(supabaseConfigError);
       return;
     }
 
-    setSubmitting(true);
+    setLoginSubmitting(true);
     try {
-      const res = await signInCustomerWithSupabase(cleanIdentifier, password);
+      const res = await signInCustomerWithSupabase(cleanIdentifier, loginPassword);
       setCustomerAuth(res.user, res.token);
-      setPassword('');
-      showToast(`Welcome back, ${res.user.name}.`);
+      setLoginPassword('');
       onSuccess?.(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid email address or password.');
+      setLoginError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Unable to sign in. Please try again.'
+      );
     } finally {
-      setSubmitting(false);
+      setLoginSubmitting(false);
     }
   };
 
-  // ==================== NORMAL REGISTRATION (DIRECT ACCOUNT CREATION + AUTO LOGIN) ====================
+  // ==================== 2. REGISTRATION ====================
   const handleCreateAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setRegError(null);
 
-    const cleanName = fullName.trim();
-    const cleanPhone = phone.trim();
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = regFullName.trim();
+    const cleanPhone = regPhone.trim();
+    const cleanEmail = regEmail.trim().toLowerCase();
 
     if (cleanName.length < 2) {
-      setError('Please enter your full name (at least 2 characters).');
+      setRegError('Please enter your full name.');
       return;
     }
     const phoneErr = validatePhoneInput(cleanPhone);
     if (phoneErr) {
-      setError(phoneErr);
+      setRegError(phoneErr);
       return;
     }
-    if (!cleanEmail || !EMAIL_PATTERN.test(cleanEmail)) {
-      setError('Please enter a valid email address.');
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      setRegError('Please enter a valid email address.');
       return;
     }
-    const pwErr = validateStrongPassword(password);
+    const pwErr = validatePassword(regPassword);
     if (pwErr) {
-      setError(pwErr);
+      setRegError(pwErr);
       return;
     }
-    if (password !== confirmPassword) {
-      setError('Password and Confirm Password do not match.');
-      return;
-    }
-
     if (!supabaseReady) {
-      setError(supabaseConfigError);
+      setRegError(supabaseConfigError);
       return;
     }
 
-    setSubmitting(true);
+    setRegSubmitting(true);
     try {
       const res = await signUpCustomerWithSupabase({
         fullName: cleanName,
         phone: cleanPhone,
         email: cleanEmail,
-        password,
+        password: regPassword,
       });
 
-      setPassword('');
-      setConfirmPassword('');
-      if (res.needsEmailVerification || !res.user || !res.token) {
-        setForgotMessage(
-          'Account created! Please check your email inbox to verify your address before signing in.'
+      setRegPassword('');
+      if (!res.sessionCreated || !res.user || !res.token) {
+        setRegError(
+          'Account created, but automatic sign-in is blocked because email confirmation is still enabled in Supabase Auth settings.'
         );
-        setForgotEmailConfigured(true);
-        setMode('login');
-        showToast('Verification email sent. Please check your inbox.');
         return;
       }
 
       setCustomerAuth(res.user, res.token);
-      showToast(`Welcome to ${brandName}, ${res.user.name}.`);
       onSuccess?.(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create your account.');
+      setRegError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Unable to create your account. Please try again.'
+      );
     } finally {
-      setSubmitting(false);
+      setRegSubmitting(false);
     }
   };
 
-  // ==================== FORGOT PASSWORD REQUEST ====================
+  // ==================== 3. FORGOT PASSWORD ====================
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setForgotMessage(null);
-    setForgotEmailConfigured(null);
+    setForgotError(null);
+    setForgotSent(false);
 
     const cleanEmail = forgotEmail.trim().toLowerCase();
-    if (!cleanEmail || !EMAIL_PATTERN.test(cleanEmail)) {
-      setError('Please enter a valid email address.');
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      setForgotError('Please enter a valid email address.');
       return;
     }
-
     if (!supabaseReady) {
-      setError(supabaseConfigError);
+      setForgotError(supabaseConfigError);
       return;
     }
 
-    setSubmitting(true);
+    setForgotSubmitting(true);
     try {
       await sendPasswordResetWithSupabase(cleanEmail, '/login');
-      setForgotMessage(
-        'If an account exists for that email, a password reset link has been sent. Please check your inbox.'
-      );
-      setForgotEmailConfigured(true);
+      setForgotSent(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to process your password reset request.');
+      setForgotError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Unable to send reset link.'
+      );
     } finally {
-      setSubmitting(false);
+      setForgotSubmitting(false);
     }
   };
 
-  // ==================== PASSWORD RESET COMPLETION ====================
+  // ==================== 4. RESET PASSWORD ====================
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setResetError(null);
 
-    const pwErr = validateStrongPassword(password);
+    const pwErr = validatePassword(resetPassword);
     if (pwErr) {
-      setError(pwErr);
+      setResetError(pwErr);
       return;
     }
-    if (password !== confirmPassword) {
-      setError('Password and Confirm Password do not match.');
-      return;
-    }
-
     if (!supabaseReady) {
-      setError(supabaseConfigError);
+      setResetError(supabaseConfigError);
       return;
     }
 
-    setSubmitting(true);
+    setResetSubmitting(true);
     try {
-      await updatePasswordWithSupabase(password);
-      setPassword('');
-      setConfirmPassword('');
-      setResetToken('');
-      setResetSuccessMessage(
-        'Your password has been updated. Please sign in with your new password.'
-      );
-      if (typeof window !== 'undefined' && (window.location.search.includes('customerResetToken') || window.location.hash.includes('type=recovery'))) {
+      await updatePasswordWithSupabase(resetPassword);
+      setResetPassword('');
+      setResetDone(true);
+      if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
         window.history.replaceState({}, '', window.location.pathname);
       }
-      showToast('Password updated successfully.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset your password.');
+      setResetError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Unable to update password.'
+      );
     } finally {
-      setSubmitting(false);
+      setResetSubmitting(false);
     }
   };
 
-  const passwordIssue = password ? validateStrongPassword(password) : null;
-  const passwordsMatch = Boolean(password && confirmPassword && password === confirmPassword);
-
+  const activeMode: CustomerAuthMode = isLockedRegister ? 'register' : mode;
   const headingTitle =
-    mode === 'login'
-      ? 'Sign In to ZENZE'
-      : mode === 'register'
+    activeMode === 'login'
+      ? 'Login'
+      : activeMode === 'register'
         ? 'Create Account'
-        : mode === 'forgot'
-          ? 'Forgot Password?'
-          : 'Reset Your Password';
-  const headingSubtitle =
-    mode === 'login'
-      ? 'Access your wardrobe, bespoke orders, and member account.'
-      : mode === 'register'
-        ? 'Join ZENZE with your contact details to start shopping.'
-        : mode === 'forgot'
-          ? 'Enter your registered email address and we will send a secure, time-limited reset link.'
-          : 'Create a strong new password for your ZENZE account.';
+        : activeMode === 'forgot'
+          ? 'Forgot Password'
+          : 'Reset Password';
 
   return (
-    <div className="space-y-6">
-      {/* Brand Header */}
+    <div className="space-y-5">
       {!hideBrandHeader && (
         <div className={variant === 'page' ? 'text-center space-y-2' : 'space-y-1.5'}>
           <div className={variant === 'page' ? 'flex flex-col items-center pb-1' : 'mb-3'}>
@@ -402,67 +340,42 @@ export function CustomerAuthForm({
               taglineClassName="mt-1.5 text-[9px] sm:text-[10px] font-semibold tracking-[0.24em]"
             />
           </div>
-          <div className="pt-1 space-y-1">
-            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141413] dark:text-[#FAF9F7]">
-              {headingTitle}
-            </h1>
-            <p className="text-xs sm:text-sm text-[#57544F] dark:text-[#A39F97] leading-relaxed">
-              {headingSubtitle}
-            </p>
-          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141413] dark:text-[#FAF9F7]">
+            {headingTitle}
+          </h1>
+          <p className="text-xs text-[#57544F] dark:text-[#A39F97]">
+            {brandName} Account Access
+          </p>
         </div>
       )}
 
       {!supabaseReady && (
         <div
           role="status"
-          className="p-3.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed space-y-1"
+          className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#3B2F13] border border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A] text-xs leading-relaxed"
         >
-          <p>{supabaseConfigError}</p>
-          <p className="text-[11px] opacity-90">
-            Config check — URL:{' '}
-            {supabaseDiagnostic.urlValid
-              ? `present (${supabaseDiagnostic.urlSource})`
-              : supabaseDiagnostic.hasUrl
-                ? 'invalid format'
-                : 'missing'}{' '}
-            · Public key:{' '}
-            {supabaseDiagnostic.keyRejectedAsSecret
-              ? 'blocked (secret key detected)'
-              : supabaseDiagnostic.publicKeyValid
-                ? `present (${supabaseDiagnostic.publicKeySource})`
-                : supabaseDiagnostic.hasPublicKey
-                  ? 'invalid format'
-                  : 'missing'}
-          </p>
+          {supabaseConfigError}
         </div>
       )}
 
-      {mode === 'login' && forgotMessage && (
-        <div
-          role="status"
-          className="p-3.5 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs leading-relaxed flex items-start gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{forgotMessage}</span>
-        </div>
-      )}
-
-      {error && (
-        <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs leading-relaxed">
-          {error}
-        </div>
-      )}
-
-      {/* ==================== 1. LOGIN VIEW (PHONE NUMBER OR EMAIL + PASSWORD) ==================== */}
-      {mode === 'login' && (
+      {/* ==================== 1. LOGIN PANEL (2 FIELDS) ==================== */}
+      {activeMode === 'login' && (
         <form onSubmit={handleLoginSubmit} className="space-y-4">
+          {loginError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs leading-relaxed"
+            >
+              {loginError}
+            </div>
+          )}
+
           <div>
             <label
               htmlFor={`${idPrefix}-login-identifier`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
-              Phone Number or Email
+              Phone Number or Email Address
             </label>
             <div className="relative">
               <User className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
@@ -471,8 +384,11 @@ export function CustomerAuthForm({
                 type="text"
                 required
                 autoComplete="username"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
+                value={loginIdentifier}
+                onChange={(e) => {
+                  setLoginIdentifier(e.target.value);
+                  if (loginError) setLoginError(null);
+                }}
                 placeholder="Phone number or email address"
                 className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
@@ -490,39 +406,42 @@ export function CustomerAuthForm({
               <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
                 id={`${idPrefix}-login-password`}
-                type={showPassword ? 'text' : 'password'}
+                type={loginShowPassword ? 'text' : 'password'}
                 required
                 autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                value={loginPassword}
+                onChange={(e) => {
+                  setLoginPassword(e.target.value);
+                  if (loginError) setLoginError(null);
+                }}
                 placeholder="Enter your password"
                 className="w-full min-h-[44px] pl-10 pr-11 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
               <button
                 type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setLoginShowPassword((prev) => !prev)}
+                aria-label={loginShowPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-2 top-1.5 min-h-[34px] min-w-[34px] flex items-center justify-center text-[#8E8980] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
               >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {loginShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={loginSubmitting}
             className="w-full min-h-[46px] py-3 px-4 text-xs font-semibold uppercase tracking-[0.18em] bg-[#141413] text-[#FAF9F7] hover:bg-[#27272C] dark:bg-[#FAF9F7] dark:text-[#141413] dark:hover:bg-[#E8E4DC] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? 'Logging in...' : 'LOGIN'}
+            {loginSubmitting ? 'Logging in...' : 'LOGIN'}
           </button>
 
           <div className="text-center">
             <button
               type="button"
               onClick={() => {
-                if (identifier.trim().includes('@')) {
-                  setForgotEmail(identifier.trim().toLowerCase());
+                if (loginIdentifier.trim().includes('@')) {
+                  setForgotEmail(loginIdentifier.trim().toLowerCase());
                 }
                 navigateAuthMode('forgot');
               }}
@@ -532,14 +451,14 @@ export function CustomerAuthForm({
             </button>
           </div>
 
-          {!hideModeSwitch && (
+          {!hideModeSwitch && !isLockedLogin && (
             <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
               <button
                 type="button"
                 onClick={() => navigateAuthMode('register')}
                 className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
               >
-                New to ZENZE?{' '}
+                New to {brandName}?{' '}
                 <span className="font-semibold text-[#141413] dark:text-[#FAF9F7] underline underline-offset-4">
                   Create Account
                 </span>
@@ -549,20 +468,24 @@ export function CustomerAuthForm({
         </form>
       )}
 
-      {/* ==================== FORGOT PASSWORD VIEW ==================== */}
-      {mode === 'forgot' && (
+      {/* ==================== 2. FORGOT PASSWORD ==================== */}
+      {activeMode === 'forgot' && (
         <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
-          {forgotMessage && (
-            <div className="p-3.5 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs leading-relaxed space-y-1.5">
-              <div className="flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{forgotMessage}</span>
-              </div>
-              {forgotEmailConfigured === false && (
-                <p className="text-[11px] opacity-90 pl-6">
-                  Note: Outbound email delivery is not configured on this server yet. Please contact store support or configure email delivery settings in the server environment.
-                </p>
-              )}
+          {forgotSent && (
+            <div
+              role="status"
+              className="p-3 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs"
+            >
+              Password reset link sent to your email.
+            </div>
+          )}
+
+          {forgotError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs"
+            >
+              {forgotError}
             </div>
           )}
 
@@ -571,7 +494,7 @@ export function CustomerAuthForm({
               htmlFor={`${idPrefix}-forgot-email`}
               className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
             >
-              Registered Email Address
+              Email Address
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
@@ -581,7 +504,10 @@ export function CustomerAuthForm({
                 required
                 autoComplete="email"
                 value={forgotEmail}
-                onChange={(e) => setForgotEmail(e.target.value)}
+                onChange={(e) => {
+                  setForgotEmail(e.target.value);
+                  if (forgotError) setForgotError(null);
+                }}
                 placeholder="you@example.com"
                 className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
@@ -590,10 +516,10 @@ export function CustomerAuthForm({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={forgotSubmitting}
             className="w-full min-h-[46px] py-3 px-4 text-xs font-semibold uppercase tracking-[0.18em] bg-[#141413] text-[#FAF9F7] hover:bg-[#27272C] dark:bg-[#FAF9F7] dark:text-[#141413] dark:hover:bg-[#E8E4DC] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? 'Sending Reset Link...' : 'Send Reset Link'}
+            {forgotSubmitting ? 'Sending...' : 'SEND RESET LINK'}
           </button>
 
           <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
@@ -603,54 +529,39 @@ export function CustomerAuthForm({
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Sign In</span>
+              <span>Back to Login</span>
             </button>
           </div>
         </form>
       )}
 
-      {/* ==================== PASSWORD RESET COMPLETION VIEW ==================== */}
-      {mode === 'reset' && (
+      {/* ==================== 3. RESET PASSWORD ==================== */}
+      {activeMode === 'reset' && (
         <div className="space-y-4">
-          {resetSuccessMessage ? (
+          {resetError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs"
+            >
+              {resetError}
+            </div>
+          )}
+
+          {resetDone ? (
             <div className="space-y-4">
-              <div className="p-4 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs leading-relaxed flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{resetSuccessMessage}</span>
+              <div
+                role="status"
+                className="p-3 rounded-lg bg-[#ECFDF5] dark:bg-[#052E16] border border-[#A7F3D0] dark:border-[#14532D] text-[#065F46] dark:text-[#86EFAC] text-xs"
+              >
+                Password updated. You can now log in.
               </div>
               <button
                 type="button"
                 onClick={() => navigateAuthMode('login')}
                 className="w-full min-h-[46px] py-3 px-4 text-xs font-semibold uppercase tracking-[0.18em] bg-[#141413] text-[#FAF9F7] hover:bg-[#27272C] dark:bg-[#FAF9F7] dark:text-[#141413] dark:hover:bg-[#E8E4DC] rounded-lg transition-colors cursor-pointer"
               >
-                Sign In With New Password
+                LOGIN
               </button>
-            </div>
-          ) : tokenVerifyState === 'checking' ? (
-            <div className="p-5 rounded-lg border border-[#E8E4DC] dark:border-[#27272C] bg-[#FAF9F7] dark:bg-[#0E0E10] text-center text-xs text-[#6B6862]">
-              Verifying your password reset link...
-            </div>
-          ) : tokenVerifyState === 'invalid' ? (
-            <div className="space-y-4">
-              <div className="p-3.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs leading-relaxed">
-                {tokenVerifyError || 'This password reset link is invalid or has expired.'}
-              </div>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => navigateAuthMode('forgot')}
-                  className="w-full min-h-[44px] py-2.5 px-4 text-xs font-semibold uppercase tracking-[0.14em] bg-[#141413] text-[#FAF9F7] dark:bg-[#FAF9F7] dark:text-[#141413] rounded-lg cursor-pointer"
-                >
-                  Request a New Reset Link
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigateAuthMode('login')}
-                  className="text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] py-1.5 cursor-pointer"
-                >
-                  Back to Sign In
-                </button>
-              </div>
             </div>
           ) : (
             <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
@@ -665,93 +576,50 @@ export function CustomerAuthForm({
                   <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
                   <input
                     id={`${idPrefix}-reset-password`}
-                    type={showPassword ? 'text' : 'password'}
+                    type={resetShowPassword ? 'text' : 'password'}
                     required
-                    minLength={8}
+                    minLength={6}
                     autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 8 chars with letters & numbers"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    placeholder="Enter new password"
                     className="w-full min-h-[44px] pl-10 pr-11 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setResetShowPassword((prev) => !prev)}
+                    aria-label={resetShowPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-2 top-1.5 min-h-[34px] min-w-[34px] flex items-center justify-center text-[#8E8980] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {resetShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                {password && (
-                  <p
-                    className={`mt-1 text-[11px] ${
-                      !passwordIssue ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B45309] dark:text-[#FBBF24]'
-                    }`}
-                  >
-                    {passwordIssue || 'Strong password ready.'}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor={`${idPrefix}-reset-confirm-password`}
-                  className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
-                >
-                  Confirm New Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
-                  <input
-                    id={`${idPrefix}-reset-confirm-password`}
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your new password"
-                    className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
-                  />
-                </div>
-                {confirmPassword && (
-                  <p
-                    className={`mt-1 text-[11px] ${
-                      passwordsMatch ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#991B1B] dark:text-[#FCA5A5]'
-                    }`}
-                  >
-                    {passwordsMatch ? 'Passwords match.' : 'Passwords do not match.'}
-                  </p>
-                )}
               </div>
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={resetSubmitting}
                 className="w-full min-h-[46px] py-3 px-4 text-xs font-semibold uppercase tracking-[0.18em] bg-[#141413] text-[#FAF9F7] hover:bg-[#27272C] dark:bg-[#FAF9F7] dark:text-[#141413] dark:hover:bg-[#E8E4DC] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Updating Password...' : 'Update Password'}
+                {resetSubmitting ? 'Updating...' : 'UPDATE PASSWORD'}
               </button>
-
-              <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
-                <button
-                  type="button"
-                  onClick={() => navigateAuthMode('login')}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#57544F] dark:text-[#B5B0A8] hover:text-[#141413] dark:hover:text-[#FAF9F7] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Sign In</span>
-                </button>
-              </div>
             </form>
           )}
         </div>
       )}
 
-      {/* ==================== 2. REGISTRATION VIEW (5 FIELDS -> DIRECT ACCOUNT CREATION) ==================== */}
-      {mode === 'register' && (
+      {/* ==================== 4. REGISTRATION PANEL (4 FIELDS) ==================== */}
+      {activeMode === 'register' && (
         <form onSubmit={handleCreateAccountSubmit} className="space-y-4">
+          {regError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] border border-[#FECACA] dark:border-[#7F1D1D] text-[#991B1B] dark:text-[#FCA5A5] text-xs leading-relaxed"
+            >
+              {regError}
+            </div>
+          )}
+
           <div>
             <label
               htmlFor={`${idPrefix}-reg-name`}
@@ -768,8 +636,11 @@ export function CustomerAuthForm({
                 minLength={2}
                 maxLength={80}
                 autoComplete="name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                value={regFullName}
+                onChange={(e) => {
+                  setRegFullName(e.target.value);
+                  if (regError) setRegError(null);
+                }}
                 placeholder="Enter your full name"
                 className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
@@ -790,8 +661,11 @@ export function CustomerAuthForm({
                 type="tel"
                 required
                 autoComplete="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                value={regPhone}
+                onChange={(e) => {
+                  setRegPhone(e.target.value);
+                  if (regError) setRegError(null);
+                }}
                 placeholder="+91 98200 11223"
                 className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
@@ -812,8 +686,11 @@ export function CustomerAuthForm({
                 type="email"
                 required
                 autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={regEmail}
+                onChange={(e) => {
+                  setRegEmail(e.target.value);
+                  if (regError) setRegError(null);
+                }}
                 placeholder="you@example.com"
                 className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
@@ -831,76 +708,38 @@ export function CustomerAuthForm({
               <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
               <input
                 id={`${idPrefix}-reg-password`}
-                type={showPassword ? 'text' : 'password'}
+                type={regShowPassword ? 'text' : 'password'}
                 required
-                minLength={8}
+                minLength={6}
                 autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Min 8 chars with letters & numbers"
+                value={regPassword}
+                onChange={(e) => {
+                  setRegPassword(e.target.value);
+                  if (regError) setRegError(null);
+                }}
+                placeholder="Create a password"
                 className="w-full min-h-[44px] pl-10 pr-11 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
               />
               <button
                 type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setRegShowPassword((prev) => !prev)}
+                aria-label={regShowPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-2 top-1.5 min-h-[34px] min-w-[34px] flex items-center justify-center text-[#8E8980] hover:text-[#141413] dark:hover:text-[#F5F3EE] cursor-pointer"
               >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {regShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
-            {password && (
-              <p
-                className={`mt-1 text-[11px] ${
-                  !passwordIssue ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B45309] dark:text-[#FBBF24]'
-                }`}
-              >
-                {passwordIssue || 'Strong password ready.'}
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label
-              htmlFor={`${idPrefix}-reg-confirm-password`}
-              className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#3F3D39] dark:text-[#C9C2B6] mb-1.5"
-            >
-              Confirm Password
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[#8E8980] absolute left-3.5 top-3.5" />
-              <input
-                id={`${idPrefix}-reg-confirm-password`}
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter your password"
-                className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-[#D4CFC5] dark:border-[#2C2C33] bg-[#FAF9F7] dark:bg-[#0E0E10] text-[#141413] dark:text-[#F5F3EE] placeholder:text-[#8E8980] focus:outline-none focus:border-[#141413] dark:focus:border-[#F5F3EE]"
-              />
-            </div>
-            {confirmPassword && (
-              <p
-                className={`mt-1 text-[11px] ${
-                  passwordsMatch ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#991B1B] dark:text-[#FCA5A5]'
-                }`}
-              >
-                {passwordsMatch ? 'Passwords match.' : 'Passwords do not match.'}
-              </p>
-            )}
           </div>
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={regSubmitting}
             className="w-full min-h-[46px] py-3 px-4 text-xs font-semibold uppercase tracking-[0.18em] bg-[#141413] text-[#FAF9F7] hover:bg-[#27272C] dark:bg-[#FAF9F7] dark:text-[#141413] dark:hover:bg-[#E8E4DC] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? 'Creating Account...' : 'CREATE ACCOUNT'}
+            {regSubmitting ? 'Creating Account...' : 'CREATE ACCOUNT'}
           </button>
 
-          {!hideModeSwitch && (
+          {!hideModeSwitch && !isLockedRegister && (
             <div className="pt-2 border-t border-[#E8E4DC] dark:border-[#27272C] text-center">
               <button
                 type="button"

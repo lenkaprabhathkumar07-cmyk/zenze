@@ -61,22 +61,77 @@ function mapProfileToUser(profile: ProfileRow | null, authUser: User): UserProfi
   };
 }
 
+function extractSupabaseErrorDetails(err: unknown): { message: string; code: string; status: number | null } {
+  if (!err) return { message: '', code: '', status: null };
+  if (typeof err === 'string') return { message: err.trim(), code: '', status: null };
+  if (typeof err === 'object') {
+    const record = err as {
+      message?: unknown;
+      error_description?: unknown;
+      msg?: unknown;
+      code?: unknown;
+      status?: unknown;
+    };
+    const message = String(
+      record.message || record.error_description || record.msg || (err instanceof Error ? err.message : '')
+    ).trim();
+    const code = typeof record.code === 'string' ? record.code.trim().toLowerCase() : '';
+    const status = typeof record.status === 'number' ? record.status : null;
+    return { message, code, status };
+  }
+  return { message: String(err).trim(), code: '', status: null };
+}
+
 function formatSupabaseAuthError(err: unknown, fallback: string): string {
-  const raw = err instanceof Error ? err.message : String(err || '');
-  const lower = raw.toLowerCase();
-  if (lower.includes('invalid login credentials')) {
+  const { message, code } = extractSupabaseErrorDetails(err);
+  const lower = message.toLowerCase();
+
+  if (code === 'invalid_credentials' || lower.includes('invalid login credentials')) {
     return 'Invalid email address or password.';
   }
-  if (lower.includes('email not confirmed')) {
-    return 'Please verify your email address before signing in. Check your inbox for the confirmation link.';
+  if (code === 'email_not_confirmed' || lower.includes('email not confirmed')) {
+    return 'This account cannot sign in yet because email confirmation is enabled in Supabase Auth.';
   }
-  if (lower.includes('user already registered') || lower.includes('already been registered')) {
-    return 'An account with this email address already exists. Please sign in instead.';
+  if (code === 'phone_provider_disabled' || lower.includes('phone logins are disabled') || lower.includes('unsupported phone provider')) {
+    return 'Phone number sign-in is not enabled in Supabase. Please sign in with your email address.';
   }
-  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+  if (
+    code === 'user_already_exists' ||
+    code === 'email_exists' ||
+    lower.includes('user already registered') ||
+    lower.includes('already been registered')
+  ) {
+    return 'An account with this email address already exists.';
+  }
+  if (code === 'over_email_send_rate_limit' || lower.includes('email rate limit')) {
+    return 'Request limit reached. Please wait a moment and try again.';
+  }
+  if (
+    code === 'over_request_rate_limit' ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests')
+  ) {
     return 'Too many attempts. Please wait a moment and try again.';
   }
-  return raw.trim() || fallback;
+  if (code === 'signup_disabled' || lower.includes('signups not allowed')) {
+    return 'New account registration is currently disabled.';
+  }
+  if (code === 'email_provider_disabled' || lower.includes('email logins are disabled')) {
+    return 'Email sign-in is disabled in Supabase Auth settings.';
+  }
+  if (code === 'email_address_invalid' || lower.includes('invalid email')) {
+    return message || 'Please enter a valid email address.';
+  }
+  if (code === 'weak_password') {
+    return message || 'Please choose a stronger password.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return 'Unable to reach the authentication service. Please try again.';
+  }
+  if (message && message !== '[object Object]') {
+    return message;
+  }
+  return fallback;
 }
 
 async function fetchProfileRow(client: SupabaseClient, userId: string): Promise<{
@@ -95,7 +150,7 @@ async function fetchProfileRow(client: SupabaseClient, userId: string): Promise<
   return { row: (data as ProfileRow | null) ?? null, error: null };
 }
 
-export async function signInCustomerWithSupabase(email: string, password: string): Promise<{
+export async function signInCustomerWithSupabase(identifier: string, password: string): Promise<{
   user: UserProfile;
   token: string;
 }> {
@@ -103,13 +158,18 @@ export async function signInCustomerWithSupabase(email: string, password: string
   if (!client) {
     throw new Error(SUPABASE_NOT_CONFIGURED_MESSAGE);
   }
-  const cleanEmail = email.trim().toLowerCase();
-  const { data, error } = await client.auth.signInWithPassword({
-    email: cleanEmail,
-    password,
-  });
-  if (error || !data.user || !data.session) {
-    throw new Error(formatSupabaseAuthError(error, 'Invalid email address or password.'));
+  const cleanIdentifier = identifier.trim();
+  const isEmail = cleanIdentifier.includes('@');
+  const credentials = isEmail
+    ? { email: cleanIdentifier.toLowerCase(), password }
+    : { phone: cleanIdentifier.replace(/\s+/g, ''), password };
+
+  const { data, error } = await client.auth.signInWithPassword(credentials);
+  if (error) {
+    throw new Error(formatSupabaseAuthError(error, 'Unable to sign in. Please try again.'));
+  }
+  if (!data.user || !data.session) {
+    throw new Error('Unable to start a login session. Please try again.');
   }
 
   const { row } = await fetchProfileRow(client, data.user.id);
@@ -132,25 +192,24 @@ export async function signUpCustomerWithSupabase(payload: {
 }): Promise<{
   user: UserProfile | null;
   token: string | null;
-  needsEmailVerification: boolean;
+  sessionCreated: boolean;
 }> {
   const client = getSupabaseClient();
   if (!client) {
     throw new Error(SUPABASE_NOT_CONFIGURED_MESSAGE);
   }
+  const cleanName = payload.fullName.trim();
+  const cleanPhone = payload.phone.trim();
   const cleanEmail = payload.email.trim().toLowerCase();
-  const redirectTo =
-    typeof window !== 'undefined' ? `${window.location.origin}/customer/login` : undefined;
 
   const { data, error } = await client.auth.signUp({
     email: cleanEmail,
     password: payload.password,
     options: {
-      emailRedirectTo: redirectTo,
       data: {
-        name: payload.fullName.trim(),
-        full_name: payload.fullName.trim(),
-        phone: payload.phone.trim(),
+        name: cleanName,
+        full_name: cleanName,
+        phone: cleanPhone,
       },
     },
   });
@@ -163,19 +222,52 @@ export async function signUpCustomerWithSupabase(payload: {
     throw new Error('Unable to create your account. Please try again.');
   }
 
+  if (
+    !data.session &&
+    Array.isArray(data.user.identities) &&
+    data.user.identities.length === 0
+  ) {
+    throw new Error('An account with this email address already exists.');
+  }
+
   if (!data.session) {
     return {
       user: null,
       token: null,
-      needsEmailVerification: true,
+      sessionCreated: false,
     };
   }
+
+  // Ensure full name and phone number are stored in profiles & customers immediately.
+  const nowIso = new Date().toISOString();
+  await Promise.allSettled([
+    client.from('profiles').upsert(
+      {
+        id: data.user.id,
+        email: cleanEmail,
+        name: cleanName,
+        phone: cleanPhone,
+        updated_at: nowIso,
+      },
+      { onConflict: 'id' }
+    ),
+    client.from('customers').upsert(
+      {
+        user_id: data.user.id,
+        full_name: cleanName,
+        phone: cleanPhone,
+        whatsapp_number: cleanPhone,
+        updated_at: nowIso,
+      },
+      { onConflict: 'user_id' }
+    ),
+  ]);
 
   const { row } = await fetchProfileRow(client, data.user.id);
   return {
     user: mapProfileToUser(row, data.user),
     token: data.session.access_token,
-    needsEmailVerification: false,
+    sessionCreated: true,
   };
 }
 
@@ -266,8 +358,13 @@ export async function signInAdminWithSupabase(email: string, password: string): 
     email: cleanEmail,
     password,
   });
-  if (error || !data.user || !data.session) {
-    throw new Error(formatSupabaseAuthError(error, 'Invalid admin email or password.'));
+  if (error) {
+    throw new Error(formatSupabaseAuthError(error, 'Unable to sign in. Please try again.'));
+  }
+  if (!data.user || !data.session) {
+    throw new Error(
+      'Sign-in did not return an active session. Please verify your email address and try again.'
+    );
   }
 
   const { row, error: profileErr } = await fetchProfileRow(client, data.user.id);

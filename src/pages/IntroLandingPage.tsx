@@ -331,6 +331,7 @@ export function IntroLandingPage() {
               <CustomerAuthForm
                 variant="page"
                 initialMode="login"
+                lockedMode
                 idPrefix="landing-login"
                 hideBrandHeader
                 hideModeSwitch
@@ -345,12 +346,13 @@ export function IntroLandingPage() {
                   Create Account
                 </h3>
                 <p className="text-xs text-[#A39F97]">
-                  New to {brandName}? Register with your details to start exploring.
+                  Create your {brandName} account to get started.
                 </p>
               </div>
               <CustomerAuthForm
                 variant="page"
                 initialMode="register"
+                lockedMode
                 idPrefix="landing-register"
                 hideBrandHeader
                 hideModeSwitch
