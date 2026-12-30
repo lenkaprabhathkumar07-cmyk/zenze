@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, MessageSquare, ShieldAlert } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchAdminSupportTicketsFromSupabase,
+  updateAdminSupportTicketInSupabase,
+} from '../../lib/supabaseAdmin';
 import { formatDate } from '../../lib/format';
 import type { SupportTicketCategory, SupportTicketRecord, SupportTicketStatus } from '../../shared/types';
 
@@ -55,17 +60,27 @@ export function AdminSupportManagement({
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (statusFilter) params.set('status', statusFilter);
-      if (categoryFilter) params.set('category', categoryFilter);
-      if (search.trim()) params.set('q', search.trim());
-      const res = await apiRequest<{ tickets: SupportTicketRecord[] }>(
-        `/api/admin/support-tickets${params.toString() ? `?${params.toString()}` : ''}`,
-        { token }
-      );
-      setTickets(res.tickets);
+      let loadedTickets: SupportTicketRecord[];
+      if (isSupabaseConfigured()) {
+        loadedTickets = await fetchAdminSupportTicketsFromSupabase({
+          status: statusFilter || undefined,
+          category: categoryFilter || undefined,
+          q: search.trim() || undefined,
+        });
+      } else {
+        const params = new URLSearchParams();
+        if (statusFilter) params.set('status', statusFilter);
+        if (categoryFilter) params.set('category', categoryFilter);
+        if (search.trim()) params.set('q', search.trim());
+        const res = await apiRequest<{ tickets: SupportTicketRecord[] }>(
+          `/api/admin/support-tickets${params.toString() ? `?${params.toString()}` : ''}`,
+          { token }
+        );
+        loadedTickets = res.tickets;
+      }
+      setTickets(loadedTickets);
       const next: typeof drafts = {};
-      for (const tk of res.tickets) {
+      for (const tk of loadedTickets) {
         next[tk.id] = {
           status: tk.status,
           staffReply: tk.staffReply || '',
@@ -94,23 +109,36 @@ export function AdminSupportManagement({
     setError(null);
     setMessage(null);
     try {
-      const res = await apiRequest<{ ticket: SupportTicketRecord }>(`/api/admin/support-tickets/${ticketId}`, {
-        method: 'PUT',
-        token,
-        body: {
-          status: options?.escalateToAdmin ? 'Escalated to Admin' : d.status,
-          staffReply: d.staffReply,
-          escalateToAdmin: Boolean(options?.escalateToAdmin),
-          escalationReason: options?.escalateToAdmin ? d.escalationReason || d.staffReply : undefined,
-          approveCancellation: Boolean(options?.approveCancellation),
-        },
-      });
+      if (isSupabaseConfigured() && options?.approveCancellation) {
+        throw new Error(
+          'Automated order cancellation requires updating the order status in Orders & Status and replying on this ticket.'
+        );
+      }
+      const updatedTicket = isSupabaseConfigured()
+        ? await updateAdminSupportTicketInSupabase(ticketId, {
+            status: options?.escalateToAdmin ? 'Escalated to Admin' : d.status,
+            staffReply: d.staffReply,
+            escalateToAdmin: Boolean(options?.escalateToAdmin),
+          })
+        : (
+            await apiRequest<{ ticket: SupportTicketRecord }>(`/api/admin/support-tickets/${ticketId}`, {
+              method: 'PUT',
+              token,
+              body: {
+                status: options?.escalateToAdmin ? 'Escalated to Admin' : d.status,
+                staffReply: d.staffReply,
+                escalateToAdmin: Boolean(options?.escalateToAdmin),
+                escalationReason: options?.escalateToAdmin ? d.escalationReason || d.staffReply : undefined,
+                approveCancellation: Boolean(options?.approveCancellation),
+              },
+            })
+          ).ticket;
       setMessage(
         options?.approveCancellation
-          ? `Approved cancellation & updated ticket ${res.ticket.ticketNumber}.`
+          ? `Approved cancellation & updated ticket ${updatedTicket.ticketNumber}.`
           : options?.escalateToAdmin
-            ? `Escalated ticket ${res.ticket.ticketNumber} to Main Admin.`
-            : `Updated ticket ${res.ticket.ticketNumber}.`
+            ? `Escalated ticket ${updatedTicket.ticketNumber} to Main Admin.`
+            : `Updated ticket ${updatedTicket.ticketNumber}.`
       );
       await loadTickets();
     } catch (err) {

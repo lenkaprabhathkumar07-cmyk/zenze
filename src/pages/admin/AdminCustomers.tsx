@@ -24,8 +24,15 @@ import {
   Users,
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
-import { getApiBaseUrl } from '../../config/supabaseConfig';
+import { getApiBaseUrl, isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest, BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from '../../lib/api';
+import {
+  fetchAdminCustomerDossierFromSupabase,
+  fetchAdminCustomersFromSupabase,
+  fetchAdminCustomerStatsFromSupabase,
+  updateAdminCustomerNotesInSupabase,
+} from '../../lib/supabaseAdmin';
+import { sendPasswordResetWithSupabase } from '../../lib/supabaseAuth';
 import { formatDate, formatINR } from '../../lib/format';
 import { formatUploadFileSize as formatFileSize } from '../../shared/mediaUpload';
 
@@ -389,7 +396,9 @@ export function AdminCustomers({
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
     try {
-      const res = await apiRequest<CustomerDashboardStats>('/api/admin/customers/stats', { token });
+      const res = isSupabaseConfigured()
+        ? await fetchAdminCustomerStatsFromSupabase()
+        : await apiRequest<CustomerDashboardStats>('/api/admin/customers/stats', { token });
       setStats(res);
     } catch {
       // keep existing error UI focused on primary list errors
@@ -402,6 +411,15 @@ export function AdminCustomers({
     setLoading(true);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        const res = await fetchAdminCustomersFromSupabase({
+          search: search.trim(),
+          filter,
+        });
+        setCustomers(res.customers);
+        setGuestTicketsCount(res.guestSupportTicketsCount);
+        return;
+      }
       const params = buildCustomerQueryParams();
       const res = await apiRequest<{
         customers: CustomerSummary[];
@@ -414,12 +432,21 @@ export function AdminCustomers({
     } finally {
       setLoading(false);
     }
-  }, [token, buildCustomerQueryParams]);
+  }, [token, buildCustomerQueryParams, search, filter]);
 
   const loadLoginHistory = useCallback(async () => {
     setLoginLoading(true);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        setLoginEvents([]);
+        setLoginSource('supabase');
+        setLoginTrackingStart(null);
+        setLoginNotice(
+          'Detailed per-attempt login audit events are managed inside Supabase Dashboard → Authentication → Logs.'
+        );
+        return;
+      }
       const params = new URLSearchParams();
       if (loginSearch.trim()) params.set('search', loginSearch.trim());
       if (loginStatusFilter !== 'all') params.set('status', loginStatusFilter);
@@ -447,6 +474,50 @@ export function AdminCustomers({
     setExportingCsv(true);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        const escapeCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+        const headers = [
+          'Name',
+          'Email',
+          'Phone',
+          'City',
+          'Orders',
+          'Total Spent (INR)',
+          'Addresses',
+          'Reviews',
+          'Returns',
+          'Support Tickets',
+          'Registered At',
+        ];
+        const rows = customers.map((c) =>
+          [
+            c.name,
+            c.email,
+            c.phone,
+            c.defaultCity,
+            c.ordersCount,
+            c.totalSpent,
+            c.addressesCount,
+            c.reviewsCount,
+            c.returnsCount,
+            c.supportTicketsCount,
+            c.createdAt,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+        const csvContent = [headers.map(escapeCsv).join(','), ...rows].join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `zenze-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
       if (!BACKEND_CONNECTED) {
         throw new Error(BACKEND_DISCONNECTED_MESSAGE);
       }
@@ -480,12 +551,16 @@ export function AdminCustomers({
     } finally {
       setExportingCsv(false);
     }
-  }, [buildCustomerQueryParams, token]);
+  }, [buildCustomerQueryParams, customers, token]);
 
   const loadAttachments = useCallback(async () => {
     setAttLoading(true);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        setAllAttachments([]);
+        return;
+      }
       const params = new URLSearchParams();
       if (attSearch.trim()) params.set('search', attSearch.trim());
       if (attCategory !== 'all') params.set('category', attCategory);
@@ -535,7 +610,9 @@ export function AdminCustomers({
       setConfirmResetOpen(false);
       setError(null);
       try {
-        const res = await apiRequest<CustomerDossier>(`/api/admin/customers/${id}`, { token });
+        const res = isSupabaseConfigured()
+          ? ((await fetchAdminCustomerDossierFromSupabase(id)) as unknown as CustomerDossier)
+          : await apiRequest<CustomerDossier>(`/api/admin/customers/${id}`, { token });
         setDossier(res);
         setNotesDraft(res.customer.notes || '');
       } catch (err) {
@@ -553,6 +630,15 @@ export function AdminCustomers({
     setResettingPassword(true);
     setResetFeedback(null);
     try {
+      if (isSupabaseConfigured()) {
+        await sendPasswordResetWithSupabase(dossier.customer.email, '/login');
+        setResetFeedback({
+          ok: true,
+          message: `Password reset email sent to ${dossier.customer.email} via Supabase Auth.`,
+        });
+        setConfirmResetOpen(false);
+        return;
+      }
       const res = await apiRequest<{ ok: boolean; deliveryStatus: string; message: string }>(
         `/api/admin/customers/${dossier.customer.id}/reset-password`,
         { method: 'POST', token }
@@ -574,11 +660,15 @@ export function AdminCustomers({
     setSavingNotes(true);
     setNotesMessage(null);
     try {
-      await apiRequest(`/api/admin/customers/${dossier.customer.id}/notes`, {
-        method: 'PUT',
-        token,
-        body: { notes: notesDraft },
-      });
+      if (isSupabaseConfigured()) {
+        await updateAdminCustomerNotesInSupabase(dossier.customer.id, notesDraft);
+      } else {
+        await apiRequest(`/api/admin/customers/${dossier.customer.id}/notes`, {
+          method: 'PUT',
+          token,
+          body: { notes: notesDraft },
+        });
+      }
       setNotesMessage('Internal notes saved.');
       setDossier((prev) =>
         prev ? { ...prev, customer: { ...prev.customer, notes: notesDraft } } : prev

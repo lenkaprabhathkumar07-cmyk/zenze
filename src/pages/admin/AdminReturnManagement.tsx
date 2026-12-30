@@ -19,7 +19,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchAdminReturnsFromSupabase,
+  updateAdminReturnInSupabase,
+} from '../../lib/supabaseAdmin';
 import { formatDate, formatINR } from '../../lib/format';
 import {
   POLICY_RETURN_STATUSES,
@@ -287,7 +292,7 @@ export function AdminReturnManagement({
   }, []);
 
   const loadDrivers = useCallback(async () => {
-    if (!canManagePickup) {
+    if (!canManagePickup || isSupabaseConfigured()) {
       setDrivers([]);
       return;
     }
@@ -304,16 +309,24 @@ export function AdminReturnManagement({
   const loadReturns = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ filter });
-      if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      if (refundStatusFilter) params.set('refundStatus', refundStatusFilter);
-      if (dateFrom) params.set('dateFrom', dateFrom);
-      if (dateTo) params.set('dateTo', dateTo);
+      let data: { summary: AdminReturnsSummary; requests: ReturnRequestDetail[] };
+      if (isSupabaseConfigured()) {
+        data = await fetchAdminReturnsFromSupabase({
+          filter,
+          q: searchQuery.trim() || undefined,
+        });
+      } else {
+        const params = new URLSearchParams({ filter });
+        if (searchQuery.trim()) params.set('q', searchQuery.trim());
+        if (refundStatusFilter) params.set('refundStatus', refundStatusFilter);
+        if (dateFrom) params.set('dateFrom', dateFrom);
+        if (dateTo) params.set('dateTo', dateTo);
 
-      const data = await apiRequest<{
-        summary: AdminReturnsSummary;
-        requests: ReturnRequestDetail[];
-      }>(`/api/admin/returns?${params.toString()}`, { token: adminToken });
+        data = await apiRequest<{
+          summary: AdminReturnsSummary;
+          requests: ReturnRequestDetail[];
+        }>(`/api/admin/returns?${params.toString()}`, { token: adminToken });
+      }
       setSummary(data.summary);
       setRequests(data.requests);
       if (data.requests.length > 0) {
@@ -403,12 +416,16 @@ export function AdminReturnManagement({
     if (selected.requestType === 'exchange') {
       setRepVariantId(selected.exchange?.replacementVariantId || 0);
       setRepSizeCode(selected.exchange?.replacementSizeCode || '');
-      apiRequest<{ options: ExchangeStockOption[] }>(
-        `/api/admin/returns/${selected.id}/exchange-options`,
-        { token: adminToken }
-      )
-        .then((res) => setExchangeOptions(res.options || []))
-        .catch(() => setExchangeOptions([]));
+      if (isSupabaseConfigured()) {
+        setExchangeOptions([]);
+      } else {
+        apiRequest<{ options: ExchangeStockOption[] }>(
+          `/api/admin/returns/${selected.id}/exchange-options`,
+          { token: adminToken }
+        )
+          .then((res) => setExchangeOptions(res.options || []))
+          .catch(() => setExchangeOptions([]));
+      }
     } else {
       setExchangeOptions([]);
     }
@@ -495,11 +512,55 @@ export function AdminReturnManagement({
     setFeedback(null);
     setBusyAction(true);
     try {
-      await apiRequest<{ request: ReturnRequestDetail }>(endpoint, {
-        method: 'POST',
-        token: adminToken,
-        body,
-      });
+      if (isSupabaseConfigured()) {
+        const match = endpoint.match(/\/api\/admin\/returns\/(\d+)\/(workflow|review)/);
+        if (!match) {
+          throw new Error(
+            'This sub-step (driver dispatch, courier pickup, exchange stock reservation, or refund gateway) requires additional Supabase tables not yet configured. Use the Return & Refund Status update section above.'
+          );
+        }
+        const returnId = Number(match[1]);
+        const actionType = match[2];
+        if (actionType === 'workflow') {
+          const notesParts = [
+            body.itemCondition ? `Condition: ${String(body.itemCondition)}` : '',
+            body.conditionNotes ? String(body.conditionNotes) : '',
+            body.notes ? String(body.notes) : '',
+            body.transactionReference ? `Ref: ${String(body.transactionReference)}` : '',
+          ].filter(Boolean);
+          await updateAdminReturnInSupabase(returnId, {
+            status: typeof body.nextStatus === 'string' ? body.nextStatus : undefined,
+            adminNotes: notesParts.length > 0 ? notesParts.join(' · ') : undefined,
+            rejectionReason:
+              typeof body.rejectionReason === 'string' ? body.rejectionReason : undefined,
+          });
+        } else {
+          const decision = String(body.decision || '');
+          const statusMap: Record<string, string> = {
+            pending_review: 'Pending Review',
+            under_review: 'Under Review',
+            approve: 'Return Approved',
+            complete: 'Return Completed',
+            reject: 'Return Rejected',
+          };
+          const noteParts = [
+            body.internalNote ? String(body.internalNote) : '',
+            body.customerComment ? `Customer msg: ${String(body.customerComment)}` : '',
+          ].filter(Boolean);
+          await updateAdminReturnInSupabase(returnId, {
+            status: statusMap[decision] || undefined,
+            adminNotes: noteParts.length > 0 ? noteParts.join(' · ') : undefined,
+            rejectionReason:
+              decision === 'reject' ? String(body.rejectionReason || '') : undefined,
+          });
+        }
+      } else {
+        await apiRequest<{ request: ReturnRequestDetail }>(endpoint, {
+          method: 'POST',
+          token: adminToken,
+          body,
+        });
+      }
       setFeedback({ type: 'ok', msg: successMsg });
       await loadReturns();
       onDataUpdated();

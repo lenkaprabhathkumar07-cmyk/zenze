@@ -16,7 +16,13 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchAdminOrdersFromSupabase,
+  saveReturnPolicyToSupabase,
+  updateAdminOrderInSupabase,
+} from '../../lib/supabaseAdmin';
 import { formatDate, formatINR } from '../../lib/format';
 import {
   buildGoogleMapsDirectionsUrl,
@@ -280,10 +286,15 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await apiRequest<{ orders: SimpleOrderRecord[]; returnPolicy: ReturnPolicyConfig }>(
-        '/api/admin/simple-orders',
-        { token }
-      );
+      const res = isSupabaseConfigured()
+        ? ((await fetchAdminOrdersFromSupabase()) as unknown as {
+            orders: SimpleOrderRecord[];
+            returnPolicy: ReturnPolicyConfig;
+          })
+        : await apiRequest<{ orders: SimpleOrderRecord[]; returnPolicy: ReturnPolicyConfig }>(
+            '/api/admin/simple-orders',
+            { token }
+          );
       setOrders(res.orders);
       setPolicy(res.returnPolicy);
       if (selectedOrderId !== null) {
@@ -316,6 +327,9 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
   const openOrderDetails = async (ord: SimpleOrderRecord) => {
     setSelectedOrderId(ord.id);
     setSelectedOrderDetail(ord);
+    if (isSupabaseConfigured()) {
+      return;
+    }
     setLoadingDetail(true);
     try {
       const res = await apiRequest<{ order: SimpleOrderRecord }>(`/api/admin/simple-orders/${ord.id}`, {
@@ -351,12 +365,16 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
     setSavingId(orderId);
     setToast(null);
     try {
-      const statusNote = (draftNoteById[orderId] || '').trim();
-      await apiRequest(`/api/admin/orders/${orderId}/simple-update`, {
-        method: 'PUT',
-        token,
-        body: { orderStatus, paymentStatus, statusNote: statusNote || undefined },
-      });
+      if (isSupabaseConfigured()) {
+        await updateAdminOrderInSupabase(orderId, { orderStatus, paymentStatus });
+      } else {
+        const statusNote = (draftNoteById[orderId] || '').trim();
+        await apiRequest(`/api/admin/orders/${orderId}/simple-update`, {
+          method: 'PUT',
+          token,
+          body: { orderStatus, paymentStatus, statusNote: statusNote || undefined },
+        });
+      }
       setDraftNoteById((prev) => ({ ...prev, [orderId]: '' }));
       setToast(`Order updated (${orderStatus} · ${paymentStatus}).`);
       await Promise.all([loadOrders(), onRefresh()]);
@@ -371,6 +389,11 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
     setSavingId(orderId);
     setToast(null);
     try {
+      if (isSupabaseConfigured()) {
+        throw new Error(
+          'Automated delivery-fee refund tracking is not configured in Supabase yet. Update Payment Status manually to "refunded" or "partially_refunded" after issuing the refund.'
+        );
+      }
       await apiRequest(`/api/admin/orders/${orderId}/mark-delivery-refunded`, {
         method: 'POST',
         token,
@@ -390,13 +413,19 @@ export function AdminSimpleOrders({ token, onRefresh }: Props) {
     setSavingPolicy(true);
     setToast(null);
     try {
-      const res = await apiRequest<{ policy: ReturnPolicyConfig }>('/api/admin/return-policy', {
-        method: 'PUT',
-        token,
-        body: policy,
-      });
-      setPolicy(res.policy);
+      const savedPolicy = isSupabaseConfigured()
+        ? await saveReturnPolicyToSupabase(policy)
+        : (
+            await apiRequest<{ policy: ReturnPolicyConfig }>('/api/admin/return-policy', {
+              method: 'PUT',
+              token,
+              body: policy,
+            })
+          ).policy;
+      setPolicy(savedPolicy);
       setToast('Return policy & refund adjustment rules saved.');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Unable to save return policy.');
     } finally {
       setSavingPolicy(false);
     }

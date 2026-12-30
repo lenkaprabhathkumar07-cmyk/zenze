@@ -1,4 +1,6 @@
+import { isSupabaseConfigured } from '../config/supabaseConfig';
 import { BACKEND_CONNECTED, BACKEND_DISCONNECTED_MESSAGE } from './api';
+import { uploadCatalogMediaToSupabase } from './supabaseCatalog';
 import {
   MULTIPART_THRESHOLD_BYTES,
   UPLOAD_CHUNK_SIZE_BYTES,
@@ -221,6 +223,50 @@ export async function uploadMediaFile<T extends Record<string, unknown> = Record
     percent: 0,
     phase: 'uploading',
   });
+
+  // Route directly to Supabase Storage (product-media bucket) when Supabase is configured.
+  if (isSupabaseConfigured()) {
+    try {
+      if (signal?.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+      onProgress?.({
+        fileName: displayName,
+        fileSize: file.size,
+        loadedBytes: Math.round(file.size * 0.25),
+        percent: 25,
+        phase: 'uploading',
+      });
+      const folder = String(purpose || 'admin-media').replace(/_/g, '-');
+      const uploaded = await uploadCatalogMediaToSupabase(file, folder);
+      onProgress?.({
+        fileName: displayName,
+        fileSize: file.size,
+        loadedBytes: file.size,
+        percent: 100,
+        phase: 'completed',
+      });
+      return {
+        url: uploaded.url,
+        originalName: displayName,
+        mimeType: file.type || validation.mimeType,
+        mediaType: validation.mediaType,
+        fileSize: file.size,
+        raw: { url: uploaded.url, path: uploaded.path } as unknown as T,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Supabase Storage upload failed.';
+      onProgress?.({
+        fileName: displayName,
+        fileSize: file.size,
+        loadedBytes: 0,
+        percent: 0,
+        phase: 'error',
+        error: msg,
+      });
+      throw err;
+    }
+  }
 
   // Small/medium files: single direct binary stream (zero base64 overhead)
   if (file.size <= MULTIPART_THRESHOLD_BYTES) {

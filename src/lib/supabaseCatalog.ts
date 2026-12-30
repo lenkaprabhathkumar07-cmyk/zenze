@@ -1160,12 +1160,17 @@ export async function checkServiceablePinCodeInSupabase(pincode: string): Promis
 // =============================================================================
 export async function uploadCatalogMediaToSupabase(
   file: File,
-  folder: 'products' | 'stitching' | 'pre-request'
+  folder: 'products' | 'stitching' | 'pre-request' | string
 ): Promise<{ url: string; path: string }> {
   const client = requireClient();
   const bucket = getSupabasePublicConfig().buckets.products || 'product-media';
+  const safeFolder =
+    String(folder || 'uploads')
+      .toLowerCase()
+      .replace(/[^a-z0-9/_-]+/g, '-')
+      .replace(/^\/+|\/+$/g, '') || 'uploads';
   const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const safePath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext || 'bin'}`;
+  const safePath = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext || 'bin'}`;
 
   const { error: uploadError } = await client.storage.from(bucket).upload(safePath, file, {
     cacheControl: '3600',

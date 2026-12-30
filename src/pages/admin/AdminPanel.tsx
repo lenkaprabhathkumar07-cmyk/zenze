@@ -53,6 +53,7 @@ import {
   fetchProductsFromSupabase,
   fetchTailorDesignsFromSupabase,
 } from '../../lib/supabaseCatalog';
+import { toggleProductPublishedInSupabase } from '../../lib/supabaseAdmin';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../lib/format';
 import { isGirlsParentSection, isMensParentSection, resolveDepartmentGender } from '../../shared/gender';
@@ -1601,17 +1602,29 @@ export function AdminPanel() {
                               title={p.isPublished ? 'Click to deactivate product' : 'Click to activate product'}
                               onClick={async () => {
                                 const nextState = !p.isPublished;
-                                await apiRequest(`/api/admin/products/${p.id}`, {
-                                  method: 'PUT',
-                                  token: adminToken,
-                                  body: { isPublished: nextState },
-                                });
-                                await refreshAll();
-                                setCatalogNotice(
-                                  nextState
-                                    ? `"${p.name}" activated and visible in storefront.`
-                                    : `"${p.name}" deactivated and hidden from storefront.`
-                                );
+                                try {
+                                  if (supabaseReady) {
+                                    await toggleProductPublishedInSupabase(p.id, nextState);
+                                  } else {
+                                    await apiRequest(`/api/admin/products/${p.id}`, {
+                                      method: 'PUT',
+                                      token: adminToken,
+                                      body: { isPublished: nextState },
+                                    });
+                                  }
+                                  await refreshAll();
+                                  setCatalogNotice(
+                                    nextState
+                                      ? `"${p.name}" activated and visible in storefront.`
+                                      : `"${p.name}" deactivated and hidden from storefront.`
+                                  );
+                                } catch (err) {
+                                  setCatalogNotice(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Unable to update product visibility.'
+                                  );
+                                }
                               }}
                               className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
                                 p.isPublished

@@ -10,7 +10,13 @@ import {
 } from 'lucide-react';
 import { StarRatingDisplay } from '../../components/AnimatedStarRating';
 import { SmartImage } from '../../components/SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  deleteAdminReviewFromSupabase,
+  fetchAdminReviewsFromSupabase,
+  moderateAdminReviewInSupabase,
+} from '../../lib/supabaseAdmin';
 import { formatDate } from '../../lib/format';
 import type { ProductReviewRecord } from '../../shared/types';
 
@@ -46,6 +52,11 @@ export function AdminReviewsModeration({ token, onRefresh }: Props) {
   const loadReviews = useCallback(async () => {
     setLoading(true);
     try {
+      if (isSupabaseConfigured()) {
+        const reviews = await fetchAdminReviewsFromSupabase();
+        setAllReviews(reviews);
+        return;
+      }
       const res = await apiRequest<{ reviews: ProductReviewRecord[] }>(
         `/api/admin/reviews?status=all`,
         { token }
@@ -110,14 +121,21 @@ export function AdminReviewsModeration({ token, onRefresh }: Props) {
     setBusyId(reviewId);
     setToast(null);
     try {
-      await apiRequest(`/api/admin/reviews/${reviewId}/moderate`, {
-        method: 'PUT',
-        token,
-        body: {
+      if (isSupabaseConfigured()) {
+        await moderateAdminReviewInSupabase(reviewId, {
           moderationStatus,
           adminNote: notesById[reviewId] || '',
-        },
-      });
+        });
+      } else {
+        await apiRequest(`/api/admin/reviews/${reviewId}/moderate`, {
+          method: 'PUT',
+          token,
+          body: {
+            moderationStatus,
+            adminNote: notesById[reviewId] || '',
+          },
+        });
+      }
       const label =
         moderationStatus === 'approved'
           ? 'Published'
@@ -139,10 +157,14 @@ export function AdminReviewsModeration({ token, onRefresh }: Props) {
     setBusyId(reviewId);
     setToast(null);
     try {
-      await apiRequest(`/api/admin/reviews/${reviewId}`, {
-        method: 'DELETE',
-        token,
-      });
+      if (isSupabaseConfigured()) {
+        await deleteAdminReviewFromSupabase(reviewId);
+      } else {
+        await apiRequest(`/api/admin/reviews/${reviewId}`, {
+          method: 'DELETE',
+          token,
+        });
+      }
       setToast({ kind: 'ok', text: `Feedback #${reviewId} permanently deleted.` });
       await Promise.all([loadReviews(), onRefresh ? Promise.resolve(onRefresh()) : Promise.resolve()]);
     } catch (err) {

@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { SmartImage } from '../../components/SmartImage';
+import { isSupabaseConfigured } from '../../config/supabaseConfig';
 import { apiRequest } from '../../lib/api';
+import {
+  fetchAdminInventoryFromSupabase,
+  restockInventoryItemInSupabase,
+  updateInventoryItemInSupabase,
+} from '../../lib/supabaseAdmin';
 
 interface InventoryItem {
   inventoryId: number;
@@ -138,10 +144,18 @@ export function AdminInventoryPanel({
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadInventory = useCallback(async () => {
-    if (!token) return;
+    if (!token && !isSupabaseConfigured()) return;
     setLoading(true);
     setError(null);
     try {
+      if (isSupabaseConfigured()) {
+        const res = await fetchAdminInventoryFromSupabase({
+          status: statusFilter,
+          search: search.trim(),
+        });
+        setData(res);
+        return;
+      }
       const qs = new URLSearchParams();
       if (statusFilter !== 'all') qs.set('status', statusFilter);
       if (search.trim()) qs.set('search', search.trim());
@@ -172,29 +186,37 @@ export function AdminInventoryPanel({
     setRestockBusy(true);
     setNotice(null);
     try {
-      const res = await apiRequest<{
-        restocked: boolean;
-        result: {
-          productName: string;
-          colorName: string;
-          sizeCode: string;
-          previousQty: number;
-          addedQty: number;
-          newQty: number;
-        };
-      }>('/api/admin/inventory/restock', {
-        method: 'POST',
-        token,
-        body: {
-          variantId: restockTarget.variantId,
-          sizeCode: restockTarget.sizeCode,
-          addQty: qty,
-          note: restockNote.trim(),
-        },
-      });
+      const result = isSupabaseConfigured()
+        ? await restockInventoryItemInSupabase({
+            variantId: restockTarget.variantId,
+            sizeCode: restockTarget.sizeCode,
+            addQty: qty,
+          })
+        : (
+            await apiRequest<{
+              restocked: boolean;
+              result: {
+                productName: string;
+                colorName: string;
+                sizeCode: string;
+                previousQty: number;
+                addedQty: number;
+                newQty: number;
+              };
+            }>('/api/admin/inventory/restock', {
+              method: 'POST',
+              token,
+              body: {
+                variantId: restockTarget.variantId,
+                sizeCode: restockTarget.sizeCode,
+                addQty: qty,
+                note: restockNote.trim(),
+              },
+            })
+          ).result;
       setNotice({
         type: 'ok',
-        text: `Added +${res.result.addedQty} to ${res.result.productName} (${res.result.colorName}, Size ${res.result.sizeCode}): ${res.result.previousQty} → ${res.result.newQty}.`,
+        text: `Added +${result.addedQty} to ${result.productName} (${result.colorName}, Size ${result.sizeCode}): ${result.previousQty} → ${result.newQty}.`,
       });
       setRestockTarget(null);
       setRestockQty('5');
@@ -223,30 +245,39 @@ export function AdminInventoryPanel({
     setEditBusy(true);
     setNotice(null);
     try {
-      const res = await apiRequest<{
-        updated: boolean;
-        result: {
-          productName: string;
-          colorName: string;
-          sizeCode: string;
-          previousQty: number;
-          newQty: number;
-          isEnabled: boolean;
-        };
-      }>('/api/admin/inventory/size', {
-        method: 'PUT',
-        token,
-        body: {
-          variantId: editTarget.variantId,
-          sizeCode: editTarget.sizeCode,
-          stockQty: qty,
-          isEnabled: editEnabled,
-          note: editNote.trim(),
-        },
-      });
+      const result = isSupabaseConfigured()
+        ? await updateInventoryItemInSupabase({
+            variantId: editTarget.variantId,
+            sizeCode: editTarget.sizeCode,
+            stockQty: qty,
+            isEnabled: editEnabled,
+          })
+        : (
+            await apiRequest<{
+              updated: boolean;
+              result: {
+                productName: string;
+                colorName: string;
+                sizeCode: string;
+                previousQty: number;
+                newQty: number;
+                isEnabled: boolean;
+              };
+            }>('/api/admin/inventory/size', {
+              method: 'PUT',
+              token,
+              body: {
+                variantId: editTarget.variantId,
+                sizeCode: editTarget.sizeCode,
+                stockQty: qty,
+                isEnabled: editEnabled,
+                note: editNote.trim(),
+              },
+            })
+          ).result;
       setNotice({
         type: 'ok',
-        text: `Updated ${res.result.productName} (${res.result.colorName}, Size ${res.result.sizeCode}): ${res.result.previousQty} → ${res.result.newQty} · ${res.result.isEnabled ? 'Enabled' : 'Hidden'}.`,
+        text: `Updated ${result.productName} (${result.colorName}, Size ${result.sizeCode}): ${result.previousQty} → ${result.newQty} · ${result.isEnabled ? 'Enabled' : 'Hidden'}.`,
       });
       setEditTarget(null);
       setEditNote('');
